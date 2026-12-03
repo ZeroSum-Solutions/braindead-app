@@ -1,4 +1,4 @@
-# zs-business
+# BrainDead App
 
 One phone app that runs a small company. The owner talks to one companion, approves exact actions with a tap, and agents do the work behind it.
 

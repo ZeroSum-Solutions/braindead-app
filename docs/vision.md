@@ -2,7 +2,7 @@
 
 Status: recorded 2026-11-22 (ZSB-68) from Devin's product-planning recording of the same day.
 Audited against `main` at `adc22ac`, `docs/direction.md`, the B01 to B26 backlog, the requirement
-contracts, the ZSB tracker and the ZS Agent Business (ZAB) launch plan, by Claude and,
+contracts, the ZSB tracker and the BrainDead Business Plan (ZAB) launch plan, by Claude and,
 independently, by GPT-6.2 Sol. Every code claim below was checked in the code.
 
 This file holds the end goal and the verdict on each idea. It does not replace
@@ -83,7 +83,7 @@ an idea to a large seller.
 
 Verdicts: **Keep** (build it in its stage), **Reshape** (build a safer or cheaper form), **Defer**
 (good, waits for a named gate), **Drop**. "Today" names what exists on `main`. ZAB means the
-`zs-agent-business` repo (launch, canvas, marketing engine).
+`braindead-business-plan` repo (launch, canvas, marketing engine).
 
 ### Onboarding and planning
 

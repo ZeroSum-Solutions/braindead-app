@@ -1,7 +1,7 @@
 # Portal integration: how ZAB hands drafts to ZSB
 
 Status: contract, revision 1 (2026-11-28). Work item ZSB-71, paired with ZAB-114 in the
-`zs-agent-business` repo (ZAB). A change to a numbered rule (PI-n) needs a new revision of this
+`braindead-business-plan` repo (ZAB). A change to a numbered rule (PI-n) needs a new revision of this
 file first, and a matching change in ZAB-114.
 
 Scope: the one path by which ZAB (the guided start flow, ZAB-58, and the canvas, ZAB-62) asks

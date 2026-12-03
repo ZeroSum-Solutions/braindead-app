@@ -64,9 +64,9 @@ how the product should feel. It is not a production design for many tenants.
   parts merged, then a plan written by each model and cross-reviewed. This matches how we already
   work.
 
-## 4. How it maps to zs-business
+## 4. How it maps to braindead-app
 
-| OS1 pattern | zs-business today | Verdict |
+| OS1 pattern | braindead-app today | Verdict |
 |---|---|---|
 | One companion voice, workers behind it | Chief of Staff seat (`direction.md` §3); one drafting agent; no task record, no command entry | **Keep.** The companion is the Chief of Staff's face. "Hundreds of agents" are the task types behind it |
 | Background runs plus a swarm screen | Agent runs, switches and cost exist (`packages/core/src/agents`) | **Keep.** The swarm view becomes "your team at work": the owner's employee agents, each with a status and a stop |

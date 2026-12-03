@@ -1,4 +1,4 @@
-# How outside projects join zs-business
+# How outside projects join braindead-app
 
 Status: decided 2026-10-22. This file is the spec list: each project below gets one
 decision, one owning dashboard area and one draft contract in `docs/requirements/`. The
@@ -10,7 +10,7 @@ change to a decision needs a new revision of this file first.
 
 ## Rules every integration follows
 
-- zs-business stays the system of record and the only path to side effects: approval,
+- braindead-app stays the system of record and the only path to side effects: approval,
   idempotency key and outbox, as `approvals.md` and `delivery.md` already require.
 - Python tools run as separate services behind typed HTTP ports. Each port has a TypeScript
   fake, so `pnpm -r test` needs no Python, no network and no vendor key.

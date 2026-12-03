@@ -1,4 +1,4 @@
-# zs-business — rules for agents
+# BrainDead App (braindead-app) — rules for agents
 
 Start here: `docs/vision.md` (the end goal: a whole company run from one phone, and the verdict on
 every product idea), then `docs/direction.md` (order of work, trust rules, stage gates), then the

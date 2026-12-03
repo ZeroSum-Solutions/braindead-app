@@ -12,7 +12,7 @@ Scope: turn a tenant's audio into a speaker-labelled transcript that an owner re
 Inbox. Two sources in v1: voicemails left after a missed call (`twilio.md` T-13), and audio an
 owner uploads (a podcast or a video's sound, for site copy ideas). The work runs on the pilot Mac
 in a Python worker built on WhisperX: speech to text, word alignment, then speaker diarization.
-The worker pulls jobs from the API; zs-business stays the system of record. A transcript is
+The worker pulls jobs from the API; braindead-app stays the system of record. A transcript is
 data. Anything done with it (a reply, a post) goes through the normal draft and approval path.
 
 Out of scope: live calls (`voice-receptionist.md`), recording calls, summaries and drafts made
