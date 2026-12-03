@@ -1,4 +1,6 @@
-# zs-business
+# BrainDead App
+
+Formerly `zs-business` (renamed 2026-12-02). GitHub redirects the old URL.
 
 Business service for the Zero Sum Business OS: CRM, booking, inbox, automations,
 approvals and the owner dashboard. Mish (public, Apache-2.0) stays the front door and site

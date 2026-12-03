@@ -8,7 +8,7 @@ instead of the press-1 offer (`twilio.md` T-11). It says it is an automated assi
 from facts the owner approved (hours, address, services, the booking link), and takes a
 callback request that lands in the Inbox. It runs as a Python Pipecat service on the pilot
 Mac: Twilio streams the call audio to it, local speech-to-text and text-to-speech run on the
-Mac, and the replies come from the Cerebras lane. zs-business decides whether a call may
+Mac, and the replies come from the Cerebras lane. braindead-app decides whether a call may
 connect, pays for it from the wallet, and stores the outcome.
 
 Out of scope: outbound calls, booking or changing appointments by voice, sending texts or

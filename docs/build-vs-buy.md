@@ -29,7 +29,7 @@ bill. "Unverified" means nobody has checked the bill yet.
 
 About $146 a month with Smartlead, about $107 after the hub sequencer replaces it:
 $39 + $16.80 + $20 + ~$20 (Supabase, 2 Micro) + ~$20 (Resend, if Pro) + $29 + $0.93.
-This counts rows 1, 2, 4, 5 (zs-business share), 6, 7 and 9. It leaves out row 3, usage-based
+This counts rows 1, 2, 4, 5 (braindead-app share), 6, 7 and 9. It leaves out row 3, usage-based
 rows (8, 10, 12) and unverified Apollo. Replace list prices with bill amounts as they are
 checked.
 
