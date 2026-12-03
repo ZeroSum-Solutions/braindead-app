@@ -70,6 +70,7 @@ Layout (pnpm workspaces are `packages/*` and `apps/*`):
   top of the PR body. When the work is done and tests pass, comment `READY FOR REVIEW`.
   The Mac hub then runs a GPT-6.1 Sol review and posts findings as a PR comment that starts
   `REVIEW`. Fix verified findings, push, and comment `READY FOR REVIEW` again.
-- Never merge. The hub lands PRs after review and green CI.
+- Merge a PR once its CI is green (Devin, 2026-12-02: agents merge green PRs). On the Mac,
+  `~/bin/zs-land` squash-merges it after CI passes.
 - Fan out freely: subagents are capped at 25 at once per session; for wider work, split it across project threads (each gets its own machine) (`.claude/settings.json`). A session has
   4 CPUs and one Postgres, so run heavy test suites one at a time.
