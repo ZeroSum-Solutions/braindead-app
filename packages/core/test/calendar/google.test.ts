@@ -76,10 +76,10 @@ describe("the consent URL (G-1)", () => {
   it("asks for exactly the configured scopes, with a login hint and hosted domain, and skips include_granted_scopes", () => {
     const gmail = ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.metadata"];
     const url = new URL(client({ scopes: gmail }).authorizeUrl({
-      state: "s", codeChallenge: "c", loginHint: "devin@zerosum-solutions.com", hostedDomain: "zerosum-solutions.com",
+      state: "s", codeChallenge: "c", loginHint: "owner-a@zerosum-solutions.com", hostedDomain: "zerosum-solutions.com",
     }));
     expect(url.searchParams.get("scope")).toBe(gmail.join(" "));
-    expect(url.searchParams.get("login_hint")).toBe("devin@zerosum-solutions.com");
+    expect(url.searchParams.get("login_hint")).toBe("owner-a@zerosum-solutions.com");
     expect(url.searchParams.get("hd")).toBe("zerosum-solutions.com");
     expect(url.searchParams.has("include_granted_scopes")).toBe(false);
     const plain = new URL(client().authorizeUrl({ state: "s", codeChallenge: "c" }));

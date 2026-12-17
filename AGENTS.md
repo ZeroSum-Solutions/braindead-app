@@ -5,7 +5,7 @@ every product idea), then `docs/direction.md` (order of work, trust rules, stage
 contract in `docs/requirements/` for your ticket. Build toward the vision; do not widen scope past
 what a contract or ticket says.
 
-Public repo, owner Devin (Zero Sum Solutions). Keep `.t3-runs/`, hidden tests, client data, secrets and third-party text out of the repo. Read `docs/licenses.md` before reusing outside code.
+Public repo, owner the owner (Zero Sum Solutions). Keep `.t3-runs/`, hidden tests, client data, secrets and third-party text out of the repo. Read `docs/licenses.md` before reusing outside code.
 
 ## Stack (decided 2026-10-17)
 TypeScript only, Node 24, pnpm workspaces. Postgres on Supabase (org
@@ -34,7 +34,7 @@ Layout (pnpm workspaces are `packages/*` and `apps/*`):
 - Inject the clock and config. No ambient `Date.now()` or `process.env` in core logic.
 - Tests and smoke runs use local Postgres or a Supabase branch, and clean up after themselves.
   Schema changes ship as migrations.
-- Agents on Devin's Mac may write production rows when the work needs it (Devin, 2026-11-07).
+- Agents on the owner's Mac may write production rows when the work needs it (the owner, 2026-11-07).
   Prefer a repo script (for example `db:hosted-tenant-create`, `db:hosted-provision-owner`)
   over hand-written SQL. Dry-run it, take a `db:hosted-backup` first, apply, verify the result,
   and keep the receipt in `~/Backups/zs-business/receipts/`. Cloud sessions still never touch
@@ -64,12 +64,12 @@ Layout (pnpm workspaces are `packages/*` and `apps/*`):
   pnpm and Postgres on `127.0.0.1:55432`, so `pnpm -r test`, `test:booking` and `test:crm` work
   as in CI. It does nothing on a laptop.
 - Cloud sessions hold no secrets and never touch hosted Supabase, Vercel, Resend or DNS.
-  Deploys, hosted checks and the hidden test gate run on Devin's Mac.
+  Deploys, hosted checks and the hidden test gate run on the owner's Mac.
 - Work on a `cloud/<checkpoint>` branch and open a draft PR. Keep a `Status:` line at the
   top of the PR body. When the work is done and tests pass, comment `READY FOR REVIEW`.
   The Mac hub then runs a GPT-6.1 Sol review and posts findings as a PR comment that starts
   `REVIEW`. Fix verified findings, push, and comment `READY FOR REVIEW` again.
-- Merge a PR once its CI is green (Devin, 2026-12-02: agents merge green PRs). On the Mac,
+- Merge a PR once its CI is green (the owner, 2026-12-02: agents merge green PRs). On the Mac,
   `~/bin/zs-land` squash-merges it after CI passes.
 - Fan out freely: subagents are capped at 25 at once per session; for wider work, split it across project threads (each gets its own machine) (`.claude/settings.json`). A session has
   4 CPUs and one Postgres, so run heavy test suites one at a time.

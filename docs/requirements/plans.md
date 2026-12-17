@@ -26,7 +26,7 @@ billing, and requiring a plan of a tenant that never had one (Known limits).
 
 ## Evidence and decisions
 
-- Prices (Devin, 2026-11-07, PRICING.md): Solo $49 / month or $490 / year, Studio $99 or $990,
+- Prices (the owner, 2026-11-07, PRICING.md): Solo $49 / month or $490 / year, Studio $99 or $990,
   Pro $199 or $1,990. Founding rate for the first 25 businesses on Studio or Pro, invite only:
   $69 / $690 and $139 / $1,390. Extra managed connection $10 / month. Usage stays on the wallet.
 - Founding is a **separate price** on the Studio and Pro products, not a coupon (PRICING.md
@@ -57,7 +57,7 @@ billing, and requiring a plan of a tenant that never had one (Known limits).
   reading subscriptions.
 - Tenants that exist today (Zero Sum, tenant 1, and the pilot tenants) never subscribed. They keep
   working as they do: this revision limits and locks only tenants that have had a subscription.
-- Free allowances (revision 9, a product call made by the builder of ZSB-44 for Devin to change): a self-signed-up
+- Free allowances (revision 9, a product call made by the builder of ZSB-44 for the owner to change): a self-signed-up
   tenant with no paid plan gets 1 seat, 1 bookable resource, 1 managed connection, 1 automation token, no
   model-assisted agents, no voice, an agent model cap of 5 cents a day and 100 emails in any 30 days (PL-27).
   Reasons: the free tier sits at or below Solo on every row but one, so an upgrade takes almost nothing away. One seat is the

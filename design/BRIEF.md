@@ -1,9 +1,9 @@
 # Dashboard redesign — brief (L0)
 
-Owner: studio (agent) · Approver: Devin · Revision 1 · 2026-10-21 · Route: redesign (L0, L2, L5–L9)
+Owner: studio (agent) · Approver: the owner · Revision 1 · 2026-10-21 · Route: redesign (L0, L2, L5–L9)
 
 ## Ask
-Devin, 2026-10-20: after the Google Calendar connect screen (#26) lands, redesign the owner
+the owner, 2026-10-20: after the Google Calendar connect screen (#26) lands, redesign the owner
 dashboard (`apps/dashboard`) with real components from 21st.dev and Cult UI.
 
 ## Product and audience
@@ -52,11 +52,11 @@ Rejected: 21st.dev Bottom Nav Bar (no licence stated).
 ## Success
 - Home answers "what needs me now" in the first phone screen.
 - Every existing e2e, a11y and unit test passes unchanged in meaning.
-- Devin signs G4 on the rendered first journey (shell + Home + Connections), then G5.
+- the owner signs G4 on the rendered first journey (shell + Home + Connections), then G5.
 
 ## Open risks
-- G4 question for Devin: Home now leads with a "Needs you" row (waiting conversations, the next
+- G4 question for the owner: Home now leads with a "Needs you" row (waiting conversations, the next
   appointment, connections that need action) above the week's results, so the first phone
-  screen answers "what needs me now". Devin confirms this order at G4.
+  screen answers "what needs me now". the owner confirms this order at G4.
 - Motion adds a dependency (`motion`); keep it to transform/opacity and honour reduced motion.
 - Snapshot-style e2e assertions on classes or layout may need updates; behaviour must not.

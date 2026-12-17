@@ -278,7 +278,7 @@ describe("the footer (C-29)", () => {
     const html = renderEmbeddedPage({ clientId: CLIENT_ID, nonce: NONCE });
     expect(html).toContain('href="https://zerosumsolutions.com/privacy#shopify"');
     expect(html).toContain('href="https://zerosumsolutions.com/terms#shopify"');
-    expect(html).toContain('href="mailto:devin@zerosumsolutions.com"');
+    expect(html).toContain('href="mailto:support@zerosumsolutions.com"');
     expect(html.indexOf("</main>")).toBeLessThan(html.indexOf('<footer class="legal">'));
   });
 });

@@ -135,12 +135,12 @@ describe("hosted seed", () => {
 
   it("removes the seed's own member, leaves the tenant with no member and never calls Supabase Auth", async () => {
     const gotrue = fakeGoTrue();
-    gotrue.addUser("devin@example.com");
+    gotrue.addUser("owner@example.com");
     const auth = createSupabaseAuthAdmin({ projectRef: FAKE_REF, serviceKey: FAKE_SERVICE_KEY, fetch: gotrue.fetch });
     const deps = { service: hosted.servicePool, runtime: hosted.runtimePool, clock, generateId: randomUUID };
 
     // An owner handed in the old way is ignored: the seed has no path to Auth or a real membership.
-    const first = await (seedHostedTenant as (...args: unknown[]) => ReturnType<typeof seedHostedTenant>)(deps, { email: "devin@example.com", auth });
+    const first = await (seedHostedTenant as (...args: unknown[]) => ReturnType<typeof seedHostedTenant>)(deps, { email: "owner@example.com", auth });
     expect(first).toMatchObject({ contacts: 12, deals: 8, bookings: 6, seedMemberRemoved: true });
     expect(first).not.toHaveProperty("provisionedOwner");
     const tenantId = first.principal.tenantId;
@@ -166,8 +166,8 @@ describe("hosted seed", () => {
   });
 
   it("seed:hosted refuses --owner-email and any other argument", () => {
-    expect(() => assertNoHostedSeedArgs(["--owner-email", "devin@example.com"])).toThrow(/takes no arguments.*db:hosted-provision-owner/);
-    expect(() => assertNoHostedSeedArgs(["--owner-email=devin@example.com"])).toThrow(/takes no arguments/);
+    expect(() => assertNoHostedSeedArgs(["--owner-email", "owner@example.com"])).toThrow(/takes no arguments.*db:hosted-provision-owner/);
+    expect(() => assertNoHostedSeedArgs(["--owner-email=owner@example.com"])).toThrow(/takes no arguments/);
     expect(() => assertNoHostedSeedArgs([])).not.toThrow();
   });
 });

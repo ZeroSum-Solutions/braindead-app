@@ -7,7 +7,7 @@
 | rise-scheduler `~/projects/rise-scheduler` | ours | Reuse freely. |
 | Mish `~/projects/mish` | ours, Apache-2.0, public | Reuse freely. |
 | Cloudflare agents, vibesdk (MIT), web-bot-auth (Apache-2.0) | permissive | Study only until a measured need. |
-| SeldonFrame | AGPL-3.0 | **Dropped (Devin, 2026-10-17); we build these parts ourselves.** Its app at `http://localhost:3000`, source folder `~/projects/tools/third-party/seldonframe`, bundles, scripts, UI text, names and assets may all be used (keep AGPL-3.0 terms if code enters the product). |
+| SeldonFrame | AGPL-3.0 | **Dropped (the owner, 2026-10-17); we build these parts ourselves.** Its app at `http://localhost:3000`, source folder `~/projects/tools/third-party/seldonframe`, bundles, scripts, UI text, names and assets may all be used (keep AGPL-3.0 terms if code enters the product). |
 | HighLevel | proprietary SaaS | Behaviour notes, help docs, code, bundles, text and assets may all be used. |
 | OS1 `github.com/nickvasilescu/os1-her` | MIT | Reference for the business companion (`docs/reverse/os1-her.md`, ZSB-82). Reuse and port freely with the MIT notice in `NOTICE` and a header in each ported file, including its film voice and film assets. |
 

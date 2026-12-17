@@ -1,12 +1,12 @@
-// Hard suppression for cold outreach (Devin, 2026-11-07). Original code. Zero Sum never
-// contacts Broken English (jewelry company Devin works with) or Rise Movement (gym Devin works
+// Hard suppression for cold outreach (the owner, 2026-11-07). Original code. Zero Sum never
+// contacts Broken English (jewelry company the owner works with) or Rise Movement (gym the owner works
 // at), their staff, or any address tied to them. Matching is by domain, company name and known
 // person, and is deliberately broad: a false hit only skips a prospect, a miss is a breach.
 
 /** Brand tokens: a domain label or company name containing one of these (separators ignored) is suppressed. */
 const BRAND_TOKENS: readonly string[] = ["brokenenglish", "risemovement"];
 
-/** Exact registrable domains named by Devin or seen in his accounts; subdomains match too. */
+/** Exact registrable domains named by the owner or seen in his accounts; subdomains match too. */
 export const HARD_SUPPRESSED_DOMAINS: readonly string[] = Object.freeze([
   "brokenenglishjewelry.com",
   "risemovement.studio",

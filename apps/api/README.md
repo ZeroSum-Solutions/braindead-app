@@ -1181,7 +1181,7 @@ against the pinned Supabase Root 2021 CA.
    The check's `verdict` field states the result and the next step. On direct Postgres the
    backend ends with its connection, so the local test sees `inconclusive`; simulated
    poolers in `test/hosted-probes.test.ts` cover the clean and contaminated cases. The hub
-   (Devin's Mac) runs `check:hosted` against the Supabase preview branch, with
+   (the owner's Mac) runs `check:hosted` against the Supabase preview branch, with
    `ZS_TARGET_REF` and the three database URLs set to that branch; cloud sessions and CI
    never run it.
 
@@ -1191,7 +1191,7 @@ Hosted settings that the scripts do not manage:
 - Supabase Auth: signups disabled, custom SMTP through Resend (`smtp.resend.com:465`, a
   sending-only key for `mail.zerosumsolutions.com`), site URL and redirect allow list set to
   the dashboard origin. GoTrue cannot set Reply-To, so the email text names
-  devin@zerosumsolutions.com.
+  support@zerosumsolutions.com.
 - The API project has no Vercel Authentication (its callers are the dashboard and MCP
   clients, which present a bearer token). The workers project has none either (`ssoProtection`
   null), so Vercel Cron and the `CRON_SECRET` bearer reach it; the bearer is the only gate.

@@ -76,7 +76,7 @@ export function consentBlock(input: {
   readonly suppressed: boolean;
   /** Where the recorded consent came from (D-6 rev 5); a voice opt-in never counts for marketing. */
   readonly source?: string | null;
-  /** Recipient address. A marketing email to a hard-suppressed domain or person is always blocked (Devin, 2026-11-07). */
+  /** Recipient address. A marketing email to a hard-suppressed domain or person is always blocked (the owner, 2026-11-07). */
   readonly address?: string | null;
   /** The contact's recorded display name, checked against the known-people list. */
   readonly name?: string | null;

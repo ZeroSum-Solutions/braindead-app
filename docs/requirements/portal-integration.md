@@ -19,11 +19,11 @@ tenants (D9 below), and anything ZAB runs for its own agency purposes.
   tenant-scoped, draft-only access and never publish.
 - ZSB-81, decision D-3 (2026-11-25): ZSB owns the whole first run; ZAB-58 is re-scoped to the
   producers that draft behind the companion.
-- Decision D9 (Devin, 2026-11-28): the Jan 14 self-serve scope is the site audit and fix drafts
+- Decision D9 (the owner, 2026-11-28): the Jan 14 self-serve scope is the site audit and fix drafts
   only. No answer tracking for tenants on Jan 14.
-- Decision D1 (Devin): automated anonymous Google capture is allowed for agency-run work only,
+- Decision D1 (the owner): automated anonymous Google capture is allowed for agency-run work only,
   never in ZSB.
-- Decision D10 (pending Devin's yes): a small prepaid Cerebras amount for tenant drafts that
+- Decision D10 (pending the owner's yes): a small prepaid Cerebras amount for tenant drafts that
   read business facts. No tenant draft that reads business facts runs before it.
 - `docs/integrations.md`, "Model lanes for tenant work": subscription lanes never carry tenant
   production traffic.
@@ -181,7 +181,7 @@ that path, and the path stays off.
 | G4 | Tenant isolation | The ingest tests pass: tenant B cannot read tenant A's audit under the runtime role; the same envelope twice returns the same receipt and stores one row; the tenant comes from the job claim, not the envelope |
 | G5 | Nothing public before Go live | The drafts tests pass: draft digests equal the envelope's, and nothing is public before Go live |
 | G6 | Lane guard | The lanes test passes: the tenant AEO path has no subscription lane, no browser capture and no Studio host |
-| G7 | Drafts lane approved | D10 has Devin's yes and the Cerebras lane is funded, or drafts that read business facts stay off |
+| G7 | Drafts lane approved | D10 has the owner's yes and the Cerebras lane is funded, or drafts that read business facts stay off |
 | G8 | Receipt round trip, hosted | On the hosted preview, one test tenant runs claim, result, receipt and a repeat of the same result; the repeat returns the same receipt. Cleanup leaves no rows |
 | G9 | Stale claim | A result after claim expiry returns `claim_expired` and stores nothing |
 | G10 | Disabled paths answer | A `track` or `check` envelope returns `not_enabled` and stores nothing |

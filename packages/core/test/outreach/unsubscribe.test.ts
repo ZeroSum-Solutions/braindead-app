@@ -16,7 +16,7 @@ beforeAll(async () => {
   tenantA = await world.tenant("A");
   tenantB = await world.tenant("B");
   const owner = await world.member(tenantA, "owner");
-  const mailbox = await world.mailbox(tenantA, "devin@zerosum-solutions.com");
+  const mailbox = await world.mailbox(tenantA, "owner-a@zerosum-solutions.com");
   const session = world.owner(tenantA, owner, [tenantA]);
   const campaign = (await session.createCampaign(campaignBody([mailbox]), randomUUID())).result;
   await session.importProspects(campaign.id, { prospects: [prospect(1, { email: "Pat@Acme.example" })] }, randomUUID());

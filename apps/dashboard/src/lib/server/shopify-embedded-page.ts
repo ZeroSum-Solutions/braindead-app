@@ -92,7 +92,7 @@ input:focus-visible, .btn:focus-visible, a:focus-visible { outline: 2px solid va
 /** C-29: the legal and support links under the app, outside `#app` so the script never replaces them. */
 export const PRIVACY_URL = "https://zerosumsolutions.com/privacy#shopify";
 export const TERMS_URL = "https://zerosumsolutions.com/terms#shopify";
-export const SUPPORT_EMAIL = "devin@zerosumsolutions.com";
+export const SUPPORT_EMAIL = "support@zerosumsolutions.com";
 const FOOTER = `<footer class="legal"><a href="${PRIVACY_URL}" target="_blank" rel="noopener noreferrer">Privacy</a> <a href="${TERMS_URL}" target="_blank" rel="noopener noreferrer">Terms</a> <a href="mailto:${SUPPORT_EMAIL}" target="_blank" rel="noopener noreferrer">Support</a></footer>`;
 
 export interface EmbeddedPageInput {

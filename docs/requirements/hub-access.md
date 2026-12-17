@@ -34,7 +34,7 @@ the CSP `<meta>` of a link page, and how a blob-route image passes the image gat
 
 ## Evidence and decisions
 
-- Direction (Devin, 2026-11-06): the business service becomes the hub every agent plugs into;
+- Direction (the owner, 2026-11-06): the business service becomes the hub every agent plugs into;
   Mish is one client among several. Brief and the Sol and Argon reviews:
   `/Users/zero-suminc./Inbox/plans/_unassigned/2026-11/2026-11-06-hub-architecture-decision.md`.
 - Both reviews: agents must never hold an owner session; they need their own revocable,

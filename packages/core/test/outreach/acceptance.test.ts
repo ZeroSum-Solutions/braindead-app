@@ -18,8 +18,8 @@ import {
 import { campaignBody, createWorld, MINUTE, MONDAY_0700_LA, prospect, type World } from "./harness.js";
 
 const SECRET = "outreach-acceptance-secret-0123456789";
-const ADDR = "devin@zerosum-solutions.com";
-const OTHER = "devin.wiggins@zerosum-solutions.com";
+const ADDR = "owner-a@zerosum-solutions.com";
+const OTHER = "owner-b@zerosum-solutions.com";
 /** 07:00 in Los Angeles on the three send days (PST, UTC-8, no daylight change in between). */
 const MONDAY = MONDAY_0700_LA;
 const THURSDAY = Date.parse("2026-11-12T15:00:00.000Z");

@@ -23,7 +23,7 @@ const pair = generateSealKeyPair();
 const SCOPES = [...OUTREACH_GMAIL_SCOPES];
 
 interface Behaviour { refreshToken: string | null; scope: string; profileEmail: string }
-const behave = (): Behaviour => ({ refreshToken: "refresh-token-for-test", scope: SCOPES.join(" "), profileEmail: "devin@zerosum-solutions.com" });
+const behave = (): Behaviour => ({ refreshToken: "refresh-token-for-test", scope: SCOPES.join(" "), profileEmail: "owner-a@zerosum-solutions.com" });
 
 /** Google's token, revoke and Gmail profile endpoints on 127.0.0.1. */
 async function fakeGoogle() {
@@ -74,9 +74,9 @@ beforeAll(async () => {
 afterAll(async () => { await google?.close(); await h?.close(); });
 afterEach(() => { google.state.behaviour = behave(); google.log.revoked.length = 0; google.log.exchanges = 0; google.log.verifierOk.length = 0; });
 
-const DEVIN = "devin@zerosum-solutions.com";
+const DEVIN = "owner-a@zerosum-solutions.com";
 const args = (change: Partial<ConnectArgs> = {}): ConnectArgs => ({
-  tenantId: tenant, mailbox: DEVIN, name: "Devin", dailyLimit: 20, dryRun: false, disconnect: false, ...change,
+  tenantId: tenant, mailbox: DEVIN, name: "the owner", dailyLimit: 20, dryRun: false, disconnect: false, ...change,
 });
 
 function deps(change: { tenants?: readonly string[]; domains?: readonly string[]; waitMs?: number; printed?: string[]; operator?: (real: ConnectDeps["operator"]) => ConnectDeps["operator"] } = {}): ConnectDeps {
@@ -121,8 +121,8 @@ const fresh = () => { counter += 1; return `box${counter}@zerosum-solutions.com`
 describe("the arguments", () => {
   const ID = "6f1c1b0e-3a42-4f6e-8a55-0d1d9b7b3c11";
   it("parses a connect, a dry run and a disconnect", () => {
-    expect(parseConnectMailboxArgs(["--tenant", ID, "--mailbox", "Devin@ZeroSum-Solutions.com", "--name", "Devin W"])).toEqual({
-      tenantId: ID, mailbox: "devin@zerosum-solutions.com", name: "Devin W", dailyLimit: 20, dryRun: false, disconnect: false });
+    expect(parseConnectMailboxArgs(["--tenant", ID, "--mailbox", "the owner@ZeroSum-Solutions.com", "--name", "Owner W"])).toEqual({
+      tenantId: ID, mailbox: "owner-a@zerosum-solutions.com", name: "Owner W", dailyLimit: 20, dryRun: false, disconnect: false });
     expect(parseConnectMailboxArgs(["--tenant", ID, "--mailbox", "a@b.co", "--name", "A", "--daily-limit", "7", "--dry-run"])).toMatchObject({ dailyLimit: 7, dryRun: true });
     expect(parseConnectMailboxArgs(["--tenant", ID, "--mailbox", "a@b.co", "--disconnect"])).toMatchObject({ disconnect: true, name: null });
   });
@@ -200,20 +200,20 @@ describe("connecting a mailbox (OS-2)", () => {
   it("connects a matching account: the consent URL holds exactly the two scopes, and the stored token opens only for its own row", async () => {
     const { value, error, consent, printed } = await run();
     expect(error).toBeNull();
-    const mailboxId = outreachMailboxId(tenant, "devin@zerosum-solutions.com");
+    const mailboxId = outreachMailboxId(tenant, "owner-a@zerosum-solutions.com");
     expect(value).toEqual({ mailboxId, status: "active" });
 
     expect(consent.searchParams.get("scope")).toBe(SCOPES.join(" "));
     expect(consent.searchParams.get("access_type")).toBe("offline");
     expect(consent.searchParams.get("prompt")).toBe("consent");
-    expect(consent.searchParams.get("login_hint")).toBe("devin@zerosum-solutions.com");
+    expect(consent.searchParams.get("login_hint")).toBe("owner-a@zerosum-solutions.com");
     expect(consent.searchParams.get("hd")).toBe("zerosum-solutions.com");
     expect(consent.searchParams.get("code_challenge_method")).toBe("S256");
     expect(consent.searchParams.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
     expect(google.log.verifierOk).toEqual([true]);
 
     const [row] = await stored(DEVIN);
-    expect(row).toMatchObject({ id: mailboxId, email: "devin@zerosum-solutions.com", status: "active", display_name: "Devin", daily_limit: 20 });
+    expect(row).toMatchObject({ id: mailboxId, email: "owner-a@zerosum-solutions.com", status: "active", display_name: "the owner", daily_limit: 20 });
     expect(openRefreshToken(privateKey, { tenantId: tenant, connectionId: mailboxId }, row!.sealed_refresh_token!)).toBe("refresh-token-for-test");
     expect(openRefreshToken(privateKey, { tenantId: tenant, connectionId: randomUUID() }, row!.sealed_refresh_token!)).toBeNull();
     expect(openRefreshToken(privateKey, { tenantId: randomUUID(), connectionId: mailboxId }, row!.sealed_refresh_token!)).toBeNull();

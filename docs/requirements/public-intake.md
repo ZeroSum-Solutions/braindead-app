@@ -626,7 +626,7 @@ intake items, outbox rows and the usage counter. X-numbers are the cases of the 
 **P-23. Hand-off to the delivery contract and differences from the Klaviyo slice spec.** This file
 ends at the stored sign-up, its `cap_state` and its outbox row. The delivery contract (Klaviyo slice
 spec D4, D6, D7; build steps K3 to K5) extends this transaction and owns the rest. Where this file
-and that spec differ, this is the decision, each open for Devin:
+and that spec differ, this is the decision, each open for the owner:
 1. **Delivery row.** Any `klaviyo_deliveries` row, `delivery_state` and the duplicate and
    `no_destination` outcomes are written inside the sign-up transaction (P-20), never by a later
    scan, so one place decides the cap. The delivery contract adds those steps after the consent row
