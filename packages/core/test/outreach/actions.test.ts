@@ -25,8 +25,8 @@ beforeEach(async () => {
   staffA = await world.member(tenantA, "staff");
   ownerB = await world.member(tenantB, "owner");
   boxes = [
-    await world.mailbox(tenantA, "devin@zerosum-solutions.com", { displayName: "Devin" }),
-    await world.mailbox(tenantA, "devin.wiggins@zerosum-solutions.com", { displayName: "Devin Wiggins" }),
+    await world.mailbox(tenantA, "devin@zerosum-solutions.com", { displayName: "Owner A" }),
+    await world.mailbox(tenantA, "devin.wiggins@zerosum-solutions.com", { displayName: "Owner B" }),
   ];
 });
 
