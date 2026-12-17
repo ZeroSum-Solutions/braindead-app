@@ -5,7 +5,7 @@ every product idea), then `docs/direction.md` (order of work, trust rules, stage
 contract in `docs/requirements/` for your ticket. Build toward the vision; do not widen scope past
 what a contract or ticket says.
 
-Public repo, owner Devin (Zero Sum Solutions), MIT licensed (`LICENSE`). Keep `.t3-runs/`, hidden tests, client data, secrets and third-party text out of the repo. Read `docs/licenses.md` before reusing outside code.
+Public repo, owner Devin (Zero Sum Solutions). Keep `.t3-runs/`, hidden tests, client data, secrets and third-party text out of the repo. Read `docs/licenses.md` before reusing outside code.
 
 ## Stack (decided 2026-10-17)
 TypeScript only, Node 24, pnpm workspaces. Postgres on Supabase (org
