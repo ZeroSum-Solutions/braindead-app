@@ -1,6 +1,6 @@
 {
-  "name": "zs-business",
-  "private": true,
+  "name": "braindead-app",
+  "license": "MIT",
   "packageManager": "pnpm@10.33.2",
   "scripts": {
     "typecheck": "pnpm -r typecheck",

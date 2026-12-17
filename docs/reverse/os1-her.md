@@ -81,7 +81,7 @@ how the product should feel. It is not a production design for many tenants.
 | Memory ledger with real delete | Company facts with who set each (ZSB-43); export and delete (B13, B14) | **Keep.** Facts show their source; "forget that" maps to delete with a receipt |
 | Its own cloud computer, reaches the owner's computer | V-30: parked after the OpenMausBot pilot failed on approvals | **Still deferred.** The business companion works through connections and the action path, not by driving a desktop |
 | Single user, keys on one machine | Multi-tenant, RLS, one action path | **Do not copy.** Every OS1 shortcut that assumes one user is out |
-| Cloned film voice | — | **Drop.** Use a licensed or original voice with rights for commercial use (`docs/licenses.md`) |
+| Copied film voice | — | Use a licensed or original voice with rights for commercial use (`docs/licenses.md`) |
 
 ## 5. What it adds to the vision
 
