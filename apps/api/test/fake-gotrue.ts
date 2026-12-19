@@ -1,86 +1,52 @@
-// An in-memory stand-in for one project's Supabase Auth admin API (/auth/v1/admin/users), served
-// through an injected fetch. Only the calls src/supabase-auth-admin.ts makes; fake data only.
+// In-memory Supabase Auth admin API (/auth/v1/admin/users) stand-in for tests.
 import { randomUUID } from "node:crypto";
 
 export const FAKE_REF = "abcdefghijklmnopqrst";
 export const FAKE_SERVICE_KEY = `sb_secret_${"f".repeat(32)}`;
-
-export interface FakeUser {
-  id: string;
-  email: string;
-  app_metadata: Record<string, unknown>;
-  deleted_at?: string | null;
-}
-
+export interface FakeUser { id: string; email: string; app_metadata: Record<string, unknown>; deleted_at?: string | null; }
 export interface FakeRequest {
-  readonly method: string;
-  readonly url: string;
-  readonly headers: Record<string, string>;
-  readonly body: unknown;
+  readonly method: string; readonly url: string; readonly headers: Record<string, string>; readonly body: unknown;
 }
-
 export function fakeGoTrue(options: { ref?: string; serviceKey?: string } = {}) {
-  const ref = options.ref ?? FAKE_REF;
-  const key = options.serviceKey ?? FAKE_SERVICE_KEY;
-  const users = new Map<string, FakeUser>();
-  const requests: FakeRequest[] = [];
-  /** Set to answer every request with this status (and a body that echoes the key). */
+  const [ref, key] = [options.ref ?? FAKE_REF, options.serviceKey ?? FAKE_SERVICE_KEY];
+  const [users, requests] = [new Map<string, FakeUser>(), [] as FakeRequest[]];
   let failWith: number | null = null;
-
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-
   const fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
     const url = new URL(String(input));
-    const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
-    const method = init.method ?? "GET";
-    const body = typeof init.body === "string" ? JSON.parse(init.body) : null;
+    const entries = Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]);
+    const headers = Object.fromEntries(entries);
+    const [method, body] = [init.method ?? "GET", typeof init.body === "string" ? JSON.parse(init.body) : null];
     requests.push({ method, url: url.href, headers, body });
     if (url.origin !== `https://${ref}.supabase.co` || !url.pathname.startsWith("/auth/v1/admin/users"))
       return json(404, { code: "not_found" });
     if (failWith !== null) return json(failWith, { code: "unexpected_failure", msg: `echo ${headers.apikey}` });
     if (headers.apikey !== key || headers.authorization !== `Bearer ${key}`) return json(401, { error_code: "no_authorization" });
     const id = url.pathname.split("/")[5];
-    if (id === undefined || id === "") {
+    if (!id) {
       if (method === "POST") {
-        const user: FakeUser = { id: randomUUID(), email: String(body.email).toLowerCase(), app_metadata: { provider: "email", ...body.app_metadata } };
-        users.set(user.id, user);
-        return json(200, user);
+        const u: FakeUser = { id: randomUUID(), email: String(body.email).toLowerCase(),
+          app_metadata: { provider: "email", ...body.app_metadata } };
+        users.set(u.id, u); return json(200, u);
       }
-      const page = Number(url.searchParams.get("page") ?? "1");
-      const perPage = Number(url.searchParams.get("per_page") ?? "50");
-      const filter = url.searchParams.get("filter") ?? "";
-      const all = [...users.values()].filter((user) => user.email.includes(filter));
-      return json(200, { aud: "authenticated", users: all.slice((page - 1) * perPage, page * perPage) });
+      const [pg, per] = [Number(url.searchParams.get("page") ?? "1"), Number(url.searchParams.get("per_page") ?? "50")];
+      const all = [...users.values()].filter((u) => u.email.includes(url.searchParams.get("filter") ?? ""));
+      return json(200, { aud: "authenticated", users: all.slice((pg - 1) * per, pg * per) });
     }
-    const user = users.get(id);
-    if (!user) return json(404, { error_code: "user_not_found" });
-    if (method === "GET") return json(200, user);
-    if (method === "PUT") {
-      user.app_metadata = { ...user.app_metadata, ...body.app_metadata };
-      return json(200, user);
-    }
-    if (method === "DELETE") {
-      users.delete(id);
-      return json(200, {});
-    }
+    const u = users.get(id);
+    if (!u) return json(404, { error_code: "user_not_found" });
+    if (method === "GET") return json(200, u);
+    if (method === "PUT") { u.app_metadata = { ...u.app_metadata, ...body.app_metadata }; return json(200, u); }
+    if (method === "DELETE") { users.delete(id); return json(200, {}); }
     return json(405, { code: "method_not_allowed" });
   }) as typeof globalThis.fetch;
-
   return {
-    fetch,
-    users,
-    requests,
-    failAll(status: number | null) {
-      failWith = status;
+    fetch, users, requests, failAll: (s: number | null) => { failWith = s; },
+    addUser(email: string, appMetadata: Record<string, unknown> = {}) {
+      const u: FakeUser = { id: randomUUID(), email, app_metadata: { provider: "email", providers: ["email"], ...appMetadata } };
+      users.set(u.id, u); return u.id;
     },
-    addUser(email: string, appMetadata: Record<string, unknown> = {}): string {
-      const user: FakeUser = { id: randomUUID(), email, app_metadata: { provider: "email", providers: ["email"], ...appMetadata } };
-      users.set(user.id, user);
-      return user.id;
-    },
-    claimOf(userId: string): unknown {
-      return users.get(userId)?.app_metadata.tenant_id;
-    },
+    claimOf: (userId: string): unknown => users.get(userId)?.app_metadata.tenant_id,
   };
 }

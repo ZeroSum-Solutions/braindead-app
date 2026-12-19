@@ -1,33 +1,5 @@
-/**
- * e2e:live stack: a throwaway database on the local test cluster, the demo seed, the real
- * API (as the unprivileged runtime role) and a production build of the dashboard pointed at
- * it. Everything started here is stopped, and the database dropped, in the returned teardown.
- *
- * Auth runs as in production: a random per-run secret, a required issuer, a required `iat`
- * and the default one-hour lifetime cap. The seed's 7-day token is only a source of the demo
- * principal. Every token names a session in the auth stub (auth.sessions), which the API checks
- * on each request, and its user must be a member of the business.
- *
- * Sign-in runs as in production too, except for the email: a fake Supabase Auth (fake-gotrue.ts)
- * on a free loopback port keeps its users and sessions in this run's auth stub and, instead of
- * sending the link, serves the last one at /__test/last-link. The dashboard server gets its URL
- * and a random anon key; the browser never sees a token or the key: the build is scanned for them.
- *
- * The API also serves the public booking page and widget (public-intake.md), with a random
- * per-run key secret and PUBLIC_BASE_URL set to its own loopback address.
- *
- * Google Calendar connecting is on (google-calendar.md G-1, G-2) against the in-process fake
- * Google from the core tests, on a free loopback port: its consent screen grants at once and
- * redirects to the dashboard's callback route, as GOOGLE_REDIRECT_URL says. The state, channel
- * and sealing keys are random per run. No calendar worker runs, so nothing is synced or pushed.
- *
- * Children never inherit the shell's environment (see child-env.ts): each gets an allowlist
- * plus what is set here, and every database URL must name this run's zs_e2e_* database.
- *
- * Logs go through redactingLog, so no JWT is ever written to disk. Teardown deletes the
- * live build (.next-live) and test-results/live; set ZS_LIVE_KEEP_LOGS=1 to keep the logs.
- * After setup the seeded rows are snapshotted, and fixtures.ts puts them back before each test.
- */
+// e2e:live stack: throwaway DB, demo seed, real API (zs_runtime), fake GoTrue/Google, production build.
+// Strict child env allowlist (child-env.ts), redacted logs (redact.ts), bundle secret scan, per-test row reset.
 import { spawn, type ChildProcess } from "node:child_process";
 import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
@@ -38,26 +10,21 @@ import { SignJWT, decodeJwt } from "jose";
 import pg from "pg";
 import { createFakeGoogle } from "../../../../packages/core/test/calendar/fake-google";
 import { findBundleLeaks } from "../../scripts/bundle-secrets";
-import { createFakeGoTrue, serveFakeGoTrue } from "./fake-gotrue";
-import { pgAuthStore } from "./pg-auth-store";
 import { assertThrowawayDatabaseEnv, childEnv, type Env } from "./child-env";
 import { LIVE } from "./env";
+import { createFakeGoTrue, serveFakeGoTrue } from "./fake-gotrue";
+import { pgAuthStore } from "./pg-auth-store";
 import { redactingLog } from "./redact";
 import { SNAPSHOT_SQL } from "./reset";
 
-/** Required `iss` for this run; the API checks it because JWT_ISSUER is set. */
 const ISSUER = "https://zs-e2e-live.local/auth/v1";
-/** The API default, set explicitly so the harness never inherits a longer local-dev cap. */
 const MAX_TTL_SECONDS = 3600;
-/** The API default for how far `iat` may lie ahead, also set explicitly. */
 const CLOCK_SKEW_SECONDS = 60;
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const dashboardDir = path.resolve(here, "../..");
+const dashboardDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const apiDir = path.resolve(dashboardDir, "../api");
 const logDir = path.join(dashboardDir, "test-results", "live");
+const hex32 = () => randomBytes(32).toString("hex");
 
-/** Same boundary as the db test harness: loopback only, never a default or Supabase port. */
 function adminUrl(): URL {
   const url = new URL(process.env.ZS_TEST_DATABASE_URL ?? "postgres://postgres@127.0.0.1:55432/postgres");
   const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname.toLowerCase());
@@ -67,34 +34,33 @@ function adminUrl(): URL {
   return url;
 }
 
-async function assertPortFree(port: number) {
-  await new Promise<void>((resolve, reject) => {
-    const server = createServer();
-    server.once("error", () => reject(new Error(`Port ${port} is in use. Stop whatever runs there and retry.`)));
-    server.listen(port, "127.0.0.1", () => server.close(() => resolve()));
-  });
-}
+const assertPortFree = (port: number) => new Promise<void>((resolve, reject) => {
+  const s = createServer();
+  s.once("error", () => reject(new Error(`Port ${port} is in use. Stop whatever runs there and retry.`)));
+  s.listen(port, "127.0.0.1", () => s.close(() => resolve()));
+});
 
-function run(name: string, command: string, args: string[], options: { cwd: string; env: Env }): Promise<string> {
+function run(name: string, cmd: string, args: string[], opts: { cwd: string; env: Env }): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] });
-    let output = "";
+    const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] });
     const log = redactingLog(path.join(logDir, `${name}.log`));
-    child.stdout.on("data", (chunk: Buffer) => { output += chunk; log.write(chunk); });
-    child.stderr.on("data", (chunk: Buffer) => log.write(chunk));
+    let out = "";
+    child.stdout.on("data", (c: Buffer) => { out += c; log.write(c); });
+    child.stderr.on("data", (c: Buffer) => log.write(c));
     child.once("error", reject);
     child.once("exit", (code) => {
       log.end();
-      if (code === 0) resolve(output);
+      if (code === 0) resolve(out);
       else reject(new Error(`${name} exited with ${code}; see test-results/live/${name}.log`));
     });
   });
 }
 
-/** Long-running server in its own process group, so teardown stops pnpm and its children. */
-function start(name: string, command: string, args: string[], options: { cwd: string; env: Env }): ChildProcess {
+function start(name: string, cmd: string, args: string[], opts: { cwd: string; env: Env }): ChildProcess {
   const log = redactingLog(path.join(logDir, `${name}.log`));
-  const child = spawn(command, args, { cwd: options.cwd, env: options.env as NodeJS.ProcessEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(cmd, args, {
+    cwd: opts.cwd, env: opts.env as NodeJS.ProcessEnv, detached: true, stdio: ["ignore", "pipe", "pipe"],
+  });
   child.stdout!.pipe(log);
   child.stderr!.pipe(log);
   return child;
@@ -102,40 +68,32 @@ function start(name: string, command: string, args: string[], options: { cwd: st
 
 async function stop(child: ChildProcess) {
   if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
-  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-  const signal = (name: NodeJS.Signals) => {
-    try {
-      process.kill(-child.pid!, name);
-    } catch {
-      // Already gone.
-    }
-  };
-  signal("SIGTERM");
-  const timer = setTimeout(() => signal("SIGKILL"), 5000);
+  const exited = new Promise<void>((r) => child.once("exit", () => r()));
+  const sig = (s: NodeJS.Signals) => { try { process.kill(-child.pid!, s); } catch { /* gone */ } };
+  sig("SIGTERM");
+  const timer = setTimeout(() => sig("SIGKILL"), 5000);
   await exited;
   clearTimeout(timer);
 }
 
 async function waitFor(url: string, child: ChildProcess, name: string, timeoutMs: number) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+  for (const deadline = Date.now() + timeoutMs; Date.now() < deadline;) {
     if (child.exitCode !== null) throw new Error(`${name} stopped early; see test-results/live/${name}.log`);
-    try {
-      const response = await fetch(url);
-      if (response.ok) return;
-    } catch {
-      // Not listening yet.
-    }
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (await fetch(url).then((r) => r.ok, () => false)) return;
+    await new Promise((r) => setTimeout(r, 250));
   }
   throw new Error(`${name} did not answer ${url} within ${timeoutMs / 1000}s`);
 }
 
+async function withClient<T>(url: string, fn: (c: pg.Client) => Promise<T>): Promise<T> {
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  try { return await fn(client); } finally { await client.end(); }
+}
+
 export default async function globalSetup() {
   mkdirSync(logDir, { recursive: true });
-  await assertPortFree(LIVE.apiPort);
-  await assertPortFree(LIVE.webPort);
-
+  await Promise.all([assertPortFree(LIVE.apiPort), assertPortFree(LIVE.webPort)]);
   const admin = adminUrl();
   const database = `zs_e2e_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`;
   const databaseUrl = new URL(admin);
@@ -143,15 +101,8 @@ export default async function globalSetup() {
   const runtimeUrl = new URL(databaseUrl);
   runtimeUrl.username = "zs_runtime";
   runtimeUrl.password = "";
-  const jwtSecret = randomBytes(32).toString("hex");
-  // Signs this run's public booking keys; the API serves the booking page and widget with it.
-  const bookingKeySecret = randomBytes(32).toString("hex");
-  // The sign-in limits count in the API (public.rate_limit_take); the dashboard holds the same secret.
-  const signInLimiterSecret = randomBytes(32).toString("hex");
-  // Google Calendar (G-12): this run's signing secrets and sealing key pair.
-  const googleStateSecret = randomBytes(32).toString("hex");
-  const googleChannelSecret = randomBytes(32).toString("hex");
-  // X25519, as the API's GOOGLE_TOKEN_PUBLIC_KEY wants it (G-3): base64 of the DER SPKI.
+  const [jwtSecret, bookingKeySecret, signInLimiterSecret, googleStateSecret, googleChannelSecret] =
+    [hex32(), hex32(), hex32(), hex32(), hex32()];
   const sealPair = generateKeyPairSync("x25519");
   const sealKeys = {
     publicKey: sealPair.publicKey.export({ type: "spki", format: "der" }).toString("base64"),
@@ -159,68 +110,45 @@ export default async function globalSetup() {
   };
   const children: ChildProcess[] = [];
   const closers: (() => Promise<void>)[] = [];
-
-  const adminClient = async <T>(work: (client: pg.Client) => Promise<T>) => {
-    const client = new pg.Client({ connectionString: admin.href });
-    await client.connect();
-    try {
-      return await work(client);
-    } finally {
-      await client.end();
-    }
-  };
-
-  /** Stop everything, drop the database and delete the build; logs stay only on request. */
   const teardown = async (keepLogs = process.env.ZS_LIVE_KEEP_LOGS === "1") => {
-    for (const child of children.reverse()) await stop(child);
+    for (const c of children.reverse()) await stop(c);
     for (const close of closers.reverse()) await close();
-    await adminClient((client) => client.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`));
+    await withClient(admin.href, (c) => c.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`));
     rmSync(path.join(dashboardDir, ".next-live"), { recursive: true, force: true });
     if (!keepLogs) rmSync(logDir, { recursive: true, force: true });
   };
 
-  await adminClient((client) => client.query(`CREATE DATABASE "${database}"`));
+  await withClient(admin.href, (c) => c.query(`CREATE DATABASE "${database}"`));
   try {
-    /** A clean env for one child; refuses to start it unless every database URL is this run's. */
     const envFor = (set: Record<string, string>) => {
       const env = childEnv(set);
       assertThrowawayDatabaseEnv(env, database);
       return env;
     };
-
-    // seed:demo applies the migrations, makes sure zs_runtime exists, seeds Halden & Rowe and prints a JWT.
-    const seedOutput = await run("seed", "pnpm", ["run", "seed:demo"], {
+    const seedOut = await run("seed", "pnpm", ["run", "seed:demo"], {
       cwd: apiDir,
       env: envFor({ DATABASE_URL: databaseUrl.href, RUNTIME_DATABASE_URL: runtimeUrl.href, JWT_SECRET: jwtSecret }),
     });
-    const token = /Dev JWT[^\n]*:\n(\S+)/.exec(seedOutput)?.[1];
+    const token = /Dev JWT[^\n]*:\n(\S+)/.exec(seedOut)?.[1];
     if (!token) throw new Error("seed:demo did not print a dev JWT; see test-results/live/seed.log");
+    await withClient(databaseUrl.href, (c) => c.query(SNAPSHOT_SQL));
 
-    // Snapshot the seeded rows, so each test can start from them (see fixtures.ts).
-    const runClient = new pg.Client({ connectionString: databaseUrl.href });
-    await runClient.connect();
-    try {
-      await runClient.query(SNAPSHOT_SQL);
-    } finally {
-      await runClient.end();
-    }
+    const claims = decodeJwt(token) as { sub?: string; app_metadata?: { tenant_id?: string } };
+    const [ownerId, tenantId] = [claims.sub, claims.app_metadata?.tenant_id];
+    if (!ownerId || !tenantId) throw new Error("Dev JWT has no user or tenant");
 
-    const seedClaims = decodeJwt(token) as { sub?: string; app_metadata?: { tenant_id?: string } };
-    const tenantId = seedClaims.app_metadata?.tenant_id;
-    if (!seedClaims.sub || !tenantId) throw new Error("Dev JWT has no user or tenant");
-    const ownerId = seedClaims.sub;
-
-    // The fake Supabase Auth and the people it knows, in this run's auth stub.
     const authPool = new pg.Pool({ connectionString: databaseUrl.href, max: 4 });
     closers.push(() => authPool.end());
     const store = pgAuthStore(authPool);
     const owner = await store.userById(ownerId);
     if (!owner) throw new Error("seed:demo did not add the owner to the auth stub");
-    // A second person in the same business (staff), for the conflicting writes, and a signed-in
-    // person who belongs to no business.
+
     const addUser = async (email: string, role?: "staff") => {
       const id = randomUUID();
-      await authPool.query("INSERT INTO auth.users (id, email, raw_app_meta_data) VALUES ($1, $2, $3::jsonb)", [id, email, JSON.stringify({ tenant_id: tenantId })]);
+      await authPool.query(
+        "INSERT INTO auth.users (id, email, raw_app_meta_data) VALUES ($1, $2, $3::jsonb)",
+        [id, email, JSON.stringify({ tenant_id: tenantId })],
+      );
       if (role) {
         await authPool.query(
           `INSERT INTO public.tenant_members (tenant_id, id, email, user_id, role, invited_by, created_at, updated_at)
@@ -230,34 +158,30 @@ export default async function globalSetup() {
       }
       return id;
     };
-    const staffId = await addUser("staff@example.com", "staff");
-    const outsiderId = await addUser("outsider@example.com");
+    const [staffId, outsiderId] = [await addUser("staff@example.com", "staff"), await addUser("outsider@example.com")];
     const anonKey = randomBytes(24).toString("base64url");
-    const gotrue = createFakeGoTrue({ jwtSecret, issuer: ISSUER, anonKey, store, ttlSeconds: MAX_TTL_SECONDS });
-    const auth = await serveFakeGoTrue(gotrue);
+    const auth = await serveFakeGoTrue(createFakeGoTrue({ jwtSecret, issuer: ISSUER, anonKey, store, ttlSeconds: MAX_TTL_SECONDS }));
     closers.push(auth.close);
-
     const google = await createFakeGoogle({ clock: { now: () => new Date() } });
     closers.push(google.close);
 
     const now = Math.floor(Date.now() / 1000);
-    // Every token carries iat: the API requires it and checks exp - iat against the cap.
-    const sign = async (sub: string, claims: { role: string; iss?: string; sessionId?: string }, ttlSeconds = MAX_TTL_SECONDS, withIat = true) => {
-      const { iss, sessionId, ...rest } = claims;
-      let jwt = new SignJWT({ ...rest, session_id: sessionId ?? (await store.startSession(sub)), app_metadata: { tenant_id: tenantId } })
+    const sign = async (
+      sub: string, opts: { role: string; iss?: string; sessionId?: string }, ttl = MAX_TTL_SECONDS, withIat = true,
+    ) => {
+      const sessionId = opts.sessionId ?? (await store.startSession(sub));
+      let jwt = new SignJWT({ role: opts.role, session_id: sessionId, app_metadata: { tenant_id: tenantId } })
         .setProtectedHeader({ alg: "HS256", typ: "JWT" })
-        .setSubject(sub)
-        .setAudience("authenticated")
-        .setExpirationTime(now + ttlSeconds);
+        .setSubject(sub).setAudience("authenticated").setExpirationTime(now + ttl);
       if (withIat) jwt = jwt.setIssuedAt(now);
-      return (iss ? jwt.setIssuer(iss) : jwt).sign(new TextEncoder().encode(jwtSecret));
+      return (opts.iss ? jwt.setIssuer(opts.iss) : jwt).sign(new TextEncoder().encode(jwtSecret));
     };
-    const ownerToken = await sign(ownerId, { role: "authenticated", iss: ISSUER });
-    const otherToken = await sign(staffId, { role: "authenticated", iss: ISSUER });
-    const outsiderToken = await sign(outsiderId, { role: "authenticated", iss: ISSUER });
+    const [ownerToken, otherToken, outsiderToken] = await Promise.all([
+      sign(ownerId, { role: "authenticated", iss: ISSUER }),
+      sign(staffId, { role: "authenticated", iss: ISSUER }),
+      sign(outsiderId, { role: "authenticated", iss: ISSUER }),
+    ]);
     const endedSession = await store.startSession(ownerId);
-    // Tokens the API must refuse: wrong role, missing issuer, missing iat, one second over the
-    // cap, and a session that was signed out.
     const refusedTokens = {
       anonRole: await sign(ownerId, { role: "anon", iss: ISSUER }),
       noIssuer: await sign(ownerId, { role: "authenticated" }),
@@ -270,76 +194,49 @@ export default async function globalSetup() {
 
     const api = start("api", "pnpm", ["run", "start"], {
       cwd: apiDir,
-      // No ALLOWED_ORIGINS: the browser only talks to the dashboard, never to the API.
       env: envFor({
-        DATABASE_URL: runtimeUrl.href,
-        JWT_VERIFIER: "hs256",
-        JWT_SECRET: jwtSecret,
-        JWT_ISSUER: ISSUER,
-        JWT_MAX_TTL_SECONDS: String(MAX_TTL_SECONDS),
-        JWT_CLOCK_SKEW_SECONDS: String(CLOCK_SKEW_SECONDS),
-        // As hosted: the API asks Supabase Auth (here the fake) whether each token's session is
-        // live. No cache, so a sign-out is refused on the very next request.
-        SESSION_CHECK: "supabase",
-        SUPABASE_URL: auth.url,
-        SUPABASE_ANON_KEY: anonKey,
-        SESSION_CACHE_SECONDS: "0",
-        PORT: String(LIVE.apiPort),
-        PUBLIC_BOOKING_KEY_SECRET: bookingKeySecret,
-        SIGN_IN_LIMITER_SECRET: signInLimiterSecret,
-        PUBLIC_BASE_URL: LIVE.apiUrl,
-        // Releases live in the API's memory: no R2 here. The DB rows are the real ones.
-        SITES_STORE: "memory",
-        GOOGLE_CLIENT_ID: google.clientId,
-        GOOGLE_CLIENT_SECRET: google.clientSecret,
-        GOOGLE_OAUTH_BASE_URL: google.baseUrl,
-        GOOGLE_TOKEN_BASE_URL: google.baseUrl,
-        GOOGLE_API_BASE_URL: google.baseUrl,
+        DATABASE_URL: runtimeUrl.href, JWT_VERIFIER: "hs256", JWT_SECRET: jwtSecret, JWT_ISSUER: ISSUER,
+        JWT_MAX_TTL_SECONDS: String(MAX_TTL_SECONDS), JWT_CLOCK_SKEW_SECONDS: String(CLOCK_SKEW_SECONDS),
+        SESSION_CHECK: "supabase", SUPABASE_URL: auth.url, SUPABASE_ANON_KEY: anonKey, SESSION_CACHE_SECONDS: "0",
+        PORT: String(LIVE.apiPort), PUBLIC_BOOKING_KEY_SECRET: bookingKeySecret, SIGN_IN_LIMITER_SECRET: signInLimiterSecret,
+        PUBLIC_BASE_URL: LIVE.apiUrl, SITES_STORE: "memory",
+        GOOGLE_CLIENT_ID: google.clientId, GOOGLE_CLIENT_SECRET: google.clientSecret,
+        GOOGLE_OAUTH_BASE_URL: google.baseUrl, GOOGLE_TOKEN_BASE_URL: google.baseUrl, GOOGLE_API_BASE_URL: google.baseUrl,
         GOOGLE_REDIRECT_URL: `${LIVE.webUrl}/api/calendar/google/callback`,
         GOOGLE_RETURN_URL: `${LIVE.webUrl}/account/connections`,
-        GOOGLE_STATE_SECRET: googleStateSecret,
-        GOOGLE_TOKEN_PUBLIC_KEY: sealKeys.publicKey,
+        GOOGLE_STATE_SECRET: googleStateSecret, GOOGLE_TOKEN_PUBLIC_KEY: sealKeys.publicKey,
         GOOGLE_CHANNEL_SECRET: googleChannelSecret,
       }),
     });
     children.push(api);
     await waitFor(`${LIVE.apiUrl}/healthz`, api, "api", 30_000);
 
-    // All server-only: the dashboard's server reads them at request time. The build gets them
-    // too, so the scan below would catch code that inlines one into the browser bundle.
     const webEnv = envFor({
-      NEXT_DIST_DIR: ".next-live",
-      ZS_API_URL: LIVE.apiUrl,
-      SUPABASE_URL: auth.url,
-      SUPABASE_ANON_KEY: anonKey,
-      // One address for every test (no trusted proxy): lift the sign-in limits for the run.
-      DASHBOARD_SIGN_IN_PER_ADDRESS: "10000",
-      DASHBOARD_SIGN_IN_GLOBAL: "10000",
-      DASHBOARD_SIGN_IN_LIMITER_SECRET: signInLimiterSecret,
-      NEXT_TELEMETRY_DISABLED: "1",
+      NEXT_DIST_DIR: ".next-live", ZS_API_URL: LIVE.apiUrl, SUPABASE_URL: auth.url, SUPABASE_ANON_KEY: anonKey,
+      DASHBOARD_SIGN_IN_PER_ADDRESS: "10000", DASHBOARD_SIGN_IN_GLOBAL: "10000",
+      DASHBOARD_SIGN_IN_LIMITER_SECRET: signInLimiterSecret, NEXT_TELEMETRY_DISABLED: "1",
     });
     await run("build", "pnpm", ["exec", "next", "build", "--webpack"], { cwd: dashboardDir, env: webEnv });
     const leaks = findBundleLeaks(path.join(dashboardDir, ".next-live"), [
-      ownerToken, otherToken, outsiderToken, token, jwtSecret, anonKey, bookingKeySecret, signInLimiterSecret, googleStateSecret, googleChannelSecret, sealKeys.privateKey,
+      ownerToken, otherToken, outsiderToken, token, jwtSecret, anonKey,
+      bookingKeySecret, signInLimiterSecret, googleStateSecret, googleChannelSecret, sealKeys.privateKey,
     ]);
     if (leaks.length > 0) {
-      throw new Error(`The dashboard build ships a token or secret: ${leaks.map((leak) => `${leak.kind} in ${leak.file}`).join(", ")}`);
+      throw new Error(`The dashboard build ships a token or secret: ${leaks.map((l) => `${l.kind} in ${l.file}`).join(", ")}`);
     }
-    const web = start("web", "pnpm", ["exec", "next", "start", "--hostname", "127.0.0.1", "--port", String(LIVE.webPort)], { cwd: dashboardDir, env: webEnv });
+    const web = start(
+      "web", "pnpm", ["exec", "next", "start", "--hostname", "127.0.0.1", "--port", String(LIVE.webPort)],
+      { cwd: dashboardDir, env: webEnv },
+    );
     children.push(web);
     await waitFor(LIVE.webUrl, web, "web", 60_000);
 
-    // Workers inherit these.
-    process.env.ZS_LIVE_TOKEN = ownerToken;
-    process.env.ZS_LIVE_OTHER_TOKEN = otherToken;
-    process.env.ZS_LIVE_OUTSIDER_TOKEN = outsiderToken;
-    process.env.ZS_LIVE_REFUSED_TOKENS = JSON.stringify(refusedTokens);
-    process.env.ZS_LIVE_AUTH_URL = auth.url;
-    process.env.ZS_LIVE_OWNER_EMAIL = owner.email;
-    // Superuser URL for this run's database only; reset.ts checks the name before using it.
-    process.env.ZS_LIVE_RESET_DB_URL = databaseUrl.href;
+    Object.assign(process.env, {
+      ZS_LIVE_TOKEN: ownerToken, ZS_LIVE_OTHER_TOKEN: otherToken, ZS_LIVE_OUTSIDER_TOKEN: outsiderToken,
+      ZS_LIVE_REFUSED_TOKENS: JSON.stringify(refusedTokens), ZS_LIVE_AUTH_URL: auth.url,
+      ZS_LIVE_OWNER_EMAIL: owner.email, ZS_LIVE_RESET_DB_URL: databaseUrl.href,
+    });
   } catch (error) {
-    // Keep the (redacted) logs the error message points at.
     await teardown(true);
     throw error;
   }

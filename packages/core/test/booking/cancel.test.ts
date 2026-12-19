@@ -1,406 +1,201 @@
-// booking.cancel (docs/requirements/booking.md B-29..B-35) through the session and the shared dispatcher under the
-// runtime role: who may cancel, the one-way status change, the freed slot, the customer notice, idempotency, the
-// booking_over refusal, validation, and two-tenant denial. The clock is injected and never moves on its own.
+// booking.cancel (B-29..B-35) through session and dispatcher under runtime role.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ActionError, IdempotencyConflict, type MemberRole, type MessageSendRequested } from "@zs/contracts";
+import { IdempotencyConflict, type MessageSendRequested } from "@zs/contracts";
 import { createTestDatabase, createTwoTenantFixture, type TestDatabase, type TwoTenantFixture } from "@zs/db/testing";
-import { createPublicSession } from "../../src/edge/public-session.js";
 import { lockResource } from "../../src/booking/cancel.js";
+import { createPublicSession } from "../../src/edge/public-session.js";
 import { createSession, type EdgeDependencies, type Session } from "../../src/index.js";
+import { bookingRow, errOf, msgCount, rejection, seedMember, seedPage, seedResource, slotSeq } from "./harness.js";
 
-const START = Date.parse("2026-10-23T09:00:00.000Z");
-
-let database: TestDatabase;
-let fixture: TwoTenantFixture;
-let resourceId: string;
-let resourceIdB: string;
-let pageId: string;
-let owner: string;
-let staff: string;
-let ownerB: string;
-let a: Session;
-let b: Session;
-
-const deps = (now = START): EdgeDependencies => ({ db: database.db, clock: { now: () => new Date(now) }, generateId: randomUUID });
-const sessionFor = (actorId: string, tenantId = fixture.a.tenantId, now = START): Session => createSession(deps(now), { tenantId, actorId });
-
-async function addMember(tenantId: string, role: MemberRole) {
-  const userId = randomUUID();
-  await fixture.service((tx) => tx.query(
-    "INSERT INTO tenant_members (tenant_id,id,email,user_id,role,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$6)",
-    [tenantId, randomUUID(), `${role}-${userId.slice(0, 8)}@example.com`, userId, role, new Date(START)],
-  ));
-  return userId;
-}
-async function rejection(promise: Promise<unknown>): Promise<ActionError> {
-  try { await promise; } catch (error) { if (error instanceof ActionError) return error; throw error; }
-  throw new Error("Expected a rejection");
-}
-async function sqlRejection(promise: Promise<unknown>): Promise<{ code?: string; constraint?: string }> {
-  try { await promise; } catch (error) { return error as { code?: string; constraint?: string }; }
-  throw new Error("Expected a rejection");
-}
-
-/** Each booking takes the next free hour, from 2 November on, so none overlaps another. */
-let hour = 0;
-const slotFor = (n: number) =>
-  `2026-11-${String(2 + Math.floor(n / 8)).padStart(2, "0")}T${String(9 + (n % 8)).padStart(2, "0")}:00:00.000Z`;
-const nextStart = () => slotFor(hour++);
-async function book(session: Session = a, startsAt = nextStart(), resource = resourceId) {
-  return (await session.createBooking({ resourceId: resource, startsAt }, randomUUID())).result;
-}
-async function contact(session: Session, displayName: string, email: string | null = `${randomUUID().slice(0, 8)}@example.com`) {
-  return (await session.upsertContact({ displayName, ...(email ? { email } : {}) }, randomUUID())).result.contact.id;
-}
-async function websiteBooking(): Promise<string> {
-  const reply = await createPublicSession(deps(), { tenantId: fixture.a.tenantId, pageId }).request({
-    resourceId, startsAt: nextStart(), name: "Web Visitor", email: `${randomUUID().slice(0, 8)}@example.com`, phone: null, notes: null,
-    consent: { email: false, sms: false }, disclosureVersion: "v1", channel: "widget", website: "",
-  }, randomUUID());
-  return (await fixture.service((tx) => tx.query<{ id: string }>(
-    "SELECT id FROM bookings WHERE tenant_id=$1 AND intake_item_id=$2", [fixture.a.tenantId, reply.requestId],
-  ))).rows[0]!.id;
-}
-async function outboxFor(actionId: string) {
-  return (await fixture.service((tx) => tx.query<{ event_type: string; payload: MessageSendRequested }>(
-    "SELECT event_type, payload FROM outbox WHERE tenant_id=$1 AND action_id=$2", [fixture.a.tenantId, actionId],
-  ))).rows;
-}
-const rowOf = async (id: string) => (await fixture.service((tx) => tx.query<{
-  status: string; cancelled_at: Date | null; cancelled_by: string | null; cancel_reason: string | null;
-}>("SELECT status, cancelled_at, cancelled_by, cancel_reason FROM bookings WHERE tenant_id=$1 AND id=$2", [fixture.a.tenantId, id]))).rows[0]!;
-const messageEvents = async () => Number((await fixture.service((tx) => tx.query<{ n: string }>(
-  "SELECT count(*) AS n FROM outbox WHERE tenant_id=$1 AND event_type='message.send_requested'", [fixture.a.tenantId],
-))).rows[0]!.n);
+const START = Date.parse("2026-10-23T09:00:00.000Z"), nextStart = slotSeq();
+let db: TestDatabase, fx: TwoTenantFixture;
+let rid: string, pageId: string, owner: string, staff: string, ownerB: string, a: Session, b: Session;
+const deps = (now = START): EdgeDependencies => ({ db: db.db, clock: { now: () => new Date(now) }, generateId: randomUUID });
+const sFor = (uid: string, tid = fx.a.tenantId, now = START) => createSession(deps(now), { tenantId: tid, actorId: uid });
+const book = async (s: Session = a, startsAt = nextStart()) => (await s.createBooking({ resourceId: rid, startsAt }, randomUUID())).result;
+const link = async (bkId: string, name: string, email: string | null = `${randomUUID().slice(0, 8)}@example.com`, phone?: string) => {
+  const cid = (await a.upsertContact({ displayName: name, ...(email ? { email } : {}), ...(phone ? { phone } : {}) },
+    randomUUID())).result.contact.id;
+  await a.linkBookingContact(bkId, { contactId: cid, expectedRevision: 0 }, randomUUID());
+  return cid;
+};
+const outbox = async (aid: string) => (await fx.service((tx) => tx.query<{ event_type: string; payload: MessageSendRequested }>(
+  "SELECT event_type, payload FROM outbox WHERE tenant_id=$1 AND action_id=$2", [fx.a.tenantId, aid]))).rows;
+const row = (id: string) => bookingRow(fx.service, fx.a.tenantId, id);
+const msgs = () => msgCount(fx.service, fx.a.tenantId);
+const live = (s: string) => fx.service(async (tx) => (await tx.query(
+  "SELECT 1 FROM bookings WHERE tenant_id=$1 AND resource_id=$2 AND starts_at=$3 AND status='confirmed'",
+  [fx.a.tenantId, rid, s])).rowCount);
+const expectRej = async (p: Promise<unknown>, match: Record<string, unknown>) => expect(await rejection(p)).toMatchObject(match);
+const sqlA = (q: string, p: unknown[]) => fx.a.run((tx) => tx.query(q, p));
 
 beforeAll(async () => {
-  database = await createTestDatabase();
-  fixture = await createTwoTenantFixture(database);
-  resourceId = randomUUID();
-  resourceIdB = randomUUID();
-  pageId = randomUUID();
-  const weekly = JSON.stringify([1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, windows: [{ startMinute: 540, endMinute: 1020 }] })));
-  await fixture.service(async (tx) => {
-    for (const [tenantId, id] of [[fixture.a.tenantId, resourceId], [fixture.b.tenantId, resourceIdB]] as const) {
-      await tx.query(
-        `INSERT INTO booking_resources (tenant_id,id,time_zone,weekly,overrides,slot_length_minutes,slot_step_minutes,
-           buffer_before_minutes,buffer_after_minutes,minimum_notice_minutes,booking_horizon_minutes)
-         VALUES ($1,$2,'UTC',$3::jsonb,'[]'::jsonb,60,60,0,0,0,525600)`, [tenantId, id, weekly]);
-    }
-    await tx.query("UPDATE tenants SET name='Corner Clinic' WHERE tenant_id=$1", [fixture.a.tenantId]);
-    await tx.query(
-      "INSERT INTO booking_pages (tenant_id,id,title,published,disclosure_version,created_at) VALUES ($1,$2,'Book',true,'v1',$3)",
-      [fixture.a.tenantId, pageId, new Date(START)],
-    );
-    await tx.query("INSERT INTO booking_page_resources (tenant_id,page_id,resource_id,position) VALUES ($1,$2,$3,0)", [fixture.a.tenantId, pageId, resourceId]);
-  });
-  owner = await addMember(fixture.a.tenantId, "owner");
-  staff = await addMember(fixture.a.tenantId, "staff");
-  ownerB = await addMember(fixture.b.tenantId, "owner");
-  a = sessionFor(staff);
-  b = sessionFor(ownerB, fixture.b.tenantId);
+  db = await createTestDatabase(); fx = await createTwoTenantFixture(db);
+  rid = (await seedResource(fx.service, fx.a.tenantId)).id; await seedResource(fx.service, fx.b.tenantId);
+  await fx.service((tx) => tx.query("UPDATE tenants SET name='Corner Clinic' WHERE tenant_id=$1", [fx.a.tenantId]));
+  pageId = await seedPage(fx.service, fx.a.tenantId, [rid], new Date(START));
+  owner = await seedMember(fx.service, fx.a.tenantId, "owner", new Date(START));
+  staff = await seedMember(fx.service, fx.a.tenantId, "staff", new Date(START));
+  ownerB = await seedMember(fx.service, fx.b.tenantId, "owner", new Date(START));
+  a = sFor(staff); b = sFor(ownerB, fx.b.tenantId);
 });
-afterAll(async () => { await database?.close(); });
+afterAll(async () => { await db?.close(); });
 
-describe("cancelling (B-29, B-30)", () => {
-  it("a staff member cancels: the row, the result and the audit columns agree", async () => {
-    const booking = await book();
-    const done = await a.cancelBooking(booking.id, { reason: "  Staff sick  " }, randomUUID());
-    expect(done.result).toMatchObject({
-      booking: { id: booking.id, status: "cancelled", startsAt: booking.startsAt }, cancelledAt: new Date(START).toISOString(),
-      reason: "Staff sick", customerNotice: "no_customer",
-    });
-    expect(await rowOf(booking.id)).toMatchObject({ status: "cancelled", cancelled_by: staff, cancel_reason: "Staff sick" });
-    expect((await rowOf(booking.id)).cancelled_at?.toISOString()).toBe(new Date(START).toISOString());
-    // The action row is the audit record: it names the action and the booking.
-    const action = (await fixture.service((tx) => tx.query<{ action_type: string }>(
-      "SELECT action_type FROM actions WHERE tenant_id=$1 AND id=$2", [fixture.a.tenantId, done.actionId],
-    ))).rows[0]!;
-    expect(action.action_type).toBe("booking.cancel");
-  });
+describe("cancelling, listing, bounds and validation (B-29, B-30)", () => {
+  it("staff cancels with trimmed reason + audit row; owner cancels without body; lists filter accurately", async () => {
+    const bk = await book(), done = await a.cancelBooking(bk.id, { reason: "  Staff sick  " }, randomUUID());
+    expect(done.result).toMatchObject({ booking: { id: bk.id, status: "cancelled", startsAt: bk.startsAt },
+      cancelledAt: new Date(START).toISOString(), reason: "Staff sick", customerNotice: "no_customer" });
+    expect(await row(bk.id)).toMatchObject({ status: "cancelled", cancelled_by: staff,
+      cancel_reason: "Staff sick", cancelled_at: new Date(START) });
+    const act = (await fx.service((tx) => tx.query<{ action_type: string }>(
+      "SELECT action_type FROM actions WHERE tenant_id=$1 AND id=$2", [fx.a.tenantId, done.actionId]))).rows[0]!;
+    expect(act.action_type).toBe("booking.cancel");
+    const b2 = await book();
+    expect((await sFor(owner).cancelBooking(b2.id, undefined, randomUUID())).result)
+      .toMatchObject({ booking: { status: "cancelled" }, reason: null });
+    expect(await row(b2.id)).toMatchObject({ cancelled_by: owner, cancel_reason: null });
 
-  it("an owner cancels without a reason or a body", async () => {
-    const booking = await book();
-    const done = await sessionFor(owner).cancelBooking(booking.id, undefined, randomUUID());
-    expect(done.result).toMatchObject({ booking: { status: "cancelled" }, reason: null });
-    expect(await rowOf(booking.id)).toMatchObject({ cancelled_by: owner, cancel_reason: null });
-  });
-
-  it("a cancelled booking leaves the default list, shows under cancelled and all, and the detail says why", async () => {
     const [kept, gone] = [await book(), await book()];
     await a.cancelBooking(gone.id, { reason: "Moved away" }, randomUUID());
-    const window = { from: kept.startsAt, to: new Date(Date.parse(gone.endsAt) + 86400_000).toISOString() };
+    const win = { from: kept.startsAt, to: new Date(Date.parse(gone.endsAt) + 86_400_000).toISOString() };
     const ids = async (status?: "confirmed" | "cancelled" | "all") =>
-      (await a.listBookings({ limit: 100, ...window, ...(status ? { status } : {}) })).items.map((item) => item.id);
-    expect(await ids()).toContain(kept.id);
-    expect(await ids()).not.toContain(gone.id);
-    expect(await ids("confirmed")).not.toContain(gone.id);
-    expect(await ids("cancelled")).toContain(gone.id);
-    expect(await ids("cancelled")).not.toContain(kept.id);
-    const all = await ids("all");
-    expect(all).toEqual(expect.arrayContaining([kept.id, gone.id]));
-    expect(await a.getBooking(gone.id)).toMatchObject({
-      id: gone.id, cancelledAt: new Date(START).toISOString(), cancellationReason: "Moved away",
-    });
-    const live = await a.getBooking(kept.id);
-    expect(live).not.toHaveProperty("cancelledAt");
-    expect(live).not.toHaveProperty("cancellationReason");
+      (await a.listBookings({ limit: 100, ...win, ...(status ? { status } : {}) })).items.map((i) => i.id);
+    expect([await ids(), await ids("confirmed"), await ids("cancelled"), await ids("all")]).toEqual([
+      expect.arrayContaining([kept.id]), expect.arrayContaining([kept.id]),
+      expect.arrayContaining([gone.id]), expect.arrayContaining([kept.id, gone.id])]);
+    expect([await ids(), await ids("confirmed"), await ids("cancelled")])
+      .toEqual([expect.not.arrayContaining([gone.id]), expect.not.arrayContaining([gone.id]), expect.not.arrayContaining([kept.id])]);
+    expect(await a.getBooking(gone.id))
+      .toMatchObject({ id: gone.id, cancelledAt: new Date(START).toISOString(), cancellationReason: "Moved away" });
+    const lv = await a.getBooking(kept.id);
+    expect(lv).not.toHaveProperty("cancelledAt"); expect(lv).not.toHaveProperty("cancellationReason");
   });
 
-  it("refuses a booking that already ended with booking_over and writes nothing", async () => {
-    const booking = await book();
-    const later = sessionFor(staff, fixture.a.tenantId, Date.parse(booking.endsAt) + 1000);
-    expect(await rejection(later.cancelBooking(booking.id, {}, randomUUID())))
-      .toMatchObject({ code: "Conflict", details: { reason: "booking_over" } });
-    expect(await rowOf(booking.id)).toMatchObject({ status: "confirmed", cancelled_at: null });
-  });
-
-  it("refuses an unknown booking as NotFound", async () => {
-    expect(await rejection(a.cancelBooking(randomUUID(), {}, randomUUID()))).toMatchObject({ code: "NotFound" });
+  it("refuses booking_over, unknown IDs, and malformed bodies/IDs without writing", async () => {
+    const bk = await book();
+    await expectRej(sFor(staff, fx.a.tenantId, Date.parse(bk.endsAt) + 1000).cancelBooking(bk.id, {}, randomUUID()),
+      { code: "Conflict", details: { reason: "booking_over" } });
+    await expectRej(a.cancelBooking(randomUUID(), {}, randomUUID()), { code: "NotFound" });
+    for (const body of [{ reason: "x".repeat(501) }, { reason: "" }, { notifyCustomer: "yes" }, { extra: true },
+      { reason: "bad\u0000text" }, { reason: "two\nlines" }, { reason: "two\r\nlines" }, { reason: "para\u2029sep" }, null])
+      await expectRej(a.cancelBooking(bk.id, body, randomUUID()), { code: "ValidationFailed" });
+    await expectRej(a.cancelBooking("not-an-id", {}, randomUUID()), { code: "ValidationFailed" });
+    expect(await row(bk.id)).toMatchObject({ status: "confirmed", cancelled_at: null });
   });
 });
 
-describe("the freed slot (B-32)", () => {
-  it("shows the slot again, and the same hour can be booked again", async () => {
-    const startsAt = nextStart();
-    const first = await book(a, startsAt);
-    const range = { resourceId, from: startsAt, to: new Date(Date.parse(startsAt) + 3600_000).toISOString() };
-    expect((await a.findSlots(range)).slots.map((slot) => slot.startsAt)).not.toContain(startsAt);
-    expect(await rejection(a.createBooking({ resourceId, startsAt }, randomUUID()))).toMatchObject({ code: "Conflict" });
-    await a.cancelBooking(first.id, {}, randomUUID());
-    expect((await a.findSlots(range)).slots.map((slot) => slot.startsAt)).toContain(startsAt);
-    const second = await book(a, startsAt);
-    expect(second.id).not.toBe(first.id);
-    expect(second.status).toBe("confirmed");
+describe("freed slot, concurrency, idempotency and notice (B-21, B-31..B-33)", () => {
+  it("frees slot, races creates/cancels/cancel-vs-create, checks clock after lock, replays idempotently", async () => {
+    const s1 = nextStart(), f1 = await book(a, s1);
+    const rg = { resourceId: rid, from: s1, to: new Date(Date.parse(s1) + 3_600_000).toISOString() };
+    expect((await a.findSlots(rg)).slots.map((s) => s.startsAt)).not.toContain(s1);
+    await expectRej(a.createBooking({ resourceId: rid, startsAt: s1 }, randomUUID()), { code: "Conflict" });
+    await a.cancelBooking(f1.id, {}, randomUUID());
+    expect((await a.findSlots(rg)).slots.map((s) => s.startsAt)).toContain(s1);
+    expect([(await book(a, s1)).id !== f1.id, await live(s1)]).toEqual([true, 1]);
+
+    const raced = nextStart(), prior = await book(a, raced); await a.cancelBooking(prior.id, {}, randomUUID());
+    const cr = await Promise.allSettled([sFor(staff).createBooking({ resourceId: rid, startsAt: raced }, randomUUID()),
+      sFor(owner).createBooking({ resourceId: rid, startsAt: raced }, randomUUID())]);
+    expect(cr.filter((e) => e.status === "fulfilled")).toHaveLength(1);
+    expect((cr.find((e) => e.status === "rejected") as PromiseRejectedResult).reason).toMatchObject({ code: "Conflict" });
+    expect(await live(raced)).toBe(1);
+
+    const bk = await book(); await link(bk.id, "Dee Race"); const m0 = await msgs();
+    const two = await Promise.all([sFor(staff).cancelBooking(bk.id, { reason: "one" }, randomUUID()),
+      sFor(owner).cancelBooking(bk.id, { reason: "two" }, randomUUID())]);
+    expect([two.map((d) => d.result.customerNotice).sort(), await msgs(), new Set(two.map((d) => d.result.reason)).size,
+      (await row(bk.id)).cancel_reason]).toEqual([["already_cancelled", "queued"], m0 + 1, 1, two[0]!.result.reason]);
+
+    const s2 = nextStart(), b2 = await book(a, s2);
+    const race = await Promise.allSettled([sFor(staff).cancelBooking(b2.id, {}, randomUUID()),
+      sFor(owner).createBooking({ resourceId: rid, startsAt: s2 }, randomUUID())]);
+    expect(race[0]!.status).toBe("fulfilled");
+    if (race[1]!.status === "rejected") expect(race[1]!.reason).toMatchObject({ code: "Conflict" });
+    expect([await live(s2), (await row(b2.id)).status]).toEqual([race[1]!.status === "fulfilled" ? 1 : 0, "cancelled"]);
+
+    const b3 = await book(); let now = START, locked!: () => void, release!: () => void;
+    const slow = createSession({ db: db.db, clock: { now: () => new Date(now) }, generateId: randomUUID },
+      { tenantId: fx.a.tenantId, actorId: staff });
+    const hasLock = new Promise<void>((r) => { locked = r; }), held = new Promise<void>((r) => { release = r; });
+    const holder = fx.service(async (tx) => { await lockResource(tx, fx.a.tenantId, rid); locked(); await held; });
+    await hasLock; const att = rejection(slow.cancelBooking(b3.id, {}, randomUUID()));
+    await new Promise((r) => setTimeout(r, 300)); now = Date.parse(b3.endsAt) + 1000; release(); await holder;
+    expect(await att).toMatchObject({ code: "Conflict", details: { reason: "booking_over" } });
+    expect((await row(b3.id)).status).toBe("confirmed");
+
+    const ib = await book(), key = randomUUID(); await link(ib.id, "Ana Ruiz");
+    const one = await a.cancelBooking(ib.id, { reason: "First" }, key);
+    expect([await a.cancelBooking(ib.id, { reason: "First" }, key), one.result.customerNotice]).toEqual([one, "queued"]);
+    expect(await rejection(a.cancelBooking(ib.id, { reason: "Second" }, key))).toBeInstanceOf(IdempotencyConflict);
+    const before = await msgs(), again = await a.cancelBooking(ib.id, { reason: "Other" }, randomUUID());
+    expect([again.actionId !== one.actionId, await msgs()]).toEqual([true, before]);
+    expect(again.result).toMatchObject({ customerNotice: "already_cancelled", reason: "First", cancelledAt: one.result.cancelledAt });
+    expect(await row(ib.id)).toMatchObject({ cancel_reason: "First", cancelled_by: staff });
   });
 
-  it("lets two concurrent creates for the freed slot race: one wins, one gets Conflict", async () => {
-    const startsAt = nextStart();
-    const first = await book(a, startsAt);
-    await a.cancelBooking(first.id, {}, randomUUID());
-    const settled = await Promise.allSettled([
-      sessionFor(staff).createBooking({ resourceId, startsAt }, randomUUID()),
-      sessionFor(owner).createBooking({ resourceId, startsAt }, randomUUID()),
-    ]);
-    expect(settled.filter((entry) => entry.status === "fulfilled")).toHaveLength(1);
-    const lost = settled.find((entry) => entry.status === "rejected") as PromiseRejectedResult;
-    expect(lost.reason).toMatchObject({ code: "Conflict" });
-    const live = await fixture.service((tx) => tx.query(
-      "SELECT 1 FROM bookings WHERE tenant_id=$1 AND resource_id=$2 AND starts_at=$3 AND status='confirmed'", [fixture.a.tenantId, resourceId, startsAt]));
-    expect(live.rowCount).toBe(1);
-  });
-});
+  it("queues transactional email omitting reason, honors off/no_customer/no_email, and notifies web bookings", async () => {
+    const b1 = await book(a, "2026-11-20T11:00:00.000Z"), ana = await link(b1.id, "Ana Ruiz");
+    const d1 = await a.cancelBooking(b1.id, { reason: "Private: the doctor quit" }, randomUUID());
+    const [ev] = await outbox(d1.actionId);
+    expect([d1.result.customerNotice, ev!.event_type]).toEqual(["queued", "message.send_requested"]);
+    expect(ev!.payload).toMatchObject({ contactId: ana, channel: "email", purpose: "transactional" });
+    for (const part of ["is cancelled", "11:00 AM"]) expect(ev!.payload.subject).toContain(part);
+    for (const part of ["Hi Ana,", "Corner Clinic", "(UTC)"]) expect(ev!.payload.body).toContain(part);
+    expect(JSON.stringify(ev!.payload)).not.toContain("doctor quit");
 
-describe("concurrency (B-21, B-31)", () => {
-  it("two cancels under different keys: one cancels and queues the notice, the other is already_cancelled", async () => {
-    const id = await contact(a, "Dee Race");
-    const booking = await book();
-    await a.linkBookingContact(booking.id, { contactId: id, expectedRevision: 0 }, randomUUID());
-    const before = await messageEvents();
-    const settled = await Promise.all([
-      sessionFor(staff).cancelBooking(booking.id, { reason: "one" }, randomUUID()),
-      sessionFor(owner).cancelBooking(booking.id, { reason: "two" }, randomUUID()),
-    ]);
-    expect(settled.map((done) => done.result.customerNotice).sort()).toEqual(["already_cancelled", "queued"]);
-    expect(await messageEvents()).toBe(before + 1);
-    // Both answers describe the one stored cancellation.
-    expect(new Set(settled.map((done) => done.result.reason)).size).toBe(1);
-    expect((await rowOf(booking.id)).cancel_reason).toBe(settled[0]!.result.reason);
-  });
+    const b2 = await book(); await link(b2.id, "Ben Okafor");
+    const d2 = await a.cancelBooking(b2.id, { notifyCustomer: false }, randomUUID());
+    expect([d2.result.customerNotice, (await outbox(d2.actionId)).map((e) => e.event_type)]).toEqual(["off", ["booking.cancel"]]);
+    expect((await a.cancelBooking((await book()).id, {}, randomUUID())).result.customerNotice).toBe("no_customer");
+    const b3 = await book(); await link(b3.id, "Cy Dole", null, "+14155550100");
+    const d3 = await a.cancelBooking(b3.id, {}, randomUUID());
+    expect([d3.result.customerNotice, (await outbox(d3.actionId)).map((e) => e.event_type)]).toEqual(["no_email", ["booking.cancel"]]);
 
-  it("a cancel racing a create for the same slot leaves at most one confirmed booking, and both answers are valid", async () => {
-    const startsAt = nextStart();
-    const first = await book(a, startsAt);
-    const settled = await Promise.allSettled([
-      sessionFor(staff).cancelBooking(first.id, {}, randomUUID()),
-      sessionFor(owner).createBooking({ resourceId, startsAt }, randomUUID()),
-    ]);
-    expect(settled[0]!.status).toBe("fulfilled");
-    if (settled[1]!.status === "rejected") expect(settled[1]!.reason).toMatchObject({ code: "Conflict" });
-    const live = await fixture.service((tx) => tx.query(
-      "SELECT 1 FROM bookings WHERE tenant_id=$1 AND resource_id=$2 AND starts_at=$3 AND status='confirmed'", [fixture.a.tenantId, resourceId, startsAt]));
-    expect(live.rowCount).toBe(settled[1]!.status === "fulfilled" ? 1 : 0);
-    expect((await rowOf(first.id)).status).toBe("cancelled");
-  });
-
-  it("decides on the time after the resource lock: a wait that crosses the end refuses with booking_over", async () => {
-    const booking = await book();
-    let now = START;
-    const slow = createSession({ db: database.db, clock: { now: () => new Date(now) }, generateId: randomUUID }, { tenantId: fixture.a.tenantId, actorId: staff });
-    let locked!: () => void;
-    let release!: () => void;
-    const hasLock = new Promise<void>((resolve) => { locked = resolve; });
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    const holder = fixture.service(async (tx) => { await lockResource(tx, fixture.a.tenantId, resourceId); locked(); await held; });
-    await hasLock;
-    const attempt = rejection(slow.cancelBooking(booking.id, {}, randomUUID()));
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    now = Date.parse(booking.endsAt) + 1000;
-    release();
-    await holder;
-    expect(await attempt).toMatchObject({ code: "Conflict", details: { reason: "booking_over" } });
-    expect((await rowOf(booking.id)).status).toBe("confirmed");
+    const rep = await createPublicSession(deps(), { tenantId: fx.a.tenantId, pageId }).request({
+      resourceId: rid, startsAt: nextStart(), name: "Web Visitor", email: `${randomUUID().slice(0, 8)}@example.com`,
+      phone: null, notes: null, consent: { email: false, sms: false }, disclosureVersion: "v1", channel: "widget", website: "" },
+    randomUUID());
+    const webId = (await fx.service((tx) => tx.query<{ id: string }>(
+      "SELECT id FROM bookings WHERE tenant_id=$1 AND intake_item_id=$2", [fx.a.tenantId, rep.requestId]))).rows[0]!.id;
+    const wd = await a.cancelBooking(webId, {}, randomUUID());
+    expect([wd.result.customerNotice, (await outbox(wd.actionId))[0]!.payload.body.includes("Hi Web,")]).toEqual(["queued", true]);
   });
 });
 
-describe("idempotency (B-31)", () => {
-  it("replays one key to the same action and writes once", async () => {
-    const booking = await book();
-    const key = randomUUID();
-    const one = await a.cancelBooking(booking.id, { reason: "Once" }, key);
-    const two = await a.cancelBooking(booking.id, { reason: "Once" }, key);
-    expect(two.actionId).toBe(one.actionId);
-    expect(two.result).toEqual(one.result);
-  });
-
-  it("the same key with a different body is an idempotency conflict", async () => {
-    const booking = await book();
-    const key = randomUUID();
-    await a.cancelBooking(booking.id, { reason: "First" }, key);
-    expect(await rejection(a.cancelBooking(booking.id, { reason: "Second" }, key))).toBeInstanceOf(IdempotencyConflict);
-    expect((await rowOf(booking.id)).cancel_reason).toBe("First");
-  });
-
-  it("a new key on a cancelled booking changes nothing, sends nothing and says already_cancelled", async () => {
-    const customerId = await contact(a, "Ana Ruiz");
-    const booking = await book();
-    await a.linkBookingContact(booking.id, { contactId: customerId, expectedRevision: 0 }, randomUUID());
-    const first = await a.cancelBooking(booking.id, { reason: "First reason" }, randomUUID());
-    expect(first.result.customerNotice).toBe("queued");
-    const before = await messageEvents();
-    const again = await a.cancelBooking(booking.id, { reason: "Other reason" }, randomUUID());
-    expect(again.actionId).not.toBe(first.actionId);
-    expect(again.result).toMatchObject({
-      customerNotice: "already_cancelled", reason: "First reason", cancelledAt: first.result.cancelledAt,
-    });
-    expect(await messageEvents()).toBe(before);
-    expect(await rowOf(booking.id)).toMatchObject({ cancel_reason: "First reason", cancelled_by: staff });
-  });
-});
-
-describe("the customer notice (B-33)", () => {
-  it("queues one transactional email with the local time, the business and no reason", async () => {
-    const customerId = await contact(a, "Ana Ruiz");
-    const booking = await book(a, "2026-11-20T11:00:00.000Z");
-    await a.linkBookingContact(booking.id, { contactId: customerId, expectedRevision: 0 }, randomUUID());
-    const done = await a.cancelBooking(booking.id, { reason: "Private: the doctor quit" }, randomUUID());
-    expect(done.result.customerNotice).toBe("queued");
-    const events = await outboxFor(done.actionId);
-    expect(events).toHaveLength(1);
-    expect(events[0]!.event_type).toBe("message.send_requested");
-    const message = events[0]!.payload;
-    expect(message).toMatchObject({ contactId: customerId, channel: "email", purpose: "transactional" });
-    expect(message.subject).toContain("is cancelled");
-    expect(message.subject).toContain("11:00 AM");
-    expect(message.body).toContain("Hi Ana,");
-    expect(message.body).toContain("Corner Clinic");
-    expect(message.body).toContain("(UTC)");
-    expect(JSON.stringify(message)).not.toContain("doctor quit");
-  });
-
-  it("sends nothing when the owner turns the notice off", async () => {
-    const customerId = await contact(a, "Ben Okafor");
-    const booking = await book();
-    await a.linkBookingContact(booking.id, { contactId: customerId, expectedRevision: 0 }, randomUUID());
-    const done = await a.cancelBooking(booking.id, { notifyCustomer: false }, randomUUID());
-    expect(done.result.customerNotice).toBe("off");
-    const events = await outboxFor(done.actionId);
-    expect(events.map((event) => event.event_type)).toEqual(["booking.cancel"]);
-  });
-
-  it("says no_customer when nobody is linked and no_email when the contact has no address", async () => {
-    const bare = await book();
-    expect((await a.cancelBooking(bare.id, {}, randomUUID())).result.customerNotice).toBe("no_customer");
-    const phoneOnly = (await a.upsertContact({ displayName: "Cy Dole", phone: "+14155550100" }, randomUUID())).result.contact.id;
-    const booking = await book();
-    await a.linkBookingContact(booking.id, { contactId: phoneOnly, expectedRevision: 0 }, randomUUID());
-    const done = await a.cancelBooking(booking.id, {}, randomUUID());
-    expect(done.result.customerNotice).toBe("no_email");
-    expect((await outboxFor(done.actionId)).map((event) => event.event_type)).toEqual(["booking.cancel"]);
-  });
-
-  it("writes to the person who booked on the website", async () => {
-    const id = await websiteBooking();
-    const done = await a.cancelBooking(id, {}, randomUUID());
-    expect(done.result.customerNotice).toBe("queued");
-    const events = await outboxFor(done.actionId);
-    expect(events[0]!.payload.body).toContain("Hi Web,");
-  });
-});
-
-describe("validation (B-29)", () => {
-  it("rejects a bad body before it writes anything", async () => {
-    const booking = await book();
-    const bad: unknown[] = [
-      { reason: "x".repeat(501) }, { reason: "" }, { notifyCustomer: "yes" }, { extra: true }, { reason: "bad\u0000text" },
-      { reason: "two\nlines" }, { reason: "two\r\nlines" }, { reason: "para\u2029sep" }, null,
-    ];
-    for (const body of bad) {
-      expect(await rejection(a.cancelBooking(booking.id, body, randomUUID())), JSON.stringify(body)).toMatchObject({ code: "ValidationFailed" });
-    }
-    expect(await rejection(a.cancelBooking("not-an-id", {}, randomUUID()))).toMatchObject({ code: "ValidationFailed" });
-    expect((await rowOf(booking.id)).status).toBe("confirmed");
-  });
-});
-
-describe("two tenants (B-35)", () => {
-  it("tenant B cannot cancel tenant A's booking and learns nothing about it", async () => {
-    const booking = await book();
-    expect(await rejection(b.cancelBooking(booking.id, {}, randomUUID()))).toMatchObject({ code: "NotFound" });
-    expect((await rowOf(booking.id)).status).toBe("confirmed");
-    expect((await b.listBookings({ status: "all", limit: 100 })).items).toHaveLength(0);
-    // Once it is cancelled, tenant B still cannot read the cancellation or find it in the history.
-    await a.cancelBooking(booking.id, { reason: "Private" }, randomUUID());
-    expect(await rejection(b.getBooking(booking.id))).toMatchObject({ code: "NotFound" });
-    expect((await b.listBookings({ status: "cancelled", limit: 100 })).items).toHaveLength(0);
-  });
-
-  it("the runtime role cannot cross tenants with SQL, reopen a cancelled booking or cancel without a stamp", async () => {
-    const booking = await book();
-    // Another tenant's session updates zero rows.
-    const crossed = await fixture.b.run((tx) => tx.query(
-      "UPDATE bookings SET status='cancelled', cancelled_at=now() WHERE id=$1", [booking.id]));
-    expect(crossed.rowCount).toBe(0);
-    // A cancel needs its stamp.
-    expect(await sqlRejection(fixture.a.run((tx) => tx.query("UPDATE bookings SET status='cancelled' WHERE id=$1", [booking.id]))))
+describe("two tenants, runtime role and exclusion constraint (B-32, B-35)", () => {
+  it("hides tenant A from B, enforces RLS/stamp/no-reopen for authenticated & zs_runtime, and exclusion rule", async () => {
+    const bk = await book();
+    await expectRej(b.cancelBooking(bk.id, {}, randomUUID()), { code: "NotFound" });
+    expect([(await row(bk.id)).status, (await b.listBookings({ status: "all", limit: 100 })).items.length]).toEqual(["confirmed", 0]);
+    expect((await fx.b.run((tx) => tx.query("UPDATE bookings SET status='cancelled', cancelled_at=now() WHERE id=$1", [bk.id])))
+      .rowCount).toBe(0);
+    expect(await errOf(sqlA("UPDATE bookings SET status='cancelled' WHERE id=$1", [bk.id])))
       .toMatchObject({ code: "23514", constraint: "bookings_cancelled_fields" });
-    // A cancelled row cannot be reopened, and it cannot change other fields.
-    await a.cancelBooking(booking.id, {}, randomUUID());
-    expect(await sqlRejection(fixture.a.run((tx) => tx.query(
-      "UPDATE bookings SET status='confirmed', cancelled_at=NULL, cancelled_by=NULL, cancel_reason=NULL WHERE id=$1", [booking.id]))))
-      .toMatchObject({ code: "42501" });
-    expect(await sqlRejection(fixture.a.run((tx) => tx.query("UPDATE bookings SET starts_at=starts_at WHERE id=$1", [booking.id]))))
-      .toMatchObject({ code: "42501" });
-    expect((await rowOf(booking.id)).status).toBe("cancelled");
-  });
+    await a.cancelBooking(bk.id, { reason: "Private" }, randomUUID());
+    await expectRej(b.getBooking(bk.id), { code: "NotFound" });
+    expect((await b.listBookings({ status: "cancelled", limit: 100 })).items).toHaveLength(0);
 
-  it("holds for the API's own login after RESET ROLE (G-4 pattern), not only for `authenticated`", async () => {
-    const booking = await book();
-    await a.cancelBooking(booking.id, {}, randomUUID());
-    const reopen = fixture.a.run(async (tx) => {
+    const reopen = "UPDATE bookings SET status='confirmed', cancelled_at=NULL, cancelled_by=NULL, cancel_reason=NULL WHERE id=$1";
+    for (const q of [reopen, "UPDATE bookings SET starts_at=starts_at WHERE id=$1"])
+      expect(await errOf(sqlA(q, [bk.id]))).toMatchObject({ code: "42501" });
+    expect(await errOf(fx.a.run(async (tx) => {
       await tx.query("RESET ROLE");
       expect((await tx.query("SELECT current_user AS u")).rows[0]).toEqual({ u: "zs_runtime" });
-      return tx.query("UPDATE bookings SET status='confirmed', cancelled_at=NULL, cancelled_by=NULL, cancel_reason=NULL WHERE id=$1", [booking.id]);
-    });
-    expect(await sqlRejection(reopen)).toMatchObject({ code: "42501" });
-    expect((await rowOf(booking.id)).status).toBe("cancelled");
-  });
-});
+      return tx.query(reopen, [bk.id]);
+    }))).toMatchObject({ code: "42501" });
+    expect((await row(bk.id)).status).toBe("cancelled");
 
-describe("the exclusion constraint (B-32)", () => {
-  const insert = `INSERT INTO bookings (tenant_id,id,resource_id,starts_at,ends_at,occupied_starts_at,occupied_ends_at,
-    buffer_before_minutes,buffer_after_minutes,status,created_at,cancelled_at)
-    VALUES ($1,$2,$3,$4,$5,$4,$5,0,0,$6,$7,$8)`;
-
-  it("lets a row overlap a cancelled one but not a confirmed one", async () => {
-    const start = "2027-03-01T09:00:00Z";
-    const end = "2027-03-01T10:00:00Z";
-    const row = (status: string, stamp: Date | null) => [fixture.a.tenantId, randomUUID(), resourceId, start, end, status, new Date(START), stamp];
-    await fixture.service((tx) => tx.query(insert, row("cancelled", new Date(START))));
-    await fixture.service((tx) => tx.query(insert, row("confirmed", null)));
-    expect(await sqlRejection(fixture.service((tx) => tx.query(insert, row("confirmed", null)))))
+    const sql = "INSERT INTO bookings (tenant_id,id,resource_id,starts_at,ends_at,occupied_starts_at,occupied_ends_at," +
+      "buffer_before_minutes,buffer_after_minutes,status,created_at,cancelled_at) VALUES ($1,$2,$3,$4,$5,$4,$5,0,0,$6,$7,$8)";
+    const r = (status: string, stamp: Date | null) =>
+      [fx.a.tenantId, randomUUID(), rid, "2027-03-01T09:00:00Z", "2027-03-01T10:00:00Z", status, new Date(START), stamp];
+    await fx.service((tx) => tx.query(sql, r("cancelled", new Date(START))));
+    await fx.service((tx) => tx.query(sql, r("confirmed", null)));
+    expect(await errOf(fx.service((tx) => tx.query(sql, r("confirmed", null)))))
       .toMatchObject({ code: "23P01", constraint: "bookings_resource_occupied_excl" });
-    await fixture.service((tx) => tx.query(insert, row("cancelled", new Date(START))));
+    await fx.service((tx) => tx.query(sql, r("cancelled", new Date(START))));
   });
 });

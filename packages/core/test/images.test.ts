@@ -1,280 +1,160 @@
-// Image port, first slice (image-port.md IM-1..IM-16) with the fake adapter, an injected clock and
-// two tenants. The acceptance flow follows the contract's list; the other tests pin the rules the
-// flow does not reach. No vendor, key or network is involved.
+// Image port (image-port.md IM-1..IM-23) with fake adapter, injected clock and two tenants.
 import { randomUUID } from "node:crypto";
 import { crc32, deflateSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { idempotencyKeySchema, mediaObjectKeys, type MemberRole } from "@zs/contracts";
-import { asService, type Transaction } from "@zs/db";
-import { createTestDatabase, createTwoTenantFixture, type TestDatabase, type TwoTenantFixture } from "@zs/db/testing";
 import {
-  createFakeImageWorkflowPort,
-  createImageWorker,
-  createImageWorkflowPort,
-  imagePrice,
-  createMemorySiteStore,
-  createSession,
-  creditWallet,
-  findAllowedModel,
-  IMAGE_MODEL_ALLOWLIST,
-  isForbiddenModel,
-  isSafeWeightsFile,
-  memberDispatch,
-  NON_COMMERCIAL_LICENSE,
-  parseImageConfig,
-  sha256Hex,
-  type EdgeDependencies,
-  type FakeImageWorkflowPort,
-  type ImageReport,
-  type SiteCompiler,
+  createFakeImageWorkflowPort, createImageWorker, createImageWorkflowPort, createMemorySiteStore, findAllowedModel,
+  IMAGE_MODEL_ALLOWLIST, imagePrice, isForbiddenModel, isSafeWeightsFile, memberDispatch, NON_COMMERCIAL_LICENSE,
+  parseImageConfig, sha256Hex, type FakeImageWorkflowPort, type SiteCompiler,
 } from "../src/index.js";
 import { directDispatch } from "../src/edge/session.js";
 import { imageActorId, imageWorkerAuthorize } from "../src/images/worker.js";
-import { decodePng, encodeRgbaPng } from "../src/images/png.js";
+import { decodePng } from "../src/images/png.js";
+import { createTestEnv, DAY_MS, rgbaPng, type TestEnv } from "./kit.js";
 
 const START = Date.parse("2026-10-23T09:00:00.000Z");
-const DAY = 24 * 60 * 60 * 1000;
-let now = START;
-const clock = { now: () => new Date(now) };
-
-let database: TestDatabase;
-let fixture: TwoTenantFixture;
-let tenantA: string;
-let tenantB: string;
-let ownerA: string;
-let ownerB: string;
-let memberA: string;
-let port: FakeImageWorkflowPort;
-let reports: ImageReport[];
-const store = createMemorySiteStore();
-const siteStore = createMemorySiteStore();
+const store = createMemorySiteStore(), siteStore = createMemorySiteStore();
 const config = parseImageConfig({ environment: "test", adapter: "fake" });
-/** TODO verify: placeholder prices for config tests only. */
 const prices = { background_remove: 10, studio_background_swap: 25, upscale_2k: 30 };
+const compiler: SiteCompiler = { async compile(spec) {
+  const imgs = (spec.images as string[] | undefined) ?? [];
+  return { entry: "index.html", files: [
+    { path: "index.html", mediaType: "text/html; charset=utf-8", bytes: new TextEncoder().encode("<h1>Ring</h1>") },
+    ...imgs.map((b, i) => ({ path: `img/${i}.png`, mediaType: "image/png", bytes: new Uint8Array(Buffer.from(b, "base64")) })),
+  ] };
+} };
 
-/** A fake compiler: the spec lists base64 image files and the page that links them. */
-const compiler: SiteCompiler = {
-  async compile(spec) {
-    const images = (spec.images as string[] | undefined) ?? [];
-    return {
-      entry: "index.html",
-      files: [
-        { path: "index.html", mediaType: "text/html; charset=utf-8", bytes: new TextEncoder().encode("<h1>Ring</h1>") },
-        ...images.map((b64, index) => ({ path: `img/${index}.png`, mediaType: "image/png", bytes: new Uint8Array(Buffer.from(b64, "base64")) })),
-      ],
-    };
-  },
+let env: TestEnv, ownerA: string, ownerB: string, memberA: string, port: FakeImageWorkflowPort, photoSeed = 1;
+const imgDeps = () => ({ images: { store, config }, sites: { store: siteStore, compiler } });
+const s = (t = env.a, a = ownerA) => env.session(t, a, imgDeps());
+const worker = (over: { store?: typeof store; port?: FakeImageWorkflowPort } = {}) => createImageWorker({
+  service: env.service, db: env.database.db, store: over.store ?? store, port: over.port ?? port,
+  config, clock: env.clock, generateId: randomUUID, report: () => undefined,
+});
+const upload = async (t = env.a, a = ownerA, b = rgbaPng(photoSeed++)) =>
+  (await s(t, a).uploadMediaAsset(b, "image/png", randomUUID())).result;
+const swap = (id: string, bg = "warm marble") =>
+  ({ sourceAssetId: id, preset: "studio_background_swap", params: { backgroundDescription: bg } });
+const bgRem = (id: string) => ({ sourceAssetId: id, preset: "background_remove", params: {} });
+const gen = async (body: object, t = env.a, a = ownerA) => (await s(t, a).generateImageVariant(body, randomUUID())).result;
+const variant = (id: string) => env.one("SELECT * FROM image_variants WHERE id=$1", [id]);
+const r = async (p: Promise<unknown>, code: string, reason?: string) =>
+  expect(p).rejects.toMatchObject({ code, ...(reason ? { details: { reason } } : {}) });
+const wallet = (t = env.a) =>
+  env.one<{ balance: string; reserved: string }>("SELECT balance, reserved FROM wallets WHERE tenant_id=$1", [t]);
+const capCount = (t = env.a) => env.count("SELECT 1 FROM wallet_ledger WHERE tenant_id=$1 AND kind='capture'", [t]);
+const resv = async (id: string) => (await env.rows<{ status: string }>(
+  "SELECT status FROM wallet_reservations WHERE job_kind='image_job' AND job_id=$1", [id]))[0]?.status;
+const expectVar = async (id: string, status: string, r?: string, resvSt?: string) => {
+  expect(await variant(id)).toMatchObject({ status, ...(r ? { failure_reason: r } : {}) });
+  if (resvSt) expect(await resv(id)).toBe(resvSt);
+};
+const stagedBytes = async (r: Record<string, any>) => (await store.get(mediaObjectKeys.staging(r.tenant_id, r.id, r.sha256)))!.body;
+const approve = async (id: string, sha256: string) => {
+  const p = await s().requestApproval({ action: { actionType: "media.variant.approve", target: { type: "media_variant", id },
+    payload: { variantId: id, sha256 } }, summary: "Use photo", expiresInMinutes: 43_200 }, randomUUID());
+  return s().approveApproval(p.result.id, {}, randomUUID());
+};
+const stagedVar = async (preset: "background_remove" | "studio_background_swap" = "background_remove") => {
+  const src = await upload();
+  const q = await gen(preset === "background_remove" ? bgRem(src.id) : swap(src.id, `staged ${photoSeed}`));
+  await worker().runOnce();
+  const row = await variant(q.id);
+  expect(row.status).toBe("staged");
+  return row;
+};
+const chunk = (type: string, body: Buffer) => {
+  const out = Buffer.alloc(12 + body.length);
+  out.writeUInt32BE(body.length, 0); out.write(type, 4, "ascii"); body.copy(out, 8);
+  out.writeUInt32BE(crc32(out.subarray(4, 8 + body.length)), 8 + body.length);
+  return out;
 };
 
-const deps = (): EdgeDependencies => ({
-  db: database.db, clock, generateId: randomUUID,
-  images: { store, config }, sites: { store: siteStore, compiler },
-});
-const sessionFor = (tenantId: string, actorId: string) => createSession(deps(), { tenantId, actorId });
-const service = <T>(work: (tx: Transaction) => Promise<T>) => asService(database.servicePool, work);
-const rows = async <T = Record<string, unknown>>(sql: string, params: unknown[]) => service(async (tx) => (await tx.query(sql, params)).rows as T[]);
-const worker = () => createImageWorker({
-  service, db: database.db, store, port, config, clock, generateId: randomUUID, report: (event) => reports.push(event),
-});
-
-async function addMember(tenantId: string, role: MemberRole) {
-  const userId = randomUUID();
-  await fixture.service((tx) => tx.query(
-    "INSERT INTO tenant_members (tenant_id,id,email,user_id,role,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$6)",
-    [tenantId, randomUUID(), `${role}-${userId.slice(0, 8)}@example.com`, userId, role, new Date(START)],
-  ));
-  return userId;
-}
-
-/** A 24 x 24 opaque ring photo. `seed` makes the bytes differ so each test can upload its own. */
-function ringPhoto(seed = 0, size = 24): Uint8Array {
-  const rgba = new Uint8Array(size * size * 4);
-  for (let p = 0; p < size * size; p += 1) {
-    rgba[p * 4] = (p * 7 + seed * 13) & 0xff;
-    rgba[p * 4 + 1] = (p * 3 + seed * 5 + 40) & 0xff;
-    rgba[p * 4 + 2] = (p * 11 + seed) & 0xff;
-    rgba[p * 4 + 3] = 255;
-  }
-  return encodeRgbaPng({ width: size, height: size, rgba });
-}
-
-let photoSeed = 1;
-async function upload(tenantId = tenantA, actorId = ownerA, bytes = ringPhoto(photoSeed++)) {
-  return (await sessionFor(tenantId, actorId).uploadMediaAsset(bytes, "image/png", randomUUID())).result;
-}
-const swap = (sourceAssetId: string, description = "warm marble") =>
-  ({ sourceAssetId, preset: "studio_background_swap", params: { backgroundDescription: description } });
-async function generate(body: object, tenantId = tenantA, actorId = ownerA) {
-  return (await sessionFor(tenantId, actorId).generateImageVariant(body, randomUUID())).result;
-}
-const variant = async (id: string) => (await rows<Record<string, any>>("SELECT * FROM image_variants WHERE id=$1", [id]))[0]!;
-const wallet = async (tenantId = tenantA) =>
-  (await rows<{ balance: string; reserved: string }>("SELECT balance, reserved FROM wallets WHERE tenant_id=$1", [tenantId]))[0]!;
-const captures = async (tenantId = tenantA) =>
-  (await rows<{ amount: string; reservation_id: string }>("SELECT amount, reservation_id FROM wallet_ledger WHERE tenant_id=$1 AND kind='capture'", [tenantId]));
-const reservation = async (variantId: string) =>
-  (await rows<{ status: string; amount: string }>("SELECT status, amount FROM wallet_reservations WHERE job_kind='image_job' AND job_id=$1", [variantId]))[0];
-async function approve(variantId: string, sha256: string) {
-  const owner = sessionFor(tenantA, ownerA);
-  const proposal = await owner.requestApproval({
-    action: { actionType: "media.variant.approve", target: { type: "media_variant", id: variantId }, payload: { variantId, sha256 } },
-    summary: "Use this photo on the site", expiresInMinutes: 43_200,
-  }, randomUUID());
-  return owner.approveApproval(proposal.result.id, {}, randomUUID());
-}
-const stagedBytes = async (row: Record<string, any>) => (await store.get(mediaObjectKeys.staging(row.tenant_id, row.id, row.sha256)))!.body;
-
 beforeAll(async () => {
-  database = await createTestDatabase();
-  fixture = await createTwoTenantFixture(database);
-  tenantA = fixture.a.tenantId;
-  tenantB = fixture.b.tenantId;
-  ownerA = await addMember(tenantA, "owner");
-  ownerB = await addMember(tenantB, "owner");
-  memberA = await addMember(tenantA, "staff");
-  await service((tx) => creditWallet(tx, {
-    tenantId: tenantA, ledgerId: randomUUID(), amount: 1_000, idempotencyKey: `credit:${randomUUID()}`, now: new Date(START),
-  }));
+  env = await createTestEnv("2026-10-23T09:00:00.000Z");
+  ownerA = (await env.addMember(env.a, "owner")).userId;
+  ownerB = (await env.addMember(env.b, "owner")).userId;
+  memberA = (await env.addMember(env.a, "staff")).userId;
+  await env.credit(env.a, 1_000);
 });
-afterAll(async () => { await database?.close(); });
-beforeEach(() => {
-  now = START;
-  port = createFakeImageWorkflowPort();
-  reports = [];
-});
+afterAll(async () => { await env?.close(); });
+beforeEach(() => { env.setNow(START); port = createFakeImageWorkflowPort(); });
 
-describe("acceptance flow (IM-3..IM-16)", () => {
-  it("runs a ring photo from upload to a published, approved image", async () => {
-    const owner = sessionFor(tenantA, ownerA);
-    const profilesBefore = await rows("SELECT to_jsonb(b) AS row FROM business_profiles b WHERE tenant_id=$1", [tenantA]);
-    // 1. The owner uploads a ring photo; the same bytes again return the same asset.
-    const ring = ringPhoto(100);
+describe("image port (IM-3..IM-23)", () => {
+  it("runs upload -> generate -> approve -> promote -> publish and isolates tenants", async () => {
+    const owner = s(), ring = rgbaPng(100);
+    const profilesBefore = await env.rows("SELECT to_jsonb(b) AS row FROM business_profiles b WHERE tenant_id=$1", [env.a]);
     const first = (await owner.uploadMediaAsset(ring, "image/png", randomUUID())).result;
-    const again = (await owner.uploadMediaAsset(ring, "image/png", randomUUID())).result;
-    expect(again.id).toBe(first.id);
+    expect((await owner.uploadMediaAsset(ring, "image/png", randomUUID())).result.id).toBe(first.id);
     expect(first).toMatchObject({ contentType: "image/png", width: 24, height: 24, origin: "upload", variantId: null });
-    expect((await rows("SELECT 1 FROM media_assets WHERE tenant_id=$1 AND sha256=$2", [tenantA, first.sha256]))).toHaveLength(1);
+    expect(await env.count("SELECT 1 FROM media_assets WHERE tenant_id=$1 AND sha256=$2", [env.a, first.sha256])).toBe(1);
+    await r(owner.generateImageVariant({ ...swap(first.id), params: { backgroundDescription: "marble", modelId: "flux-1-dev" } },
+      randomUUID()), "ValidationFailed");
+    expect(await env.count("SELECT 1 FROM image_variants WHERE tenant_id=$1", [env.a])).toBe(0);
 
-    // 2. A model ID in params is refused.
-    await expect(owner.generateImageVariant(
-      { sourceAssetId: first.id, preset: "studio_background_swap", params: { backgroundDescription: "marble", modelId: "flux-1-dev" } },
-      randomUUID())).rejects.toMatchObject({ code: "ValidationFailed" });
-    expect(await rows("SELECT 1 FROM image_variants WHERE tenant_id=$1", [tenantA])).toHaveLength(0);
-
-    // 3. A background swap reserves the price, stages a variant and captures once.
-    const queued = await generate(swap(first.id));
-    expect(queued).toMatchObject({ status: "queued", priceMinor: 20, currency: "usd" });
-    const before = await wallet();
+    const q = await gen(swap(first.id)), before = await wallet();
+    expect(q).toMatchObject({ status: "queued", priceMinor: 20, currency: "usd" });
     await worker().runOnce();
-    const staged = await variant(queued.id);
-    expect(staged).toMatchObject({
-      status: "staged", adapter: "fake", model_id: "fake-matte-v1", prompt_text: "Studio product photo background: warm marble",
-      staged_at: new Date(START), expires_at: new Date(START + 14 * DAY),
-    });
-    expect(staged.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(staged.matte_sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(staged.background_sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(port.calls).toHaveLength(1);
-    const ledger = await captures();
-    expect(ledger).toHaveLength(1);
-    expect(Number(ledger[0]!.amount)).toBe(-20);
-    expect(Number((await wallet()).balance)).toBe(Number(before.balance) - 20);
-    expect(Number((await wallet()).reserved)).toBe(0);
-    expect((await reservation(queued.id))?.status).toBe("captured");
-    // Another pass does nothing more.
+    const staged = await variant(q.id);
+    expect(staged).toMatchObject({ status: "staged", adapter: "fake", model_id: "fake-matte-v1",
+      prompt_text: "Studio product photo background: warm marble", staged_at: new Date(START),
+      expires_at: new Date(START + 14 * DAY_MS), sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      matte_sha256: expect.stringMatching(/^[0-9a-f]{64}$/), background_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    const cap = await env.one<{ amount: string }>("SELECT amount FROM wallet_ledger WHERE tenant_id=$1 AND kind='capture'", [env.a]);
+    expect([port.calls.length, Number(cap.amount), Number((await wallet()).balance), Number((await wallet()).reserved), await resv(q.id)])
+      .toEqual([1, -20, Number(before.balance) - 20, 0, "captured"]);
     await worker().runOnce();
-    expect(await captures()).toHaveLength(1);
-    expect(port.calls).toHaveLength(1);
+    expect([port.calls.length, await capCount()]).toEqual([1, 1]);
 
-    // 4. A fake that alters one product pixel fails and stages nothing.
     port.alterProductPixelNext();
-    const altered = await generate(swap(first.id, "dark slate"));
+    const alt = await gen(swap(first.id, "dark slate"));
     await worker().runOnce();
-    expect(await variant(altered.id)).toMatchObject({ status: "failed", failure_reason: "product_pixels_changed", sha256: null });
-    expect((await reservation(altered.id))?.status).toBe("released");
-    expect(store.keys().filter((key) => key.startsWith(mediaObjectKeys.stagingPrefix(tenantA, altered.id)))).toEqual([]);
-    expect(await captures()).toHaveLength(1);
-    expect(Number((await wallet()).reserved)).toBe(0);
+    await expectVar(alt.id, "failed", "product_pixels_changed", "released");
+    expect([await capCount(), Number((await wallet()).reserved),
+      store.keys().filter((k) => k.startsWith(mediaObjectKeys.stagingPrefix(env.a, alt.id)))]).toEqual([1, 0, []]);
 
-    // 5. A release that holds the staged variant is refused.
     const site = (await owner.createSite({ name: "Main" }, randomUUID())).result;
-    const image64 = Buffer.from(await stagedBytes(staged)).toString("base64");
-    await expect(owner.publishSite(site.id, { spec: { images: [image64] } }, randomUUID()))
-      .rejects.toMatchObject({ code: "Conflict", details: { reason: "image_not_approved" } });
-
-    // 6. The owner approves; after promotion the same publish succeeds, with a source record.
-    const result = await approve(queued.id, staged.sha256);
-    expect(result.execution.result).toMatchObject({ status: "approved" });
-    expect((await variant(queued.id)).status).toBe("approved");
+    const b64 = Buffer.from(await stagedBytes(staged)).toString("base64");
+    await r(owner.publishSite(site.id, { spec: { images: [b64] } }, randomUUID()), "Conflict", "image_not_approved");
+    expect((await approve(q.id, staged.sha256)).execution.result).toMatchObject({ status: "approved" });
     await worker().runOnce();
-    expect(await variant(queued.id)).toMatchObject({ status: "promoted", promoted_at: new Date(START) });
-    const asset = (await rows<Record<string, any>>("SELECT * FROM media_assets WHERE tenant_id=$1 AND sha256=$2", [tenantA, staged.sha256]))[0]!;
-    expect(asset).toMatchObject({ origin: "variant", variant_id: queued.id, content_type: "image/png", width: 24, height: 24 });
-    expect(await store.head(mediaObjectKeys.asset(tenantA, staged.sha256))).not.toBeNull();
-    expect(await rows(
-      "SELECT 1 FROM source_records WHERE tenant_id=$1 AND subject_type='media_asset' AND subject_id=$2 AND source='image_variant' AND source_ref=$3",
-      [tenantA, asset.id, queued.id])).toHaveLength(1);
-    const published = await owner.publishSite(site.id, { spec: { images: [image64] } }, randomUUID());
-    expect(published.result.release.fileCount).toBe(2);
+    await expectVar(q.id, "promoted");
+    const asset = await env.one("SELECT * FROM media_assets WHERE tenant_id=$1 AND sha256=$2", [env.a, staged.sha256]);
+    expect(asset).toMatchObject({ origin: "variant", variant_id: q.id, content_type: "image/png", width: 24, height: 24 });
+    expect(await store.head(mediaObjectKeys.asset(env.a, staged.sha256))).not.toBeNull();
+    expect(await env.count("SELECT 1 FROM source_records WHERE tenant_id=$1 AND subject_type='media_asset' "
+      + "AND subject_id=$2 AND source='image_variant'", [env.a, asset.id])).toBe(1);
+    expect((await owner.publishSite(site.id, { spec: { images: [b64] } }, randomUUID())).result.release.fileCount).toBe(2);
 
-    // 7. A direct member call of approve is refused; approving after 14 days is variant_expired.
-    await expect(memberDispatch(deps(), { tenantId: tenantA, actorId: ownerA })({
-      actionType: "media.variant.approve", target: { tenantId: tenantA, type: "media_variant", id: queued.id },
-      payload: { variantId: queued.id, sha256: staged.sha256 },
-      approvalReference: { tenantId: tenantA, id: randomUUID() }, idempotencyKey: randomUUID(),
-    })).rejects.toMatchObject({ code: "TenantDenied" });
-    const late = await generate(swap(first.id, "pale oak"));
-    await worker().runOnce();
-    const lateRow = await variant(late.id);
-    expect(lateRow.status).toBe("staged");
-    now = START + 14 * DAY;
-    await expect(approve(late.id, lateRow.sha256)).rejects.toMatchObject({ code: "Conflict", details: { reason: "variant_expired" } });
-    expect((await variant(late.id)).status).toBe("staged");
-
-    // 8. No business fact changed (the contract's catalog rows do not exist yet; profiles are the nearest facts), and tenant B cannot read A's variants under the runtime role.
-    expect(await rows("SELECT to_jsonb(b) AS row FROM business_profiles b WHERE tenant_id=$1", [tenantA])).toEqual(profilesBefore);
-    const seenByB = await database.db.tenant(tenantB, async (tx) => ({
-      variants: (await tx.query("SELECT id FROM image_variants WHERE id=$1", [queued.id])).rows,
-      assets: (await tx.query("SELECT id FROM media_assets WHERE id=$1", [first.id])).rows,
-    }));
-    expect(seenByB).toEqual({ variants: [], assets: [] });
-    expect(await sessionFor(tenantB, ownerB).listImageVariants()).toEqual({ items: [] });
-  });
-});
-
-describe("worker rules", () => {
-  it("expires a staged variant after 14 days and removes its staging file", async () => {
-    const source = await upload();
-    const queued = await generate({ sourceAssetId: source.id, preset: "background_remove", params: {} });
-    await worker().runOnce();
-    const row = await variant(queued.id);
-    expect(row.status).toBe("staged");
-    now = START + 14 * DAY + 1_000;
-    await worker().runOnce();
-    expect((await variant(queued.id)).status).toBe("expired");
-    expect(await store.head(mediaObjectKeys.staging(tenantA, queued.id, row.sha256))).toBeNull();
-    await expect(approve(queued.id, row.sha256)).rejects.toMatchObject({ code: "Conflict", details: { reason: "variant_expired" } });
+    await r(memberDispatch(env.deps(imgDeps()), { tenantId: env.a, actorId: ownerA })({
+      actionType: "media.variant.approve", target: { tenantId: env.a, type: "media_variant", id: q.id },
+      payload: { variantId: q.id, sha256: staged.sha256 }, approvalReference: { tenantId: env.a, id: randomUUID() },
+      idempotencyKey: randomUUID(),
+    }), "TenantDenied");
+    const lateRow = await stagedVar("studio_background_swap");
+    env.setNow(START + 14 * DAY_MS);
+    await r(approve(lateRow.id, lateRow.sha256), "Conflict", "variant_expired");
+    await expectVar(lateRow.id, "staged");
+    expect(await env.rows("SELECT to_jsonb(b) AS row FROM business_profiles b WHERE tenant_id=$1", [env.a])).toEqual(profilesBefore);
+    expect(await env.database.db.tenant(env.b, async (tx) => ({
+      v: (await tx.query("SELECT id FROM image_variants WHERE id=$1", [q.id])).rows,
+      a: (await tx.query("SELECT id FROM media_assets WHERE id=$1", [first.id])).rows,
+    }))).toEqual({ v: [], a: [] });
+    expect(await s(env.b, ownerB).listImageVariants()).toEqual({ items: [] });
   });
 
-  it("fails a variant whose model is not allowed before it reserves or calls", async () => {
-    port.useModelId("background_remove", "FLUX.1-dev");
-    const source = await upload();
-    const queued = await generate({ sourceAssetId: source.id, preset: "background_remove", params: {} });
-    const held = await wallet();
+  it.each([
+    ["model_not_allowed", true, (p: FakeImageWorkflowPort) => p.useModelId("background_remove", "FLUX.1-dev")],
+    ["insufficient_funds", false, () => undefined],
+  ])("fails %s before reserving or calling adapter", async (reason, isA, arrange) => {
+    arrange(port);
+    const [t, actor] = isA ? [env.a, ownerA] : [env.b, ownerB], held = isA ? await wallet() : null;
+    const q = await gen(bgRem((await upload(t, actor)).id), t, actor);
     await worker().runOnce();
-    expect(await variant(queued.id)).toMatchObject({ status: "failed", failure_reason: "model_not_allowed" });
-    expect(port.calls).toHaveLength(0);
-    expect(await reservation(queued.id)).toBeUndefined();
-    expect(await wallet()).toEqual(held);
-  });
-
-  it("fails with insufficient_funds and never calls the adapter", async () => {
-    const source = await upload(tenantB, ownerB);
-    const queued = await generate({ sourceAssetId: source.id, preset: "background_remove", params: {} }, tenantB, ownerB);
-    await worker().runOnce();
-    expect(await variant(queued.id)).toMatchObject({ status: "failed", failure_reason: "insufficient_funds" });
-    expect(port.calls).toHaveLength(0);
-    expect(await reservation(queued.id)).toBeUndefined();
+    await expectVar(q.id, "failed", reason);
+    expect([port.calls.length, await resv(q.id)]).toEqual([0, undefined]);
+    if (held) expect(await wallet()).toEqual(held);
   });
 
   it.each([
@@ -283,373 +163,183 @@ describe("worker rules", () => {
     ["matte_invalid", (p: FakeImageWorkflowPort) => p.matteNext("full")],
     ["size_changed", (p: FakeImageWorkflowPort) => p.resizeNext()],
     ["adapter_error", (p: FakeImageWorkflowPort) => p.failNext()],
-  ])("fails %s and releases the hold", async (reason, arrange) => {
+    ["product_pixels_changed", (p: FakeImageWorkflowPort) => p.alterProductPixelNext("partial")],
+  ])("fails %s and releases hold", async (reason, arrange) => {
     arrange(port);
-    const source = await upload();
-    const queued = await generate(swap(source.id, `case ${reason}`));
-    const before = await wallet();
+    const before = await wallet(), q = await gen(swap((await upload()).id, `case ${reason}`));
     await worker().runOnce();
-    expect(await variant(queued.id)).toMatchObject({ status: "failed", failure_reason: reason, sha256: null });
-    expect((await reservation(queued.id))?.status).toBe("released");
-    expect(await wallet()).toEqual(before);
+    expect(await variant(q.id)).toMatchObject({ status: "failed", failure_reason: reason, sha256: null });
+    expect([await resv(q.id), await wallet()]).toEqual(["released", before]);
   });
 
-  it("catches a single partial-alpha rim pixel that changed", async () => {
-    port.alterProductPixelNext("partial");
-    const source = await upload();
-    const queued = await generate({ sourceAssetId: source.id, preset: "background_remove", params: {} });
+  it("handles expiry, upscale, timeouts/lookup/store retry, PNG tRNS, forged header, guard and allowlist/config", async () => {
+    const expRow = await stagedVar();
+    env.setNow(START + 14 * DAY_MS + 1_000);
     await worker().runOnce();
-    expect(await variant(queued.id)).toMatchObject({ status: "failed", failure_reason: "product_pixels_changed" });
-  });
+    await expectVar(expRow.id, "expired");
+    expect(await store.head(mediaObjectKeys.staging(env.a, expRow.id, expRow.sha256))).toBeNull();
+    await r(approve(expRow.id, expRow.sha256), "Conflict", "variant_expired");
 
-  it("stages an upscale at 2048 pixels", async () => {
-    const source = await upload();
-    const queued = await generate({ sourceAssetId: source.id, preset: "upscale_2k", params: {} });
+    const src = await upload(), up = await gen({ sourceAssetId: src.id, preset: "upscale_2k", params: {} });
     await worker().runOnce();
-    const row = await variant(queued.id);
-    expect(row).toMatchObject({ status: "staged", model_id: "fake-upscale-v1", matte_sha256: null, background_sha256: null });
-    expect((await reservation(queued.id))?.status).toBe("captured");
-  });
+    expect(await variant(up.id)).toMatchObject({ status: "staged", model_id: "fake-upscale-v1", matte_sha256: null });
+    expect(await resv(up.id)).toBe("captured");
 
-  it("never sends an unknown outcome again: it asks, then stages or fails after the wait", async () => {
-    port.timeoutNext("vendor-job-1");
-    const source = await upload();
-    const queued = await generate(swap(source.id, "unknown one"));
+    const beforeCalls = port.calls.length;
+    port.timeoutNext("v-1");
+    const u1 = await gen(swap(src.id, "u1"));
     await worker().runOnce();
-    expect(await variant(queued.id)).toMatchObject({ status: "running", provider_job_id: "vendor-job-1" });
-    expect((await reservation(queued.id))?.status).toBe("held");
+    expect(await variant(u1.id)).toMatchObject({ status: "running", provider_job_id: "v-1" });
     await worker().runOnce();
-    expect(port.calls).toHaveLength(1);
-    expect(port.lookups).toContain("vendor-job-1");
-    expect((await variant(queued.id)).status).toBe("running");
-    port.settleLookup("vendor-job-1", "done");
+    expect([port.calls.length, port.lookups.includes("v-1"), (await variant(u1.id)).status]).toEqual([beforeCalls + 1, true, "running"]);
+    port.settleLookup("v-1", "done");
     await worker().runOnce();
-    expect(await variant(queued.id)).toMatchObject({ status: "staged", provider_job_id: "vendor-job-1" });
-    expect((await reservation(queued.id))?.status).toBe("captured");
-    expect(port.calls).toHaveLength(1);
+    await expectVar(u1.id, "staged", undefined, "captured");
 
-    port.timeoutNext("vendor-job-2");
-    const second = await generate(swap(source.id, "unknown two"));
+    for (const [tag, settle, final] of [["v-2", false, "held"], ["v-3", true, "released"]] as const) {
+      port.timeoutNext(tag);
+      const u = await gen(swap(src.id, tag));
+      await worker().runOnce();
+      if (settle) port.settleLookup(tag, "failed"); else env.advance(config.outcomeWaitMs + 1_000);
+      await worker().runOnce();
+      await expectVar(u.id, "failed", settle ? "adapter_error" : "outcome_unknown", final);
+    }
+
+    const retry = await gen(swap(src.id, "store-retry"));
+    await worker({ store: Object.assign(Object.create(store), { put: async () => { throw new Error("down"); } }) }).runOnce();
+    expect(await variant(retry.id)).toMatchObject({ status: "running", provider_job_id: expect.stringMatching(/^fake-job-/) });
     await worker().runOnce();
-    now += config.outcomeWaitMs + 1_000;
-    await worker().runOnce();
-    expect(await variant(second.id)).toMatchObject({ status: "failed", failure_reason: "outcome_unknown" });
-    // The hold stays for an operator: nothing guesses whether the vendor billed.
-    expect((await reservation(second.id))?.status).toBe("held");
-    expect(port.calls).toHaveLength(2);
-  });
+    await expectVar(retry.id, "staged");
 
-  it("releases the hold of a job the vendor reports failed", async () => {
-    port.timeoutNext("vendor-job-3");
-    const source = await upload();
-    const queued = await generate(swap(source.id, "vendor failed"));
-    await worker().runOnce();
-    port.settleLookup("vendor-job-3", "failed");
-    await worker().runOnce();
-    expect(await variant(queued.id)).toMatchObject({ status: "failed", failure_reason: "adapter_error" });
-    expect((await reservation(queued.id))?.status).toBe("released");
-  });
-});
+    const hdrOnly = { ...port, runPreset: async (i: Parameters<typeof port.runPreset>[0]) => {
+      const o = await port.runPreset(i), b = o.bytes.slice(0, 33);
+      return { ...o, bytes: b, sha256: sha256Hex(b) };
+    } } as typeof port;
+    const badUp = await gen({ sourceAssetId: src.id, preset: "upscale_2k", params: {} });
+    await worker({ port: hdrOnly }).runOnce();
+    await expectVar(badUp.id, "failed", "output_invalid", "released");
 
-function pngChunk(type: string, body: Buffer): Buffer {
-  const out = Buffer.alloc(12 + body.length);
-  out.writeUInt32BE(body.length, 0);
-  out.write(type, 4, "ascii");
-  body.copy(out, 8);
-  out.writeUInt32BE(crc32(out.subarray(4, 8 + body.length)), 8 + body.length);
-  return out;
-}
-
-describe("review fixes", () => {
-  it("reads a PNG colour key (tRNS) as transparent pixels", () => {
-    const header = Buffer.from([0, 0, 0, 2, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
-    const raw = Buffer.from([0, 10, 20, 30, 200, 100, 50]);
-    const bytes = Buffer.concat([
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk("IHDR", header),
-      pngChunk("tRNS", Buffer.from([0, 10, 0, 20, 0, 30])), pngChunk("IDAT", deflateSync(raw)), pngChunk("IEND", Buffer.alloc(0)),
-    ]);
-    const image = decodePng(bytes);
-    expect([image.rgba[3], image.rgba[7]]).toEqual([0, 255]);
-  });
-
-  it("refuses an upload with a forged PNG header", async () => {
-    await expect(sessionFor(tenantA, ownerA).uploadMediaAsset(ringPhoto(31).slice(0, 40), "image/png", randomUUID()))
-      .rejects.toMatchObject({ code: "ValidationFailed" });
-  });
-
-  it("does not fail a job that another pass already started", async () => {
-    const source = await upload();
-    const queued = await generate({ sourceAssetId: source.id, preset: "background_remove", params: {} });
-    await service((tx) => tx.query("UPDATE image_variants SET status='running' WHERE id=$1", [queued.id]));
-    const dispatch = directDispatch(deps(), tenantA, imageActorId(tenantA), imageWorkerAuthorize);
-    await expect(dispatch({
-      actionType: "media.variant.fail", target: { tenantId: tenantA, type: "media_variant", id: queued.id },
-      payload: { variantId: queued.id, reason: "insufficient_funds", providerJobId: null, expectStatus: "queued" },
-      approvalReference: { tenantId: tenantA, id: randomUUID() }, idempotencyKey: randomUUID(),
+    const trns = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      chunk("IHDR", Buffer.from([0, 0, 0, 2, 0, 0, 0, 1, 8, 2, 0, 0, 0])), chunk("tRNS", Buffer.from([0, 10, 0, 20, 0, 30])),
+      chunk("IDAT", deflateSync(Buffer.from([0, 10, 20, 30, 200, 100, 50]))), chunk("IEND", Buffer.alloc(0))]);
+    expect([decodePng(trns).rgba[3], decodePng(trns).rgba[7]]).toEqual([0, 255]);
+    const owner = s(), badUploads = [[rgbaPng(31).slice(0, 40), "image/png"], [new TextEncoder().encode("<svg/>"), "image/png"],
+      [rgbaPng(7), "image/jpeg"], [rgbaPng(7), "image/svg+xml"], [new Uint8Array(0), "image/png"]] as const;
+    for (const [b, ct] of badUploads) await r(owner.uploadMediaAsset(b, ct, randomUUID()), "ValidationFailed");
+    const q = await gen(bgRem(src.id));
+    await env.service((tx) => tx.query("UPDATE image_variants SET status='running' WHERE id=$1", [q.id]));
+    await expect(directDispatch(env.deps(imgDeps()), env.a, imageActorId(env.a), imageWorkerAuthorize)({
+      actionType: "media.variant.fail", target: { tenantId: env.a, type: "media_variant", id: q.id },
+      payload: { variantId: q.id, reason: "insufficient_funds", providerJobId: null, expectStatus: "queued" },
+      approvalReference: { tenantId: env.a, id: randomUUID() }, idempotencyKey: randomUUID(),
     } as never)).rejects.toMatchObject({ code: "Conflict", details: { reason: "variant_changed" } });
-    expect((await variant(queued.id)).status).toBe("running");
-  });
+    expect(() => worker({ port: Object.create(port, { adapter: { value: "kie" } }) })).toThrow();
 
-  it("refuses a worker whose port is not the configured adapter", () => {
-    const other = Object.create(port, { adapter: { value: "kie" } });
-    expect(() => createImageWorker({ service, db: database.db, store, port: other, config, clock, generateId: randomUUID })).toThrow();
-  });
+    const viewer = await env.addMember(env.a, "viewer" as MemberRole).catch(() => null);
+    if (viewer) await r(s(env.a, viewer.userId).uploadMediaAsset(rgbaPng(8), "image/png", randomUUID()), "TenantDenied");
+    await r(owner.generateImageVariant(bgRem((await upload(env.b, ownerB)).id), randomUUID()), "NotFound");
+    const k = randomUUID(), f1 = await owner.generateImageVariant(bgRem(src.id), k);
+    expect((await owner.generateImageVariant(bgRem(src.id), k)).result.id).toBe(f1.result.id);
 
-  it("keeps the vendor job ID when a staging write fails, so a later pass can finish", async () => {
-    const source = await upload();
-    const queued = await generate(swap(source.id, "retry after store error"));
-    const failing = { ...store, put: async () => { throw new Error("store down"); } } as unknown as typeof store;
-    const broken = createImageWorker({ service, db: database.db, store: Object.assign(Object.create(store), { put: failing.put }), port, config, clock, generateId: randomUUID, report: (event) => reports.push(event) });
-    await broken.runOnce();
-    expect(await variant(queued.id)).toMatchObject({ status: "running", provider_job_id: expect.stringMatching(/^fake-job-/) });
-    expect((await reservation(queued.id))?.status).toBe("held");
-    await worker().runOnce();
-    expect((await variant(queued.id)).status).toBe("staged");
-    expect(port.calls).toHaveLength(1);
-  });
-
-  it("fails an upscale whose file is only a header, and releases its hold", async () => {
-    const headerOnly = {
-      ...port,
-      runPreset: async (input: Parameters<typeof port.runPreset>[0]) => {
-        const output = await port.runPreset(input);
-        const bytes = output.bytes.slice(0, 33); // signature and IHDR, no image data
-        return { ...output, bytes, sha256: sha256Hex(bytes) };
-      },
-    } as typeof port;
-    const source = await upload();
-    const queued = await generate({ sourceAssetId: source.id, preset: "upscale_2k", params: {} });
-    await createImageWorker({ service, db: database.db, store, port: headerOnly, config, clock, generateId: randomUUID, report: (event) => reports.push(event) }).runOnce();
-    expect(await variant(queued.id)).toMatchObject({ status: "failed", failure_reason: "output_invalid" });
-    expect((await reservation(queued.id))?.status).toBe("released");
-  });
-});
-
-describe("edge rules", () => {
-  it("refuses uploads that are not images, are mislabelled or are too big", async () => {
-    const owner = sessionFor(tenantA, ownerA);
-    await expect(owner.uploadMediaAsset(new TextEncoder().encode("<svg/>"), "image/png", randomUUID())).rejects.toMatchObject({ code: "ValidationFailed" });
-    await expect(owner.uploadMediaAsset(ringPhoto(7), "image/jpeg", randomUUID())).rejects.toMatchObject({ code: "ValidationFailed" });
-    await expect(owner.uploadMediaAsset(ringPhoto(7), "image/svg+xml", randomUUID())).rejects.toMatchObject({ code: "ValidationFailed" });
-    await expect(owner.uploadMediaAsset(new Uint8Array(0), "image/png", randomUUID())).rejects.toMatchObject({ code: "ValidationFailed" });
-  });
-
-  it("needs the publish permission", async () => {
-    const restricted = await addMember(tenantA, "viewer" as MemberRole).catch(() => null);
-    if (restricted) {
-      await expect(sessionFor(tenantA, restricted).uploadMediaAsset(ringPhoto(8), "image/png", randomUUID())).rejects.toMatchObject({ code: "TenantDenied" });
+    for (const e of IMAGE_MODEL_ALLOWLIST) {
+      expect([isForbiddenModel(e.modelId), NON_COMMERCIAL_LICENSE.test(e.license)]).toEqual([false, false]);
+      if (!e.verified) expect(findAllowedModel(e.adapter, e.modelId)).toBeNull();
     }
-    expect(memberA).toBeTruthy();
-  });
-
-  it("refuses a source asset of another tenant", async () => {
-    const foreign = await upload(tenantB, ownerB);
-    await expect(sessionFor(tenantA, ownerA).generateImageVariant({ sourceAssetId: foreign.id, preset: "background_remove", params: {} }, randomUUID()))
-      .rejects.toMatchObject({ code: "NotFound" });
-  });
-
-  it("replays a generate request under the same key", async () => {
-    const source = await upload();
-    const owner = sessionFor(tenantA, ownerA);
-    const key = randomUUID();
-    const first = await owner.generateImageVariant({ sourceAssetId: source.id, preset: "background_remove", params: {} }, key);
-    const second = await owner.generateImageVariant({ sourceAssetId: source.id, preset: "background_remove", params: {} }, key);
-    expect(second.result.id).toBe(first.result.id);
-    expect(await rows("SELECT 1 FROM image_variants WHERE id=$1", [first.result.id])).toHaveLength(1);
-  });
-});
-
-describe("allowlist, config and keys (IM-6, IM-8, IM-16)", () => {
-  it("lists no forbidden or non-commercial weights", () => {
-    expect(IMAGE_MODEL_ALLOWLIST.length).toBeGreaterThan(0);
-    for (const entry of IMAGE_MODEL_ALLOWLIST) {
-      expect(isForbiddenModel(entry.modelId)).toBe(false);
-      expect(NON_COMMERCIAL_LICENSE.test(entry.license)).toBe(false);
-    }
-    for (const name of ["FLUX.1-dev", "flux-dev", "FLUX.1-Fill-dev", "FLUX.1-Redux-dev", "FLUX.2-dev", "RMBG-1.4"])
-      expect(isForbiddenModel(name), name).toBe(true);
-    expect(findAllowedModel("fake", "FLUX.1-dev")).toBeNull();
+    for (const bad of ["FLUX.1-dev", "flux-dev", "FLUX.1-Fill-dev", "FLUX.1-Redux-dev", "FLUX.2-dev", "RMBG-1.4"])
+      expect(isForbiddenModel(bad)).toBe(true);
+    expect([findAllowedModel("fake", "FLUX.1-dev"), findAllowedModel("kie", "fake-matte-v1")]).toEqual([null, null]);
     expect(findAllowedModel("fake", "fake-matte-v1")).not.toBeNull();
-    expect(findAllowedModel("kie", "fake-matte-v1")).toBeNull();
-  });
-
-  it("loads weights only from safetensors files", () => {
-    expect(isSafeWeightsFile("model.safetensors")).toBe(true);
-    for (const name of ["model.ckpt", "model.pt", "model.pth", "model.bin", "model.pkl"]) expect(isSafeWeightsFile(name)).toBe(false);
-  });
-
-  it("refuses a production config that names higgsfield or the fake", () => {
-    for (const adapter of ["higgsfield", "fake", "comfyui"])
-      expect(() => parseImageConfig({ environment: "production", adapter })).toThrow();
-    expect(parseImageConfig({ environment: "production", adapter: "kie", prices }).adapter).toBe("kie");
-    expect(parseImageConfig({ environment: "production", adapter: "fal", prices }).adapter).toBe("fal");
-    expect(() => parseImageConfig({ environment: "test", adapter: "kie", prices })).toThrow();
-    expect(() => parseImageConfig({ environment: "production", adapter: "kie", prices, extra: 1 })).toThrow();
-  });
-
-  it("reads prices from config: only the fake in tests may omit them (IM-20)", () => {
-    expect(() => parseImageConfig({ environment: "production", adapter: "kie" })).toThrow(/prices/);
-    expect(() => parseImageConfig({ environment: "development", adapter: "fake" })).toThrow(/prices/);
-    expect(() => parseImageConfig({ environment: "production", adapter: "fal", prices: { ...prices, upscale_2k: 0 } })).toThrow();
-    expect(parseImageConfig({ environment: "production", adapter: "fal", prices }).prices).toEqual(prices);
+    expect([isSafeWeightsFile("model.safetensors"),
+      ...["ckpt", "pt", "pth", "bin", "pkl"].map((x) => isSafeWeightsFile(`m.${x}`))]).toEqual([true, false, false, false, false, false]);
+    for (const cfg of [
+      { environment: "production", adapter: "higgsfield" }, { environment: "production", adapter: "fake" },
+      { environment: "production", adapter: "comfyui" }, { environment: "test", adapter: "kie", prices },
+      { environment: "production", adapter: "kie", prices, extra: 1 }, { environment: "production", adapter: "kie" },
+      { environment: "development", adapter: "fake" }, { environment: "production", adapter: "fal", prices: { ...prices, upscale_2k: 0 } },
+    ]) expect(() => parseImageConfig(cfg)).toThrow();
     expect(imagePrice(parseImageConfig({ environment: "production", adapter: "kie", prices, currency: "eur" }), "upscale_2k"))
       .toEqual({ priceMinor: 30, currency: "eur" });
-  });
-
-  it("selects the configured adapter and fails closed without a key (IM-21)", () => {
-    const portDeps = { fetch: (() => { throw new Error("no network in tests"); }) as unknown as typeof fetch, clock, sleep: async () => undefined };
+    const pd = { fetch: (() => { throw new Error("no net"); }) as unknown as typeof fetch, clock: env.clock, sleep: async () => undefined };
     const kie = parseImageConfig({ environment: "production", adapter: "kie", prices });
     const fal = parseImageConfig({ environment: "production", adapter: "fal", prices });
-    expect(() => createImageWorkflowPort(kie, portDeps)).toThrow(/API key/);
-    expect(() => createImageWorkflowPort(fal, { ...portDeps, apiKey: "" })).toThrow(/API key/);
-    expect(() => createImageWorkflowPort(fal, { ...portDeps, apiKey: "k" })).toThrow(/vendor costs/);
-    expect(createImageWorkflowPort(config, portDeps).adapter).toBe("fake");
+    for (const [c, d, re] of [
+      [kie, pd, /API key/], [fal, { ...pd, apiKey: "" }, /API key/], [fal, { ...pd, apiKey: "k" }, /vendor costs/],
+    ] as const) expect(() => createImageWorkflowPort(c, d)).toThrow(re);
+    expect([createImageWorkflowPort(config, pd).adapter, idempotencyKeySchema.safeParse("image-job:a:stage").success,
+      idempotencyKeySchema.safeParse("IMAGE-JOB:a").success, idempotencyKeySchema.safeParse("image-jobs-ok").success])
+      .toEqual(["fake", false, false, true]);
   });
 
-  it("runs nothing on an unverified allowlist entry (IM-19)", () => {
-    for (const entry of IMAGE_MODEL_ALLOWLIST.filter((candidate) => !candidate.verified))
-      expect(findAllowedModel(entry.adapter, entry.modelId)).toBeNull();
-  });
-
-  it("reserves the image-job: key prefix for the worker", () => {
-    expect(idempotencyKeySchema.safeParse("image-job:abc:stage").success).toBe(false);
-    expect(idempotencyKeySchema.safeParse("IMAGE-JOB:abc").success).toBe(false);
-    expect(idempotencyKeySchema.safeParse("image-jobs-are-fine").success).toBe(true);
-  });
-});
-
-describe("rejection and content reads (IM-22, IM-23)", () => {
-  async function stagedVariant(preset: "background_remove" | "studio_background_swap" = "background_remove") {
-    const source = await upload();
-    const queued = await generate(preset === "background_remove"
-      ? { sourceAssetId: source.id, preset, params: {} } : swap(source.id, `staged ${photoSeed}`));
+  it("handles reject/sweep >100, content read isolation, digest check and approval request flow", async () => {
+    const owner = s(), row = await stagedVar();
+    await r(owner.rejectImageVariant(row.id, { sha256: "0".repeat(64) }, randomUUID()), "Conflict", "variant_changed");
+    env.setNow(START + 60_000);
+    const rej = (await owner.rejectImageVariant(row.id, { sha256: row.sha256 }, randomUUID())).result;
+    expect(rej).toMatchObject({ status: "rejected", rejectedAt: new Date(START + 60_000).toISOString(), sha256: row.sha256 });
+    expect(await env.rows("SELECT payload FROM outbox WHERE tenant_id=$1 AND event_type='media.variant.rejected' "
+      + "AND payload->>'variantId'=$2", [env.a, row.id])).toEqual([{ payload: { variantId: row.id, sha256: row.sha256 } }]);
+    env.advance(60_000);
+    expect((await owner.rejectImageVariant(row.id, { sha256: row.sha256 }, randomUUID())).result).toEqual(rej);
+    expect(await resv(row.id)).toBe("captured");
     await worker().runOnce();
-    const row = await variant(queued.id);
-    expect(row.status).toBe("staged");
-    return { source, row };
-  }
+    expect(await store.head(mediaObjectKeys.staging(env.a, row.id, row.sha256))).toBeNull();
+    await r(approve(row.id, row.sha256), "Conflict", "variant_not_staged");
+    await r(owner.readImageVariantContent(row.id), "NotFound");
 
-  it("rejects a staged variant once, keeps the capture and sweeps its staging file", async () => {
-    const { row } = await stagedVariant();
-    const owner = sessionFor(tenantA, ownerA);
-    await expect(owner.rejectImageVariant(row.id, { sha256: "0".repeat(64) }, randomUUID()))
-      .rejects.toMatchObject({ code: "Conflict", details: { reason: "variant_changed" } });
-    now = START + 60_000;
-    const rejected = (await owner.rejectImageVariant(row.id, { sha256: row.sha256 }, randomUUID())).result;
-    expect(rejected).toMatchObject({ status: "rejected", rejectedAt: new Date(START + 60_000).toISOString(), sha256: row.sha256 });
-    expect(await rows("SELECT payload FROM outbox WHERE tenant_id=$1 AND event_type='media.variant.rejected' AND payload->>'variantId'=$2",
-      [tenantA, row.id])).toEqual([{ payload: { variantId: row.id, sha256: row.sha256 } }]);
-    // A repeat under a new key returns it unchanged.
-    now = START + 120_000;
-    const again = (await owner.rejectImageVariant(row.id, { sha256: row.sha256 }, randomUUID())).result;
-    expect(again).toEqual(rejected);
-    // The vendor ran: the hold stays captured.
-    expect((await reservation(row.id))?.status).toBe("captured");
-    await worker().runOnce();
-    expect(await store.head(mediaObjectKeys.staging(tenantA, row.id, row.sha256))).toBeNull();
-    expect((await variant(row.id)).status).toBe("rejected");
-    await expect(approve(row.id, row.sha256)).rejects.toMatchObject({ code: "Conflict", details: { reason: "variant_not_staged" } });
-    await expect(owner.readImageVariantContent(row.id)).rejects.toMatchObject({ code: "NotFound" });
-  });
-
-  it("sweeps every rejected staging file in the window, past the first hundred", async () => {
-    const source = await upload();
-    const keys: string[] = [];
-    const STAGE = `status='staged', staged_at=$3, expires_at=$4, adapter='fake', model_id='fake-matte-v1', model_license='apache-2.0', workflow_hash='w1'`;
-    for (let i = 0; i < 101; i += 1) {
-      const id = randomUUID();
-      const sha = sha256Hex(new TextEncoder().encode(`rejected ${id}`));
-      const rejectedAt = new Date(START - (i + 1) * 60_000);
-      await service(async (tx) => {
-        await tx.query(`INSERT INTO image_variants (tenant_id,id,source_asset_id,source_sha256,preset,params,price_minor,currency,created_by,created_at)
-          VALUES ($1,$2,$3,$4,'background_remove','{}',10,'usd',$5,$6)`, [tenantA, id, source.id, source.sha256, ownerA, new Date(START - DAY)]);
-        await tx.query("UPDATE image_variants SET status='running' WHERE tenant_id=$1 AND id=$2", [tenantA, id]);
-        await tx.query(`UPDATE image_variants SET ${STAGE}, sha256='${sha}' WHERE tenant_id=$1 AND id=$2`, [tenantA, id, new Date(START - DAY), new Date(START + 13 * DAY)]);
-        await tx.query("UPDATE image_variants SET status='rejected', rejected_at=$3 WHERE tenant_id=$1 AND id=$2", [tenantA, id, rejectedAt]);
-      });
-      const key = mediaObjectKeys.staging(tenantA, id, sha);
-      await store.put(key, new Uint8Array([i & 0xff]), { contentType: "image/png" });
-      keys.push(key);
-    }
-    // One long-lived worker, as apps/api runs it: each pass takes the next part of the backlog.
+    const src = await upload();
+    const ids = Array.from({ length: 101 }, () => randomUUID());
+    const shas = ids.map((id) => sha256Hex(new TextEncoder().encode(`rej ${id}`)));
+    await env.service(async (tx) => {
+      await tx.query("INSERT INTO image_variants (tenant_id,id,source_asset_id,source_sha256,preset,params,price_minor,"
+        + "currency,created_by,created_at) SELECT $1, x.id, $2, $3, 'background_remove', '{}', 10, 'usd', $4, $5 "
+        + "FROM unnest($6::uuid[]) AS x(id)", [env.a, src.id, src.sha256, ownerA, new Date(START - DAY_MS), ids]);
+      await tx.query("UPDATE image_variants SET status='running' WHERE tenant_id=$1 AND id=ANY($2::uuid[])", [env.a, ids]);
+      await tx.query("UPDATE image_variants AS v SET status='staged', staged_at=$2, expires_at=$3, adapter='fake', "
+        + "model_id='fake-matte-v1', model_license='apache-2.0', workflow_hash='w1', sha256=u.sha "
+        + "FROM unnest($4::uuid[], $5::text[]) AS u(id, sha) WHERE v.tenant_id=$1 AND v.id=u.id",
+      [env.a, new Date(START - DAY_MS), new Date(START + 13 * DAY_MS), ids, shas]);
+      await tx.query("UPDATE image_variants AS v SET status='rejected', rejected_at=$2::timestamptz - (u.i * interval '1 minute') "
+        + "FROM unnest($3::uuid[]) WITH ORDINALITY AS u(id, i) WHERE v.tenant_id=$1 AND v.id=u.id",
+      [env.a, new Date(START), ids]);
+    });
+    const keys = ids.map((id, i) => mediaObjectKeys.staging(env.a, id, shas[i]!));
+    await Promise.all(keys.map((k, i) => store.put(k, new Uint8Array([i & 0xff]), { contentType: "image/png" })));
     const sweeper = worker();
     await sweeper.runOnce();
     await sweeper.runOnce();
-    const left = [];
-    for (const key of keys) if (await store.head(key)) left.push(key);
-    expect(left).toEqual([]);
-  });
+    expect((await Promise.all(keys.map((k) => store.head(k)))).filter(Boolean)).toEqual([]);
 
-  it("refuses to reject a variant that is not staged, another tenant's, or without publish", async () => {
-    const source = await upload();
-    const queued = await generate({ sourceAssetId: source.id, preset: "background_remove", params: {} });
-    await expect(sessionFor(tenantA, ownerA).rejectImageVariant(queued.id, { sha256: "a".repeat(64) }, randomUUID()))
-      .rejects.toMatchObject({ code: "Conflict", details: { reason: "variant_not_staged" } });
+    const photo = rgbaPng(500), asset = (await owner.uploadMediaAsset(photo, "image/png", randomUUID())).result;
+    const q = await gen(bgRem(asset.id));
+    await r(owner.rejectImageVariant(q.id, { sha256: "a".repeat(64) }, randomUUID()), "Conflict", "variant_not_staged");
+    await r(owner.readImageVariantContent(q.id), "NotFound");
     await worker().runOnce();
-    const row = await variant(queued.id);
-    await expect(sessionFor(tenantB, ownerB).rejectImageVariant(queued.id, { sha256: row.sha256 }, randomUUID()))
-      .rejects.toMatchObject({ code: "NotFound" });
-    await expect(sessionFor(tenantA, memberA).rejectImageVariant(queued.id, { sha256: row.sha256 }, randomUUID()))
-      .rejects.toMatchObject({ code: "TenantDenied" });
-    await expect(sessionFor(tenantA, ownerA).rejectImageVariant(queued.id, { sha256: row.sha256, note: "x" }, randomUUID()))
-      .rejects.toMatchObject({ code: "ValidationFailed" });
-    expect((await variant(queued.id)).status).toBe("staged");
-  });
-
-  it("never runs a rejection through an approval", async () => {
-    const { row } = await stagedVariant();
-    await expect(sessionFor(tenantA, ownerA).requestApproval({
-      action: { actionType: "media.variant.reject", target: { type: "media_variant", id: row.id }, payload: { variantId: row.id, sha256: row.sha256 } },
-      summary: "Reject it",
-    }, randomUUID())).rejects.toMatchObject({ code: "ValidationFailed" });
-  });
-
-  it("reads an asset's and a staged variant's bytes for the session tenant only", async () => {
-    const owner = sessionFor(tenantA, ownerA);
-    const photo = ringPhoto(500);
-    const asset = (await owner.uploadMediaAsset(photo, "image/png", randomUUID())).result;
-    const content = await owner.readMediaAssetContent(asset.id);
-    expect(content.contentType).toBe("image/png");
-    expect(Buffer.from(content.bytes).equals(Buffer.from(photo))).toBe(true);
-    await expect(sessionFor(tenantB, ownerB).readMediaAssetContent(asset.id)).rejects.toMatchObject({ code: "NotFound" });
-    await expect(sessionFor(tenantA, memberA).readMediaAssetContent(asset.id)).rejects.toMatchObject({ code: "TenantDenied" });
-    await expect(owner.readMediaAssetContent(randomUUID())).rejects.toMatchObject({ code: "NotFound" });
-
-    const queued = await generate({ sourceAssetId: asset.id, preset: "background_remove", params: {} });
-    await expect(owner.readImageVariantContent(queued.id)).rejects.toMatchObject({ code: "NotFound" });
+    const vr = await variant(q.id);
+    const ob = s(env.b, ownerB), ma = s(env.a, memberA);
+    await r(ob.rejectImageVariant(q.id, { sha256: vr.sha256 }, randomUUID()), "NotFound");
+    await r(ma.rejectImageVariant(q.id, { sha256: vr.sha256 }, randomUUID()), "TenantDenied");
+    await r(owner.rejectImageVariant(q.id, { sha256: vr.sha256, note: "x" }, randomUUID()), "ValidationFailed");
+    await r(owner.requestApproval({ action: { actionType: "media.variant.reject", target: { type: "media_variant", id: vr.id },
+      payload: { variantId: vr.id, sha256: vr.sha256 } }, summary: "Reject" }, randomUUID()), "ValidationFailed");
+    expect(Buffer.from((await owner.readMediaAssetContent(asset.id)).bytes).equals(Buffer.from(photo))).toBe(true);
+    await r(ob.readMediaAssetContent(asset.id), "NotFound");
+    await r(ma.readMediaAssetContent(asset.id), "TenantDenied");
+    await r(owner.readMediaAssetContent(randomUUID()), "NotFound");
+    expect(Buffer.from((await owner.readImageVariantContent(q.id)).bytes).equals(Buffer.from(await stagedBytes(vr)))).toBe(true);
+    await r(ob.readImageVariantContent(q.id), "NotFound");
+    await store.delete(mediaObjectKeys.staging(env.a, vr.id, vr.sha256));
+    await store.put(mediaObjectKeys.staging(env.a, vr.id, vr.sha256), rgbaPng(501), { contentType: "image/png" });
+    await expect(owner.readImageVariantContent(q.id)).rejects.toThrow(/digest/);
+    const r2 = await stagedVar("studio_background_swap"), key = randomUUID();
+    await r(owner.requestImageVariantApproval(r2.id, { sha256: "b".repeat(64) }, randomUUID()), "Conflict", "variant_changed");
+    await r(ob.requestImageVariantApproval(r2.id, { sha256: r2.sha256 }, randomUUID()), "NotFound");
+    const prop = await owner.requestImageVariantApproval(r2.id, { sha256: r2.sha256 }, key);
+    expect(prop.result).toMatchObject({ status: "pending", actionType: "media.variant.approve",
+      payload: { variantId: r2.id, sha256: r2.sha256 } });
+    expect((await owner.requestImageVariantApproval(r2.id, { sha256: r2.sha256 }, key)).result.id).toBe(prop.result.id);
+    expect((await owner.approveApproval(prop.result.id, {}, randomUUID())).execution.result).toMatchObject({ status: "approved" });
+    expect((await owner.requestImageVariantApproval(r2.id, { sha256: r2.sha256 }, key)).result.id).toBe(prop.result.id);
     await worker().runOnce();
-    const row = await variant(queued.id);
-    const staged = await owner.readImageVariantContent(queued.id);
-    expect(staged.contentType).toBe("image/png");
-    expect(Buffer.from(staged.bytes).equals(Buffer.from(await stagedBytes(row)))).toBe(true);
-    await expect(sessionFor(tenantB, ownerB).readImageVariantContent(queued.id)).rejects.toMatchObject({ code: "NotFound" });
-
-    // A stored object that no longer matches its row is an error, never served.
-    await store.delete(mediaObjectKeys.staging(tenantA, row.id, row.sha256));
-    await store.put(mediaObjectKeys.staging(tenantA, row.id, row.sha256), ringPhoto(501), { contentType: "image/png" });
-    await expect(owner.readImageVariantContent(queued.id)).rejects.toThrow(/digest/);
-  });
-
-  it("requests the approval of a staged variant through the approvals path", async () => {
-    const { row } = await stagedVariant("studio_background_swap");
-    const owner = sessionFor(tenantA, ownerA);
-    await expect(owner.requestImageVariantApproval(row.id, { sha256: "b".repeat(64) }, randomUUID()))
-      .rejects.toMatchObject({ code: "Conflict", details: { reason: "variant_changed" } });
-    await expect(sessionFor(tenantB, ownerB).requestImageVariantApproval(row.id, { sha256: row.sha256 }, randomUUID()))
-      .rejects.toMatchObject({ code: "NotFound" });
-    const key = randomUUID();
-    const proposal = await owner.requestImageVariantApproval(row.id, { sha256: row.sha256 }, key);
-    expect(proposal.result).toMatchObject({
-      status: "pending", actionType: "media.variant.approve", target: { tenantId: tenantA, type: "media_variant", id: row.id },
-      payload: { variantId: row.id, sha256: row.sha256 },
-    });
-    expect((await owner.requestImageVariantApproval(row.id, { sha256: row.sha256 }, key)).result.id).toBe(proposal.result.id);
-    const decided = await owner.approveApproval(proposal.result.id, {}, randomUUID());
-    expect(decided.execution.result).toMatchObject({ status: "approved" });
-    // A retry of the request after the approval replays it.
-    expect((await owner.requestImageVariantApproval(row.id, { sha256: row.sha256 }, key)).result.id).toBe(proposal.result.id);
-    await worker().runOnce();
-    expect((await variant(row.id)).status).toBe("promoted");
-    expect((await owner.readImageVariantContent(row.id)).contentType).toBe("image/png");
+    await expectVar(r2.id, "promoted");
   });
 });

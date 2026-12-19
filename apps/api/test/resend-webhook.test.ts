@@ -1,23 +1,17 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { idempotencyKeySchema, MESSAGE_SEND_REQUESTED, SUPPRESSION_RECORD_ACTION } from "@zs/contracts";
+import { idempotencyKeySchema } from "@zs/contracts";
 import { signResendWebhook } from "@zs/core";
 import {
-  call,
-  clock,
-  createApiHarness,
-  NOW,
-  PREVIOUS_RESEND_WEBHOOK_SECRET,
-  RESEND_WEBHOOK_SECRET,
-  type ApiHarness,
-  type TenantSetup,
+  call, clock, createApiHarness, NOW, PREVIOUS_RESEND_WEBHOOK_SECRET, RESEND_WEBHOOK_SECRET,
+  type ApiHarness, type TenantSetup,
 } from "./helpers.js";
+import { countActions, expectErr, injectFailTrigger, listSuppressions, readRes, seedDelivery } from "./setup/t11-helpers.js";
 
-const NOW_SECONDS = Math.floor(clock.now().getTime() / 1000);
-const UNAUTHORIZED = { error: { code: "Unauthorized", message: "Invalid webhook signature", details: {} } };
-
+const NOW_S = Math.floor(clock.now().getTime() / 1000);
+const UNAUTH = { error: { code: "Unauthorized", message: "Invalid webhook signature", details: {} } };
+const newId = () => `msg_${randomUUID().replaceAll("-", "")}`;
 let h: ApiHarness;
-/** What the webhook reported, for the logs, in order. */
 const reports: { id: string; type: string; reason: string | null }[] = [];
 beforeAll(async () => {
   h = await createApiHarness({
@@ -29,352 +23,169 @@ beforeAll(async () => {
 });
 afterAll(async () => h.close());
 
-/**
- * A delivery as the core worker leaves it after a Resend send: a contact, the producing action
- * and its outbox event, and a sent message_deliveries row pinned to the recipient address. With
- * `providerMessageId: null` it is the `uncertain` row a lost provider reply leaves.
- */
-async function sentDelivery(
-  tenant: TenantSetup,
-  options: { address?: string; provider?: string; providerMessageId?: string | null } = {},
-) {
-  const address = options.address ?? `guest-${randomUUID().slice(0, 8)}@haldenrowe.example`;
-  const ids = { contact: randomUUID(), action: randomUUID(), outbox: randomUUID(), delivery: randomUUID(), message: randomUUID() };
-  const emailId = options.providerMessageId === undefined ? randomUUID() : options.providerMessageId;
-  await h.fixture.service(async (tx) => {
-    await tx.query(
-      `INSERT INTO crm_contacts (tenant_id,id,display_name,normalized_email,created_at,updated_at)
-       VALUES ($1,$2,'Halden Guest',$3,$4,$4)`,
-      [tenant.tenantId, ids.contact, address, NOW]);
-    await tx.query(
-      `INSERT INTO actions (tenant_id,id,actor_id,action_type,target,payload,idempotency_key,result,created_at)
-       VALUES ($1,$2,$3,'test.message.send','{}'::jsonb,'{}'::jsonb,$4,'{}'::jsonb,$5)`,
-      [tenant.tenantId, ids.action, tenant.actorId, `send:${ids.message}`, NOW]);
-    await tx.query(
-      `INSERT INTO outbox (tenant_id,id,action_id,event_type,payload,created_at,processed_at)
-       VALUES ($1,$2,$3,$4,'{}'::jsonb,$5,$5)`, [tenant.tenantId, ids.outbox, ids.action, MESSAGE_SEND_REQUESTED, NOW]);
-    await tx.query(
-      `INSERT INTO message_deliveries (tenant_id,id,outbox_id,message_id,channel,contact_id,action_id,subject,body,status,
-         next_attempt_at,first_attempt_at,attempts,idempotency_key,recipient_address,provider,provider_message_id,
-         outcome_unknown,created_at,updated_at)
-       VALUES ($1,$2,$3,$4,'email',$5,$6,'Your booking','Thanks for booking.',$7,$8,$8,1,$9,$10,$11,$12,$13,$8,$8)`,
-      [tenant.tenantId, ids.delivery, ids.outbox, ids.message, ids.contact, ids.action, emailId === null ? "uncertain" : "sent",
-        NOW, `delivery:${ids.delivery}`, address, options.provider ?? "resend", emailId, emailId === null]);
-  });
-  return { tenantId: tenant.tenantId, deliveryId: ids.delivery, address, emailId };
-}
-type Delivery = Awaited<ReturnType<typeof sentDelivery>>;
-
-/** The event Resend posts about a delivery; `data` overrides merge over the tagged defaults. */
-function emailEvent(type: string, delivery: Delivery, data: Record<string, unknown> = {}) {
-  return {
-    type,
-    created_at: NOW,
-    data: {
-      email_id: delivery.emailId ?? randomUUID(),
-      from: "Halden & Rowe <bookings@haldenrowe.example>",
-      to: [delivery.address],
-      subject: "Your booking",
-      created_at: NOW,
-      tags: { zs_tenant: delivery.tenantId, zs_delivery: delivery.deliveryId },
-      ...data,
-    },
-  };
-}
-const bounce = (delivery: Delivery, bounceType = "Permanent") =>
-  emailEvent("email.bounced", delivery, { bounce: { type: bounceType, subType: "General", message: "Mailbox does not exist" } });
-
-const newId = () => `msg_${randomUUID().replaceAll("-", "")}`;
-
-interface Post {
-  id?: string;
-  timestamp?: number;
-  secret?: string;
-  /** Signs this instead of the body sent, for tampering. */
-  signedBody?: string;
-  headers?: Record<string, string>;
-  unsigned?: boolean;
-}
-/** POST a raw body to the webhook, signed with the current secret at the harness clock's time. */
-async function post(body: string, options: Post = {}, app = h.app) {
-  const id = options.id ?? newId();
-  const timestamp = options.timestamp ?? NOW_SECONDS;
-  const headers: Record<string, string> = options.unsigned ? {} : {
-    "svix-id": id,
-    "svix-timestamp": String(timestamp),
-    "svix-signature": signResendWebhook(options.secret ?? RESEND_WEBHOOK_SECRET, id, timestamp, options.signedBody ?? body),
-  };
-  const response = await app.request("/webhooks/resend", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...headers, ...options.headers },
-    body,
-  });
-  const text = await response.text();
-  return { status: response.status, body: text ? JSON.parse(text) as unknown : null };
-}
-const deliver = (event: unknown, options: Post = {}) => post(JSON.stringify(event), options);
-
-const suppressions = (tenantId: string) => h.fixture.service(async (tx) => (await tx.query<{
-  channel: string; address: string; reason: string; source: string;
-}>("SELECT channel::text AS channel, address, reason, source FROM suppressions WHERE tenant_id=$1 ORDER BY address", [tenantId])).rows);
-const actionCount = (tenantId: string) => h.fixture.service(async (tx) =>
-  Number((await tx.query<{ n: string }>("SELECT count(*) AS n FROM actions WHERE tenant_id=$1 AND action_type=$2",
-    [tenantId, SUPPRESSION_RECORD_ACTION])).rows[0]!.n));
-/** Every suppression and suppression action in both tenants, to show a request changed nothing. */
-const snapshot = async () => ({
-  a: await suppressions(h.a.tenantId), b: await suppressions(h.b.tenantId),
-  actionsA: await actionCount(h.a.tenantId), actionsB: await actionCount(h.b.tenantId),
+type Delivery = Awaited<ReturnType<typeof seedDelivery>>;
+const sent = (t: TenantSetup, opts: { address?: string; provider?: string; providerMessageId?: string | null } = {}) =>
+  seedDelivery(h, t, { channel: "email", provider: opts.provider ?? "resend", ...opts });
+const emailEvent = (type: string, d: Delivery, data: Record<string, unknown> = {}) => ({
+  type, created_at: NOW, data: {
+    email_id: d.messageId, from: "Halden & Rowe <bookings@haldenrowe.example>", to: [d.address],
+    subject: "Your booking", created_at: NOW, tags: { zs_tenant: d.tenantId, zs_delivery: d.deliveryId }, ...data,
+  },
 });
+const bounce = (d: Delivery, bounceType = "Permanent") =>
+  emailEvent("email.bounced", d, { bounce: { type: bounceType, subType: "General", message: "Mailbox does not exist" } });
+interface PostOpts {
+  id?: string; timestamp?: number; secret?: string; signedBody?: string; headers?: Record<string, string>; unsigned?: boolean;
+}
+async function post(body: string, opts: PostOpts = {}, app = h.app) {
+  const [id, ts] = [opts.id ?? newId(), opts.timestamp ?? NOW_S];
+  const sig = opts.unsigned ? {} : {
+    "svix-id": id, "svix-timestamp": String(ts),
+    "svix-signature": signResendWebhook(opts.secret ?? RESEND_WEBHOOK_SECRET, id, ts, opts.signedBody ?? body),
+  };
+  const { status, body: parsed } = await readRes(await app.request("/webhooks/resend", {
+    method: "POST", headers: { "Content-Type": "application/json", ...sig, ...opts.headers }, body,
+  }));
+  return { status, body: parsed };
+}
+const deliver = (ev: unknown, opts: PostOpts = {}) => post(JSON.stringify(ev), opts);
+const snapshot = async () => ({
+  a: await listSuppressions(h, h.a.tenantId), b: await listSuppressions(h, h.b.tenantId),
+  actionsA: await countActions(h, h.a.tenantId), actionsB: await countActions(h, h.b.tenantId),
+});
+const supRow = (d: Delivery, reason: string, type: string) =>
+  ({ channel: "email", address: d.address, reason, source: `resend:${type}:${d.deliveryId}` });
+const ignored = (reason: string) => ({ status: 200, body: { handled: false, reason } });
 
-describe("signed bounces and complaints suppress the delivery's address (R-8)", () => {
-  it("records one bounce for a permanent bounce", async () => {
-    const delivery = await sentDelivery(h.a);
-    const before = await actionCount(h.a.tenantId);
-    const response = await deliver(bounce(delivery));
-    expect(response).toEqual({ status: 200, body: { handled: true } });
-    expect((await suppressions(h.a.tenantId)).filter((row) => row.address === delivery.address)).toEqual([{
-      channel: "email", address: delivery.address, reason: "bounce", source: `resend:email.bounced:${delivery.deliveryId}`,
-    }]);
-    expect(await actionCount(h.a.tenantId)).toBe(before + 1);
+describe("signed bounces and complaints (R-8)", () => {
+  it.each([
+    ["email.bounced", "bounce", (d: Delivery) => bounce(d)],
+    ["email.complained", "complaint", (d: Delivery) => emailEvent("email.complained", d)],
+    ["email.suppressed", "bounce", (d: Delivery) => emailEvent("email.suppressed", d)],
+  ])("records %s as %s", async (type, reason, make) => {
+    const [d, before] = [await sent(h.a), await countActions(h, h.a.tenantId)];
+    expect(await deliver(make(d))).toEqual({ status: 200, body: { handled: true } });
+    expect((await listSuppressions(h, h.a.tenantId)).filter((r) => r.address === d.address)).toEqual([supRow(d, reason, type)]);
+    expect(await countActions(h, h.a.tenantId)).toBe(before + 1);
   });
-
-  it("replays a redelivery with the same svix-id: one suppression, one action", async () => {
-    const delivery = await sentDelivery(h.b);
-    const event = bounce(delivery);
-    const id = newId();
-    const before = await actionCount(h.b.tenantId);
-    expect(await deliver(event, { id })).toEqual({ status: 200, body: { handled: true } });
-    // A retry carries the same ID, re-signed at a later time.
-    expect(await deliver(event, { id })).toEqual({ status: 200, body: { handled: true } });
-    expect(await deliver(event, { id, timestamp: NOW_SECONDS + 60 })).toEqual({ status: 200, body: { handled: true } });
-    expect((await suppressions(h.b.tenantId)).filter((row) => row.address === delivery.address)).toHaveLength(1);
-    expect(await actionCount(h.b.tenantId)).toBe(before + 1);
+  it("replays same svix-id once and accepts uncertain delivery with name/value tags", async () => {
+    const [d, id, before] = [await sent(h.b), newId(), await countActions(h, h.b.tenantId)];
+    for (const opts of [{ id }, { id }, { id, timestamp: NOW_S + 60 }])
+      expect(await deliver(bounce(d), opts)).toEqual({ status: 200, body: { handled: true } });
+    expect((await listSuppressions(h, h.b.tenantId)).filter((r) => r.address === d.address)).toHaveLength(1);
+    expect(await countActions(h, h.b.tenantId)).toBe(before + 1);
+    const u = await sent(h.a, { providerMessageId: null });
+    const ev = bounce(u);
+    ev.data.tags = [{ name: "zs_tenant", value: u.tenantId }, { name: "zs_delivery", value: u.deliveryId }] as never;
+    expect(await deliver(ev)).toEqual({ status: 200, body: { handled: true } });
+    expect((await listSuppressions(h, h.a.tenantId)).map((r) => r.address)).toContain(u.address);
   });
-
-  it("records a complaint", async () => {
-    const delivery = await sentDelivery(h.a);
-    expect(await deliver(emailEvent("email.complained", delivery))).toEqual({ status: 200, body: { handled: true } });
-    expect(await suppressions(h.a.tenantId)).toContainEqual({
-      channel: "email", address: delivery.address, reason: "complaint", source: `resend:email.complained:${delivery.deliveryId}`,
-    });
-  });
-
-  it("records email.suppressed as a bounce", async () => {
-    const delivery = await sentDelivery(h.a);
-    expect(await deliver(emailEvent("email.suppressed", delivery))).toEqual({ status: 200, body: { handled: true } });
-    expect(await suppressions(h.a.tenantId)).toContainEqual({
-      channel: "email", address: delivery.address, reason: "bounce", source: `resend:email.suppressed:${delivery.deliveryId}`,
-    });
-  });
-
-  it("accepts a delivery whose Resend reply was lost (no ID recorded), and tags sent as name/value pairs", async () => {
-    const delivery = await sentDelivery(h.a, { providerMessageId: null });
-    const event = bounce(delivery);
-    event.data.tags = [{ name: "zs_tenant", value: delivery.tenantId }, { name: "zs_delivery", value: delivery.deliveryId }] as never;
-    expect(await deliver(event)).toEqual({ status: 200, body: { handled: true } });
-    expect((await suppressions(h.a.tenantId)).map((row) => row.address)).toContain(delivery.address);
-  });
-
-  it("acknowledges other email events without writing anything", async () => {
-    const delivery = await sentDelivery(h.a);
-    const before = await snapshot();
-    const cases = [
-      [bounce(delivery, "Transient"), "bounce_not_permanent"],
-      [bounce(delivery, "Undetermined"), "bounce_not_permanent"],
-      [emailEvent("email.delivered", delivery), "no_suppression"],
-      [emailEvent("email.opened", delivery), "no_suppression"],
-    ] as const;
-    for (const [event, reason] of cases)
-      expect(await deliver(event), event.type).toEqual({ status: 200, body: { handled: false, reason } });
+  it.each([
+    ["transient bounce", (d: Delivery) => bounce(d, "Transient"), "bounce_not_permanent"],
+    ["undetermined bounce", (d: Delivery) => bounce(d, "Undetermined"), "bounce_not_permanent"],
+    ["delivered", (d: Delivery) => emailEvent("email.delivered", d), "no_suppression"],
+    ["opened", (d: Delivery) => emailEvent("email.opened", d), "no_suppression"],
+  ])("acknowledges %s without writing", async (_label, make, reason) => {
+    const [d, before] = [await sent(h.a), await snapshot()];
+    expect(await deliver(make(d))).toEqual(ignored(reason));
     expect(await snapshot()).toEqual(before);
   });
 });
 
 describe("signature and body checks (R-7)", () => {
-  it("answers 401 for unsigned, wrongly signed, tampered or stale requests and writes nothing", async () => {
-    const delivery = await sentDelivery(h.a);
-    const body = JSON.stringify(bounce(delivery));
-    const other = "whsec_" + Buffer.from(["other", "resend", "z".repeat(32)].join("-")).toString("base64");
-    const before = await snapshot();
-    const attempts: Array<[string, Post]> = [
-      ["unsigned", { unsigned: true }],
-      ["wrong secret", { secret: other }],
-      ["tampered body", { signedBody: body.replace(delivery.address, "someone-else@haldenrowe.example") }],
-      ["six minutes early", { timestamp: NOW_SECONDS - 6 * 60 }],
-      ["six minutes late", { timestamp: NOW_SECONDS + 6 * 60 }],
-      ["no v1 entry", { headers: { "svix-signature": "v2,AAAA" } }],
-      ["bad timestamp", { headers: { "svix-timestamp": "soon" } }],
-    ];
-    for (const [name, options] of attempts) {
-      const response = await post(body, options);
-      expect(response.status, name).toBe(401);
-      expect(response.body, name).toEqual(UNAUTHORIZED);
-    }
+  const otherSecret = "whsec_" + Buffer.from(["other", "resend", "z".repeat(32)].join("-")).toString("base64");
+  it.each<[string, (body: string, addr: string) => PostOpts]>([
+    ["unsigned", () => ({ unsigned: true })], ["wrong secret", () => ({ secret: otherSecret })],
+    ["tampered body", (b, a) => ({ signedBody: b.replace(a, "someone-else@haldenrowe.example") })],
+    ["six minutes early", () => ({ timestamp: NOW_S - 360 })], ["six minutes late", () => ({ timestamp: NOW_S + 360 })],
+    ["no v1 entry", () => ({ headers: { "svix-signature": "v2,AAAA" } })],
+    ["bad timestamp", () => ({ headers: { "svix-timestamp": "soon" } })],
+  ])("answers 401 for %s and writes nothing", async (_name, makeOpts) => {
+    const [d, before] = [await sent(h.a), await snapshot()];
+    const body = JSON.stringify(bounce(d));
+    expect(await post(body, makeOpts(body, d.address!))).toEqual({ status: 401, body: UNAUTH });
     expect(await snapshot()).toEqual(before);
   });
-
-  it("accepts the previous secret during a rotation, and the webhook-* header names", async () => {
-    const delivery = await sentDelivery(h.a);
-    expect(await deliver(bounce(delivery), { secret: PREVIOUS_RESEND_WEBHOOK_SECRET })).toEqual({ status: 200, body: { handled: true } });
-    expect((await suppressions(h.a.tenantId)).map((row) => row.address)).toContain(delivery.address);
-
-    const next = await sentDelivery(h.a);
-    const body = JSON.stringify(bounce(next));
-    const id = newId();
-    const response = await post(body, {
-      unsigned: true,
-      headers: {
-        "webhook-id": id,
-        "webhook-timestamp": String(NOW_SECONDS),
-        "webhook-signature": signResendWebhook(RESEND_WEBHOOK_SECRET, id, NOW_SECONDS, body),
-      },
-    });
-    expect(response).toEqual({ status: 200, body: { handled: true } });
-    expect((await suppressions(h.a.tenantId)).map((row) => row.address)).toContain(next.address);
+  it("accepts previous secret during rotation and webhook-* headers", async () => {
+    const d1 = await sent(h.a);
+    expect(await deliver(bounce(d1), { secret: PREVIOUS_RESEND_WEBHOOK_SECRET })).toEqual({ status: 200, body: { handled: true } });
+    const [d2, id] = [await sent(h.a), newId()];
+    const body = JSON.stringify(bounce(d2));
+    const headers = {
+      "webhook-id": id, "webhook-timestamp": String(NOW_S),
+      "webhook-signature": signResendWebhook(RESEND_WEBHOOK_SECRET, id, NOW_S, body),
+    };
+    expect(await post(body, { unsigned: true, headers })).toEqual({ status: 200, body: { handled: true } });
+    expect((await listSuppressions(h, h.a.tenantId)).map((r) => r.address)).toEqual(expect.arrayContaining([d1.address, d2.address]));
   });
-
-  it("answers 400 for a signed body that is not JSON", async () => {
-    const before = await snapshot();
-    const response = await post("{not json");
-    expect(response.status).toBe(400);
-    expect(response.body).toMatchObject({ error: { code: "ValidationFailed" } });
+  it("answers 400 non-JSON, 413 >256 KiB, ignores unread shapes, handles null fields", async () => {
+    const [d, before] = [await sent(h.a), await snapshot()];
+    expectErr(await post("{not json"), 400, "ValidationFailed");
+    expectErr(await deliver({ ...bounce(d), padding: "x".repeat(256 * 1024) }), 413, "ValidationFailed");
+    for (const ev of [{ type: "contact.created", data: { id: randomUUID() } }, [], "text", { type: "email.delivered" }])
+      expect(await deliver(ev)).toEqual(ignored("unread_event"));
     expect(await snapshot()).toEqual(before);
+    const [d1, d2, d3] = [await sent(h.a), await sent(h.a), await sent(h.a)];
+    expect(await deliver(emailEvent("email.bounced", d1, { bounce: null }))).toEqual({ status: 200, body: { handled: true } });
+    expect((await listSuppressions(h, h.a.tenantId)).map((r) => r.address)).toContain(d1.address);
+    expect(await deliver(emailEvent("email.bounced", d2, { bounce: { type: null } }))).toEqual({ status: 200, body: { handled: true } });
+    expect(await deliver(emailEvent("email.complained", d3, { tags: null }))).toEqual(ignored("untagged"));
   });
-
-  it("acknowledges a signed event of a shape it does not read", async () => {
-    const before = await snapshot();
-    for (const event of [{ type: "contact.created", data: { id: randomUUID() } }, [], "text", { type: "email.delivered" }])
-      expect(await deliver(event)).toEqual({ status: 200, body: { handled: false, reason: "unread_event" } });
-    expect(await snapshot()).toEqual(before);
-  });
-
-  it("reads null optional fields: a bounce with bounce, its type or tags null still suppresses or is told apart", async () => {
-    const delivery = await sentDelivery(h.a);
-    expect(await deliver(emailEvent("email.bounced", delivery, { bounce: null }))).toEqual({ status: 200, body: { handled: true } });
-    expect((await suppressions(h.a.tenantId)).map((row) => row.address)).toContain(delivery.address);
-    const other = await sentDelivery(h.a);
-    expect(await deliver(emailEvent("email.bounced", other, { bounce: { type: null } }))).toEqual({ status: 200, body: { handled: true } });
-    const untagged = await sentDelivery(h.a);
-    expect(await deliver(emailEvent("email.complained", untagged, { tags: null })))
-      .toEqual({ status: 200, body: { handled: false, reason: "untagged" } });
-  });
-
-  it("answers 400 and reports a signed bounce, complaint or suppression it cannot read, so Resend retries it", async () => {
-    const delivery = await sentDelivery(h.a);
-    const before = await snapshot();
-    for (const type of ["email.bounced", "email.complained", "email.suppressed"]) {
-      const id = newId();
-      for (const event of [{ type }, emailEvent(type, delivery, { to: 42 }), emailEvent(type, delivery, { bounce: "Permanent" })]) {
-        const response = await deliver(event, { id });
-        expect(response.status).toBe(400);
-        expect(response.body).toMatchObject({ error: { code: "ValidationFailed", message: "Unreadable suppression event" } });
+  it.each(["email.bounced", "email.complained", "email.suppressed"])(
+    "answers 400 and reports unreadable %s so Resend retries", async (type) => {
+      const [d, before] = [await sent(h.a), await snapshot()];
+      for (const ev of [{ type }, emailEvent(type, d, { to: 42 }), emailEvent(type, d, { bounce: "Permanent" })]) {
+        const id = newId();
+        expect(expectErr(await deliver(ev, { id }), 400, "ValidationFailed").message).toBe("Unreadable suppression event");
         expect(reports.at(-1)).toEqual({ id, type, reason: "malformed_event" });
       }
-    }
-    expect(await snapshot()).toEqual(before);
-  });
-
-  it("refuses a body over 256 KiB with 413 before anything else", async () => {
-    const delivery = await sentDelivery(h.a);
-    const event = { ...bounce(delivery), padding: "x".repeat(256 * 1024) };
-    const before = await snapshot();
-    const response = await deliver(event);
-    expect(response.status).toBe(413);
-    expect(response.body).toMatchObject({ error: { code: "ValidationFailed" } });
-    expect(await snapshot()).toEqual(before);
-  });
-});
-
-describe("the tenant comes from the email's tags, checked against the delivery row", () => {
-  it("ignores events that do not match a sent Resend delivery", async () => {
-    const delivery = await sentDelivery(h.a);
-    const fake = await sentDelivery(h.a, { provider: "fake" });
-    const before = await snapshot();
-    const cases: Array<[string, unknown, string]> = [
-      ["untagged", emailEvent("email.bounced", delivery, { tags: undefined }), "untagged"],
-      ["tags not ids", emailEvent("email.bounced", delivery, { tags: { zs_tenant: "acme", zs_delivery: "1" } }), "untagged"],
-      ["unknown delivery", bounce({ ...delivery, deliveryId: randomUUID() }), "unknown_delivery"],
-      ["unknown tenant", bounce({ ...delivery, tenantId: randomUUID() }), "unknown_delivery"],
-      ["fake provider", bounce(fake), "unknown_delivery"],
-      ["email_id mismatch", emailEvent("email.bounced", delivery, { email_id: randomUUID() }), "email_mismatch"],
-      ["recipient mismatch", emailEvent("email.bounced", delivery, { to: ["someone-else@haldenrowe.example"] }), "recipient_mismatch"],
-    ];
-    for (const [name, event, reason] of cases)
-      expect(await deliver(event), name).toEqual({ status: 200, body: { handled: false, reason } });
-    expect(await snapshot()).toEqual(before);
-  });
-
-  it("never lets tenant A's tags reach tenant B's delivery or list (two-tenant denial)", async () => {
-    // Both tenants mailed the same person.
-    const address = `shared-${randomUUID().slice(0, 8)}@haldenrowe.example`;
-    const deliveryA = await sentDelivery(h.a, { address });
-    const deliveryB = await sentDelivery(h.b, { address });
-    const before = await snapshot();
-    // Tagged with A's tenant and B's delivery, and the reverse: neither tenant has such a delivery.
-    for (const event of [
-      bounce({ ...deliveryB, tenantId: h.a.tenantId }),
-      bounce({ ...deliveryA, tenantId: h.b.tenantId }),
-    ]) expect(await deliver(event)).toEqual({ status: 200, body: { handled: false, reason: "unknown_delivery" } });
-    expect(await snapshot()).toEqual(before);
-
-    // B's own bounce suppresses the address in B only.
-    expect(await deliver(bounce(deliveryB))).toEqual({ status: 200, body: { handled: true } });
-    expect((await suppressions(h.b.tenantId)).filter((row) => row.address === address)).toEqual([{
-      channel: "email", address, reason: "bounce", source: `resend:email.bounced:${deliveryB.deliveryId}`,
-    }]);
-    expect((await suppressions(h.a.tenantId)).map((row) => row.address)).not.toContain(address);
-    expect(await actionCount(h.a.tenantId)).toBe(before.actionsA);
-  });
-
-  it("keeps the email-feedback: key prefix away from members and MCP", async () => {
-    expect(idempotencyKeySchema.safeParse("email-feedback:msg_1").success).toBe(false);
-    const response = await call(h.app, "POST", "/v1/crm/contacts", {
-      token: h.a.token, key: `email-feedback:${newId()}`, body: { displayName: "Ada", email: "ada@haldenrowe.example" },
+      expect(await snapshot()).toEqual(before);
     });
-    expect(response.status).toBe(400);
-  });
 });
 
-describe("database errors answer 503 so Resend retries (R-8)", () => {
-  /** Makes suppression writes for one address fail with a SQLSTATE, as a lock wait past lock_timeout would. */
-  async function failSuppressions(address: string, sqlstate: string) {
-    const name = `fail_${randomBytes(4).toString("hex")}`;
-    await h.database.pool.query(`CREATE FUNCTION public.${name}() RETURNS trigger LANGUAGE plpgsql AS $f$
-      BEGIN
-        IF NEW.address = '${address}' THEN RAISE EXCEPTION 'injected' USING ERRCODE = '${sqlstate}'; END IF;
-        RETURN NEW;
-      END $f$`);
-    await h.database.pool.query(`CREATE TRIGGER ${name} BEFORE INSERT OR UPDATE ON public.suppressions FOR EACH ROW EXECUTE FUNCTION public.${name}()`);
-    return async () => {
-      await h.database.pool.query(`DROP TRIGGER ${name} ON public.suppressions`);
-      await h.database.pool.query(`DROP FUNCTION public.${name}()`);
-    };
-  }
+describe("tag scoping, two-tenant denial, DB retries, and off mode (R-8)", () => {
+  it("ignores mismatched deliveries, isolates two tenants, and reserves email-feedback:", async () => {
+    const [d, fake, before] = [await sent(h.a), await sent(h.a, { provider: "fake" }), await snapshot()];
+    for (const [name, ev, reason] of [
+      ["untagged", emailEvent("email.bounced", d, { tags: undefined }), "untagged"],
+      ["tags not ids", emailEvent("email.bounced", d, { tags: { zs_tenant: "acme", zs_delivery: "1" } }), "untagged"],
+      ["unknown delivery", bounce({ ...d, deliveryId: randomUUID() }), "unknown_delivery"],
+      ["unknown tenant", bounce({ ...d, tenantId: randomUUID() }), "unknown_delivery"],
+      ["fake provider", bounce(fake), "unknown_delivery"],
+      ["email_id mismatch", emailEvent("email.bounced", d, { email_id: randomUUID() }), "email_mismatch"],
+      ["recipient mismatch", emailEvent("email.bounced", d, { to: ["someone-else@haldenrowe.example"] }), "recipient_mismatch"],
+    ] as [string, unknown, string][]) expect(await deliver(ev), name).toEqual(ignored(reason));
+    expect(await snapshot()).toEqual(before);
 
-  it.each(["55P03", "40001", "40P01", "57014"])("a bounce that hits %s answers 503 and suppresses once on Resend's retry", async (sqlstate) => {
-    const delivery = await sentDelivery(h.a);
-    const id = newId();
-    const restore = await failSuppressions(delivery.address, sqlstate);
-    const first = await deliver(bounce(delivery), { id });
+    const address = `shared-${randomUUID().slice(0, 8)}@haldenrowe.example`;
+    const [dA, dB, snap2] = [await sent(h.a, { address }), await sent(h.b, { address }), await snapshot()];
+    for (const ev of [bounce({ ...dB, tenantId: h.a.tenantId }), bounce({ ...dA, tenantId: h.b.tenantId })])
+      expect(await deliver(ev)).toEqual(ignored("unknown_delivery"));
+    expect(await snapshot()).toEqual(snap2);
+    expect(await deliver(bounce(dB))).toEqual({ status: 200, body: { handled: true } });
+    expect((await listSuppressions(h, h.b.tenantId)).filter((r) => r.address === address)).toEqual([supRow(dB, "bounce", "email.bounced")]);
+    expect((await listSuppressions(h, h.a.tenantId)).map((r) => r.address)).not.toContain(address);
+    expect(await countActions(h, h.a.tenantId)).toBe(snap2.actionsA);
+
+    expect(idempotencyKeySchema.safeParse("email-feedback:msg_1").success).toBe(false);
+    expect((await call(h.app, "POST", "/v1/crm/contacts", {
+      token: h.a.token, key: `email-feedback:${newId()}`, body: { displayName: "Ada", email: "ada@haldenrowe.example" },
+    })).status).toBe(400);
+  });
+  it.each(["55P03", "40001", "40P01", "57014"])("hits %s -> 503, retry suppresses once", async (sqlstate) => {
+    const [d, id] = [await sent(h.a), newId()];
+    const restore = await injectFailTrigger(h.database.pool, "suppressions", "address", d.address!, sqlstate);
+    const first = await deliver(bounce(d), { id });
     await restore();
-    expect(first).toMatchObject({ status: 503, body: { error: { code: "Unavailable" } } });
-    const mine = async () => (await suppressions(delivery.tenantId)).filter((row) => row.address === delivery.address);
+    expectErr(first, 503, "Unavailable");
+    const mine = async () => (await listSuppressions(h, d.tenantId)).filter((r) => r.address === d.address);
     expect(await mine()).toEqual([]);
-    expect(await deliver(bounce(delivery), { id })).toEqual({ status: 200, body: { handled: true } });
-    expect(await mine()).toEqual([
-      { channel: "email", address: delivery.address, reason: "bounce", source: `resend:email.bounced:${delivery.deliveryId}` },
-    ]);
+    expect(await deliver(bounce(d), { id })).toEqual({ status: 200, body: { handled: true } });
+    expect(await mine()).toEqual([supRow(d, "bounce", "email.bounced")]);
   });
-});
-
-describe("without a webhook secret", () => {
-  let off: ApiHarness;
-  beforeAll(async () => { off = await createApiHarness(); });
-  afterAll(async () => off.close());
-
-  it("serves no webhook route", async () => {
-    const response = await post(JSON.stringify({ type: "email.bounced", data: {} }), {}, off.app);
-    expect(response.status).toBe(404);
-    expect(response.body).toMatchObject({ error: { code: "NotFound" } });
+  it("serves 404 without a webhook secret", async () => {
+    const off = await createApiHarness();
+    try { expectErr(await post(JSON.stringify({ type: "email.bounced", data: {} }), {}, off.app), 404, "NotFound"); }
+    finally { await off.close(); }
   });
 });

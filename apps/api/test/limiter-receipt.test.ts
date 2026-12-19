@@ -1,273 +1,126 @@
-// Connections C-4: the charge receipt and its refund (supabase/migrations/20261108900000_rate_limit_receipt_refund.sql).
-// A receipt names the buckets and windows one charge took; the refund consumes it once, in that window only,
-// and never takes a count below zero. Real local Postgres for the shared limiter, plus the in-memory twin.
-import { createHash, randomUUID } from "node:crypto";
-import { Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createScopedDatabase, type ScopedDatabase } from "@zs/db";
-import { createTestDatabase, createTwoTenantFixture, type TestDatabase, type TwoTenantFixture } from "@zs/db/testing";
-import { createMemoryRateLimiter, MAX_MEMORY_RECEIPTS, type ChargeReceipt, type RateLimit, type RateLimiter } from "../src/public/limiter.js";
+// Connections C-4: charge receipt and refund (in-memory and shared Postgres).
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import type { ScopedDatabase } from "@zs/db";
+import { createMemoryRateLimiter, MAX_MEMORY_RECEIPTS, type RateLimiter } from "../src/public/limiter.js";
 import { createPostgresRateLimiter } from "../src/public/postgres-limiter.js";
+import { charge, clocked, dummyKey, LIMITER_NOW, receiptOf, sha256, useLimiterDb } from "./limiter-shared.js";
 
-let database: TestDatabase;
-let fixture: TwoTenantFixture;
-const pools: Pool[] = [];
-beforeAll(async () => {
-  database = await createTestDatabase();
-  fixture = await createTwoTenantFixture(database);
-});
-afterAll(async () => {
-  await Promise.all(pools.map((pool) => pool.end()));
-  await database?.close();
-});
-function instance(): ScopedDatabase {
-  const pool = new Pool({ connectionString: database.runtimePool.options.connectionString, max: 10 });
-  pools.push(pool);
-  return createScopedDatabase(pool);
-}
-
-const NOW = Date.parse("2026-11-08T08:00:00.000Z");
-const rule = (limit: number, windowMs = 3_600_000): RateLimit => ({ limit, windowMs });
-const countOf = (name: string) => fixture.service(async (tx) => {
-  const { rows } = await tx.query<{ count: number }>("SELECT count FROM rate_limit_buckets WHERE key=$1", [createHash("sha256").update(name).digest()]);
-  return rows[0]?.count;
-});
-const receiptRows = () => fixture.service(async (tx) =>
-  Number((await tx.query<{ n: string }>("SELECT count(*) AS n FROM rate_limit_receipts")).rows[0]!.n));
-
-/** A limiter whose clock the test moves. */
-function clocked(create: (clock: { now(): Date }) => RateLimiter) {
-  let now = NOW;
-  const limiter = create({ now: () => new Date(now) });
-  return { limiter, set: (ms: number) => { now = NOW + ms; } };
-}
-async function receiptOf(limiter: RateLimiter, charges: Parameters<RateLimiter["take"]>[0]): Promise<ChargeReceipt> {
-  const taken = await limiter.takeWithReceipt!(charges);
-  if (!taken.ok) throw new Error("expected the charge to be accepted");
-  return taken.receipt;
-}
+const db = useLimiterDb();
+const can = async (l: RateLimiter, key: string, lim: number, win?: number) => (await l.take([charge(key, lim, win)])).ok;
 
 describe.each([
-  ["in memory", (clock: { now(): Date }) => createMemoryRateLimiter(clock)],
-  ["in Postgres", (clock: { now(): Date }) => createPostgresRateLimiter(database.db, clock)],
+  ["in memory", (c: { now(): Date }) => createMemoryRateLimiter(c)],
+  ["in Postgres", (c: { now(): Date }) => createPostgresRateLimiter(db.ctx.database.db, c)],
 ] as const)("charge receipt and refund %s", (_, create) => {
-  it("gives the charge back in its own window, and the freed unit can be charged again", async () => {
-    const key = `conn-connect:${randomUUID()}`;
-    const { limiter } = clocked(create);
-    const receipts = [];
-    for (let i = 0; i < 3; i++) receipts.push(await receiptOf(limiter, [{ key, rule: rule(3) }]));
-    expect((await limiter.take([{ key, rule: rule(3) }])).ok).toBe(false);
-    expect(await limiter.refund!(receipts[1]!)).toBe(1);
-    expect((await limiter.take([{ key, rule: rule(3) }])).ok).toBe(true);
-    expect((await limiter.take([{ key, rule: rule(3) }])).ok).toBe(false);
-  });
+  it("refunds once in its window, ignores ended windows, splits live/expired, and rejects atomically", async () => {
+    const k = dummyKey(), { limiter, set } = clocked(create);
+    const rs = await Promise.all([0, 1, 2].map(() => receiptOf(limiter, [charge(k, 3)])));
+    expect(await can(limiter, k, 3)).toBe(false);
+    expect([await limiter.refund!(rs[1]!), await limiter.refund!(rs[1]!), await limiter.refund!(rs[1]!)]).toEqual([1, 0, 0]);
+    expect([await can(limiter, k, 3), await can(limiter, k, 3)]).toEqual([true, false]);
 
-  it("refunds a receipt at most once", async () => {
-    const key = `conn-connect:${randomUUID()}`;
-    const { limiter } = clocked(create);
-    const first = await receiptOf(limiter, [{ key, rule: rule(2) }]);
-    await receiptOf(limiter, [{ key, rule: rule(2) }]);
-    expect(await limiter.refund!(first)).toBe(1);
-    expect(await limiter.refund!(first)).toBe(0);
-    expect(await limiter.refund!(first)).toBe(0);
-    // One unit came back, not three: the bucket holds one charge and has room for one.
-    expect((await limiter.take([{ key, rule: rule(2) }])).ok).toBe(true);
-    expect((await limiter.take([{ key, rule: rule(2) }])).ok).toBe(false);
-  });
+    const ek = dummyKey(), old = await receiptOf(limiter, [charge(ek, 2, 1000)]);
+    set(2000); await receiptOf(limiter, [charge(ek, 2, 1000)]);
+    expect([await limiter.refund!(old), await can(limiter, ek, 2, 1000), await can(limiter, ek, 2, 1000)]).toEqual([0, true, false]);
+    const lone = await receiptOf(limiter, [charge(dummyKey(), 2, 1000)]);
+    set(5000); expect(await limiter.refund!(lone)).toBe(0);
 
-  it("does nothing once the receipt's window has ended, and never touches the window that followed", async () => {
-    const key = `conn-connect:${randomUUID()}`;
-    const { limiter, set } = clocked(create);
-    const old = await receiptOf(limiter, [{ key, rule: rule(2, 1000) }]);
-    // Window A ended; B opens with one charge.
-    set(2000);
-    await receiptOf(limiter, [{ key, rule: rule(2, 1000) }]);
-    expect(await limiter.refund!(old)).toBe(0);
-    expect((await limiter.take([{ key, rule: rule(2, 1000) }])).ok).toBe(true);
-    // B is still at its limit of 2: the stale refund took nothing from it.
-    expect((await limiter.take([{ key, rule: rule(2, 1000) }])).ok).toBe(false);
+    const run = randomUUID(), q = `conn-quick:${run}`, s = `conn-slow:${run}`;
+    const pair = await receiptOf(limiter, [charge(q, 1, 1000), charge(s, 1, 100_000)]);
+    set(6500); await receiptOf(limiter, [charge(q, 1, 1000)]);
+    expect([await limiter.refund!(pair), await can(limiter, s, 1, 100_000), await can(limiter, q, 1, 1000)]).toEqual([1, true, false]);
 
-    // A window that ended with nobody charging after it is also left alone.
-    const lone = `conn-connect:${randomUUID()}`;
-    const receipt = await receiptOf(limiter, [{ key: lone, rule: rule(2, 1000) }]);
-    set(5000);
-    expect(await limiter.refund!(receipt)).toBe(0);
-  });
-
-  it("refunds only the buckets still in the receipt's window", async () => {
-    const run = randomUUID();
-    const quick = `conn-quick:${run}`;
-    const slow = `conn-slow:${run}`;
-    const { limiter, set } = clocked(create);
-    const receipt = await receiptOf(limiter, [{ key: quick, rule: rule(1, 1000) }, { key: slow, rule: rule(1, 100_000) }]);
-    set(1500);
-    // quick's window ended and reopened with one charge; slow's window is the receipt's.
-    await receiptOf(limiter, [{ key: quick, rule: rule(1, 1000) }]);
-    expect(await limiter.refund!(receipt)).toBe(1);
-    expect((await limiter.take([{ key: slow, rule: rule(1, 100_000) }])).ok).toBe(true);
-    expect((await limiter.take([{ key: quick, rule: rule(1, 1000) }])).ok).toBe(false);
-  });
-
-  it("treats a refused charge as nothing: no receipt, nothing charged", async () => {
-    const run = randomUUID();
-    const { limiter } = clocked(create);
-    await receiptOf(limiter, [{ key: `conn-a:${run}`, rule: rule(1) }]);
-    const refused = await limiter.takeWithReceipt!([{ key: `conn-a:${run}`, rule: rule(1) }, { key: `conn-b:${run}`, rule: rule(5) }]);
-    expect(refused.ok).toBe(false);
-    expect((await limiter.take([{ key: `conn-b:${run}`, rule: rule(1) }])).ok).toBe(true);
-  });
-
-  it("does nothing for a receipt the limiter never issued", async () => {
-    const { limiter } = clocked(create);
-    expect(await limiter.refund!({ id: randomUUID() })).toBe(0);
-    expect(await limiter.refund!({ id: "not-a-receipt" })).toBe(0);
+    const a = `conn-a:${run}`, b = `conn-b:${run}`;
+    await receiptOf(limiter, [charge(a, 1)]);
+    expect((await limiter.takeWithReceipt!([charge(a, 1), charge(b, 5)])).ok).toBe(false);
+    expect([await can(limiter, b, 1), await limiter.refund!({ id: randomUUID() }), await limiter.refund!({ id: "nope" })])
+      .toEqual([true, 0, 0]);
   });
 });
 
-describe("memory limiter receipts are bounded", () => {
-  it("holds at most MAX_MEMORY_RECEIPTS: the oldest is dropped, and that charge simply cannot be refunded", async () => {
-    const { limiter } = clocked((clock) => createMemoryRateLimiter(clock));
-    const first = await receiptOf(limiter, [{ key: "k:first", rule: rule(1_000_000) }]);
-    for (let i = 0; i < MAX_MEMORY_RECEIPTS; i++) await receiptOf(limiter, [{ key: `k:${i}`, rule: rule(10) }]);
-    expect(await limiter.refund!(first)).toBe(0);
-    const last = await receiptOf(limiter, [{ key: "k:last", rule: rule(10) }]);
-    expect(await limiter.refund!(last)).toBe(1);
-  });
+describe("memory limiter bounds", () => {
+  it("evicts oldest, sweeps expired, resets empty windows, and respects abort", async () => {
+    const m = clocked((c) => createMemoryRateLimiter(c));
+    const first = await receiptOf(m.limiter, [charge("k:first", 1_000_000)]);
+    for (let i = 0; i < MAX_MEMORY_RECEIPTS; i++) await receiptOf(m.limiter, [charge(`k:${i}`, 10)]);
+    expect([await m.limiter.refund!(first), await m.limiter.refund!(await receiptOf(m.limiter, [charge("k:last", 10)]))]).toEqual([0, 1]);
 
-  it("sweeps a receipt whose window ended, and a late refund changes nothing", async () => {
-    const { limiter, set } = clocked((clock) => createMemoryRateLimiter(clock));
-    const old = await receiptOf(limiter, [{ key: "k:old", rule: rule(5, 1_000) }]);
-    set(2_000);
-    await receiptOf(limiter, [{ key: "k:new", rule: rule(5) }]);
-    expect(await limiter.refund!(old)).toBe(0);
-  });
+    const s = clocked((c) => createMemoryRateLimiter(c)), old = await receiptOf(s.limiter, [charge("k:old", 5, 1_000)]);
+    s.set(2_000); await receiptOf(s.limiter, [charge("k:new", 5)]);
+    expect(await s.limiter.refund!(old)).toBe(0);
 
-  it("a refund to zero holds no window, as in the shared store: the next charge opens a fresh one", async () => {
-    const { limiter, set } = clocked((clock) => createMemoryRateLimiter(clock));
-    const key = "k:zero";
-    const receipt = await receiptOf(limiter, [{ key, rule: rule(1, 10_000) }]);
-    set(6_000);
-    expect(await limiter.refund!(receipt)).toBe(1);
-    expect((await limiter.take([{ key, rule: rule(1, 10_000) }])).ok).toBe(true);
-    // The new window started at 6 s, so it is still full at 12 s (the old one would have ended at 10 s).
-    set(12_000);
-    expect((await limiter.take([{ key, rule: rule(1, 10_000) }])).ok).toBe(false);
-  });
+    const z = clocked((c) => createMemoryRateLimiter(c)), r = await receiptOf(z.limiter, [charge("k:zero", 1, 10_000)]);
+    z.set(6_000); expect([await z.limiter.refund!(r), await can(z.limiter, "k:zero", 1, 10_000)]).toEqual([1, true]);
+    z.set(12_000); expect(await can(z.limiter, "k:zero", 1, 10_000)).toBe(false);
 
-  it("an aborted signal throws before anything changes (take, takeWithReceipt, refund)", async () => {
-    const { limiter } = clocked((clock) => createMemoryRateLimiter(clock));
-    const key = "k:abort";
-    const receipt = await receiptOf(limiter, [{ key, rule: rule(2) }]);
-    const aborted = AbortSignal.abort();
-    await expect(limiter.take([{ key, rule: rule(2) }], { signal: aborted })).rejects.toThrow();
-    await expect(limiter.takeWithReceipt!([{ key, rule: rule(2) }], { signal: aborted })).rejects.toThrow();
-    await expect(limiter.refund!(receipt, { signal: aborted })).rejects.toThrow();
-    // Nothing moved: one slot is left, and the receipt is still good.
-    expect((await limiter.take([{ key, rule: rule(2) }])).ok).toBe(true);
-    expect((await limiter.take([{ key, rule: rule(2) }])).ok).toBe(false);
-    expect(await limiter.refund!(receipt)).toBe(1);
+    const ab = clocked((c) => createMemoryRateLimiter(c)), live = await receiptOf(ab.limiter, [charge("k:abort", 2)]);
+    const signal = AbortSignal.abort();
+    await expect(ab.limiter.take([charge("k:abort", 2)], { signal })).rejects.toThrow();
+    await expect(ab.limiter.takeWithReceipt!([charge("k:abort", 2)], { signal })).rejects.toThrow();
+    await expect(ab.limiter.refund!(live, { signal })).rejects.toThrow();
+    expect([await can(ab.limiter, "k:abort", 2), await can(ab.limiter, "k:abort", 2), await ab.limiter.refund!(live)])
+      .toEqual([true, false, 1]);
   });
 });
 
-describe("shared Postgres limiter: receipts in the database", () => {
-  const limiterOn = (db: ScopedDatabase, offset = 0) => createPostgresRateLimiter(db, { now: () => new Date(NOW + offset) });
+describe("shared Postgres receipts", () => {
+  const limOn = (d: ScopedDatabase, off = 0) => createPostgresRateLimiter(d, { now: () => new Date(LIMITER_NOW + off) });
 
-  it("stores the bucket and window each receipt names, and plain take issues none", async () => {
-    const key = `conn-connect:${randomUUID()}`;
-    const before = await receiptRows();
-    await limiterOn(database.db).take([{ key, rule: rule(5) }]);
-    expect(await receiptRows()).toBe(before);
-    const receipt = await receiptOf(limiterOn(database.db), [{ key, rule: rule(5) }]);
-    const stored = await fixture.service(async (tx) => (await tx.query<{ charges: { key: string; windowStart: string }[] }>(
-      "SELECT charges FROM rate_limit_receipts WHERE id=$1", [receipt.id])).rows[0]);
-    expect(stored?.charges.map((c) => ({ key: c.key, windowStart: new Date(c.windowStart).getTime() })))
-      .toEqual([{ key: createHash("sha256").update(key).digest("hex"), windowStart: NOW }]);
-    expect(await countOf(key)).toBe(2);
-    await limiterOn(database.db).refund!(receipt);
-    expect(await countOf(key)).toBe(1);
-    // The refund consumed the receipt.
-    expect(await receiptRows()).toBe(before);
-  });
+  it("persists hashes, clamps at zero, sweeps expired, stays exact under concurrency, and refunds once", async () => {
+    const key = dummyKey(), before = await db.receiptRows(), l = limOn(db.ctx.database.db);
+    await l.take([charge(key, 5)]); expect(await db.receiptRows()).toBe(before);
+    const receipt = await receiptOf(l, [charge(key, 5)]);
+    const row = await db.ctx.fixture.service(async (tx) =>
+      (await tx.query<{ charges: { key: string; windowStart: string }[] }>(
+        "SELECT charges FROM rate_limit_receipts WHERE id=$1", [receipt.id])).rows[0]);
+    expect(row?.charges.map((c) => ({ key: c.key, windowStart: new Date(c.windowStart).getTime() })))
+      .toEqual([{ key: sha256(key).toString("hex"), windowStart: LIMITER_NOW }]);
+    await l.refund!(receipt);
+    expect([await db.countOf(key), await db.receiptRows()]).toEqual([1, before]);
 
-  it("never takes a count below zero", async () => {
-    const key = `conn-connect:${randomUUID()}`;
-    const limiter = limiterOn(database.db);
-    const receipt = await receiptOf(limiter, [{ key, rule: rule(5) }]);
-    // An operator cleared the count to zero in the meantime.
-    await database.pool.query("UPDATE rate_limit_buckets SET count = 0 WHERE key = $1", [createHash("sha256").update(key).digest()]);
-    expect(await limiter.refund!(receipt)).toBe(0);
-    expect(await countOf(key)).toBe(0);
-  });
+    const zk = dummyKey(), zr = await receiptOf(l, [charge(zk, 5)]);
+    await db.ctx.database.pool.query("UPDATE rate_limit_buckets SET count = 0 WHERE key = $1", [sha256(zk)]);
+    expect([await l.refund!(zr), await db.countOf(zk)]).toEqual([0, 0]);
+    const stale = await receiptOf(l, [charge(dummyKey(), 5, 1000)]);
+    await receiptOf(limOn(db.ctx.database.db, 10_000), [charge(dummyKey(), 5, 1000)]);
+    expect(await db.count("SELECT count(*) AS n FROM rate_limit_receipts WHERE id=$1", [stale.id])).toBe(0);
 
-  it("a concurrent charge and refund on several instances keep the count exact", async () => {
-    const key = `conn-connect:${randomUUID()}`;
-    const dbs = [instance(), instance(), database.db];
-    const [a, b, c] = dbs.map((db) => limiterOn(db)) as [RateLimiter, RateLimiter, RateLimiter];
-    const held = [];
-    for (let i = 0; i < 4; i++) held.push(await receiptOf(a, [{ key, rule: rule(6) }]));
-    const takers = [a, b, c];
-    const results = await Promise.all([
-      ...held.map((receipt, i) => takers[i % 3]!.refund!(receipt)),
-      ...Array.from({ length: 12 }, (_, i) => takers[i % 3]!.take([{ key, rule: rule(6) }])),
+    const ck = dummyKey(), takers = [db.instance(), db.instance(), db.ctx.database.db].map((d) => limOn(d));
+    const held = await Promise.all(Array.from({ length: 4 }, () => receiptOf(takers[0]!, [charge(ck, 6)])));
+    const res = await Promise.all([
+      ...held.map((r, i) => takers[i % 3]!.refund!(r)),
+      ...Array.from({ length: 12 }, (_, i) => takers[i % 3]!.take([charge(ck, 6)])),
     ]);
-    const refunded = results.slice(0, 4) as number[];
-    const granted = (results.slice(4) as { ok: boolean }[]).filter((r) => r.ok).length;
-    // Every refund found its window (the window never closed, and no receipt was spent twice).
-    expect(refunded).toEqual([1, 1, 1, 1]);
-    // The four held charges are gone, so the count is exactly what the new takes were granted, within the limit.
-    expect(await countOf(key)).toBe(granted);
-    expect(granted).toBeLessThanOrEqual(6);
-    expect(granted).toBeGreaterThanOrEqual(2);
+    const granted = (res.slice(4) as { ok: boolean }[]).filter((x) => x.ok).length;
+    expect(res.slice(0, 4)).toEqual([1, 1, 1, 1]);
+    expect(await db.countOf(ck)).toBe(granted);
+    expect(granted).toBeGreaterThanOrEqual(2); expect(granted).toBeLessThanOrEqual(6);
+
+    const rk = dummyKey(); await receiptOf(takers[0]!, [charge(rk, 10)]);
+    const target = await receiptOf(takers[0]!, [charge(rk, 10)]);
+    const gave = await Promise.all(Array.from({ length: 9 }, (_, i) => takers[i % 3]!.refund!(target)));
+    expect([gave.reduce((a, b) => a + b, 0), await db.countOf(rk)]).toEqual([1, 1]);
   });
 
-  it("refunds one receipt once however many instances race to refund it", async () => {
-    const key = `conn-connect:${randomUUID()}`;
-    const dbs = [instance(), instance(), database.db];
-    const limiters = dbs.map((db) => limiterOn(db));
-    await receiptOf(limiters[0]!, [{ key, rule: rule(10) }]);
-    const target = await receiptOf(limiters[0]!, [{ key, rule: rule(10) }]);
-    const gave = await Promise.all(Array.from({ length: 9 }, (_, i) => limiters[i % 3]!.refund!(target)));
-    expect(gave.reduce((sum, n) => sum + n, 0)).toBe(1);
-    expect(await countOf(key)).toBe(1);
-  });
-
-  it("sweeps receipts whose windows ended", async () => {
-    const key = `conn-connect:${randomUUID()}`;
-    const stale = await receiptOf(limiterOn(database.db), [{ key, rule: rule(5, 1000) }]);
-    const filler = `conn-connect:${randomUUID()}`;
-    await receiptOf(limiterOn(database.db, 10_000), [{ key: filler, rule: rule(5, 1000) }]);
-    const left = await fixture.service(async (tx) => (await tx.query("SELECT 1 FROM rate_limit_receipts WHERE id=$1", [stale.id])).rowCount);
-    expect(left).toBe(0);
-  });
-
-  it("gives the runtime role no direct access to receipts, and refuses a JWT request", async () => {
-    for (const statement of [
+  it("denies runtime direct access, JWT claims, service_role and malformed charges", async () => {
+    for (const stmt of [
       "SELECT * FROM rate_limit_receipts",
       "INSERT INTO rate_limit_receipts (id,charges,expires_at) VALUES (gen_random_uuid(),'[]',now())",
       "DELETE FROM rate_limit_receipts",
-    ]) await expect(database.db.withoutTenant((tx) => tx.query(statement)), statement).rejects.toMatchObject({ code: "42501" });
+    ]) await expect(db.ctx.database.db.withoutTenant((tx) => tx.query(stmt)), stmt).rejects.toMatchObject({ code: "42501" });
     for (const fn of ["rate_limit_receipt_take(timestamptz,jsonb)", "rate_limit_refund(timestamptz,uuid)"]) {
-      const row = await fixture.service(async (tx) => (await tx.query<{ owner: string; definer: boolean; path: string[] }>(
-        "SELECT proowner::regrole::text AS owner, prosecdef AS definer, proconfig AS path FROM pg_proc WHERE oid=$1::regprocedure", [`public.${fn}`])).rows[0]);
-      expect(row).toEqual({ owner: "zs_rate_limiter", definer: true, path: ["search_path=pg_catalog, pg_temp"] });
+      const def = await db.ctx.fixture.service(async (tx) => (await tx.query<{ owner: string; definer: boolean; path: string[] }>(
+        "SELECT proowner::regrole::text AS owner, prosecdef AS definer, proconfig AS path FROM pg_proc WHERE oid=$1::regprocedure",
+        [`public.${fn}`])).rows[0]);
+      expect(def).toEqual({ owner: "zs_rate_limiter", definer: true, path: ["search_path=pg_catalog, pg_temp"] });
     }
-    const calls: [string, unknown[]][] = [
-      ["SELECT public.rate_limit_receipt_take($1, $2::jsonb)", [new Date(NOW).toISOString(), JSON.stringify([{ key: "b".repeat(64), limit: 1, windowMs: 1000 }])]],
-      ["SELECT public.rate_limit_refund($1, $2::uuid)", [new Date(NOW).toISOString(), randomUUID()]],
-    ];
-    for (const [call, params] of calls) {
-      for (const setting of ["request.jwt.claims", "request.jwt.claim.sub"])
-        await expect(database.db.withoutTenant(async (tx) => {
-          await tx.query("SELECT set_config($1, 'x', true)", [setting]);
-          return tx.query(call, params);
-        }), `${call} ${setting}`).rejects.toMatchObject({ code: "42501" });
-      // service_role (a different login) is refused as well.
-      await expect(fixture.service((tx) => tx.query(call, params)), call).rejects.toMatchObject({ code: "42501" });
-    }
-  });
-
-  it("refuses malformed charges like rate_limit_take does", async () => {
-    await expect(database.db.withoutTenant((tx) => tx.query("SELECT public.rate_limit_receipt_take($1, $2::jsonb)", [new Date(NOW).toISOString(), "[]"])))
-      .rejects.toMatchObject({ code: "22023" });
+    const iso = new Date(LIMITER_NOW).toISOString();
+    await db.assertJwtRefused([
+      ["SELECT public.rate_limit_receipt_take($1, $2::jsonb)", [iso, JSON.stringify([{ key: "b".repeat(64), limit: 1, windowMs: 1000 }])]],
+      ["SELECT public.rate_limit_refund($1, $2::uuid)", [iso, randomUUID()]],
+    ], true);
+    await expect(db.ctx.database.db.withoutTenant((tx) =>
+      tx.query("SELECT public.rate_limit_receipt_take($1, $2::jsonb)", [iso, "[]"]))).rejects.toMatchObject({ code: "22023" });
   });
 });

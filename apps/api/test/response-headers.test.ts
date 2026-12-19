@@ -7,173 +7,93 @@ import { shopifyWebhookRoutes } from "../src/connections/shopify-webhook.js";
 import { isPrivateApiPath, responseHeaders } from "../src/response-headers.js";
 import { call, clock, createApiHarness, ORIGIN, SECRET, type ApiHarness } from "./helpers.js";
 
-// Every API answer says nosniff; every private (signed-in, worker, automation) answer is no-store
-// unless its route chose a Cache-Control on purpose.
-
 describe("responseHeaders on the real app", () => {
   let h: ApiHarness;
-  beforeAll(async () => {
-    h = await createApiHarness({ publicIntake: {} });
-  });
-  afterAll(async () => {
-    await h?.close();
-  });
+  beforeAll(async () => { h = await createApiHarness({ publicIntake: {} }); });
+  afterAll(async () => { await h?.close(); });
 
-  it("marks an authenticated /v1 answer nosniff and no-store", async () => {
-    const reply = await call(h.app, "GET", "/v1/me", { token: h.a.token });
-    expect(reply.status).toBe(200);
-    expect(reply.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(reply.headers.get("Cache-Control")).toBe("no-store");
-    expect(reply.headers.get("Content-Type")).toContain("application/json");
-  });
-
-  it("marks /v1 error answers too: 401, 404 behind auth, 400 from a handler", async () => {
-    const missing = await call(h.app, "GET", "/v1/me");
-    expect(missing.status).toBe(401);
-    expect(missing.headers.get("WWW-Authenticate")).toBe("Bearer");
-    expect(missing.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(missing.headers.get("Cache-Control")).toBe("no-store");
-
-    const unknown = await call(h.app, "GET", "/v1/no-such-route", { token: h.a.token });
-    expect(unknown.status).toBe(404);
-    expect(unknown.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(unknown.headers.get("Cache-Control")).toBe("no-store");
-
-    const invalid = await call(h.app, "POST", "/v1/crm/contacts", { token: h.a.token, key: randomUUID(), body: { nope: true } });
-    expect(invalid.status).toBe(400);
-    expect(invalid.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(invalid.headers.get("Cache-Control")).toBe("no-store");
+  it.each([
+    ["authenticated 200", () => call(h.app, "GET", "/v1/me", { token: h.a.token }), 200, "no-store", "application/json"],
+    ["unauthenticated 401", () => call(h.app, "GET", "/v1/me"), 401, "no-store", null],
+    ["unknown 404 behind auth", () => call(h.app, "GET", "/v1/no-such-route", { token: h.a.token }), 404, "no-store", null],
+    ["handler 400", () => call(h.app, "POST", "/v1/crm/contacts",
+      { token: h.a.token, key: randomUUID(), body: { nope: true } }), 400, "no-store", null],
+    ["public /healthz", () => call(h.app, "GET", "/healthz"), 200, null, null],
+    ["public 404", () => call(h.app, "GET", "/no-such-route"), 404, null, null],
+  ])("%s sets nosniff and expected Cache-Control", async (_label, send, status, cache, contentType) => {
+    const res = await send();
+    expect([res.status, res.headers.get("X-Content-Type-Options"), res.headers.get("Cache-Control")])
+      .toEqual([status, "nosniff", cache]);
+    if (status === 401) expect(res.headers.get("WWW-Authenticate")).toBe("Bearer");
+    if (contentType) expect(res.headers.get("Content-Type")).toContain(contentType);
   });
 
-  it("marks the CORS preflight nosniff and leaves its allow headers alone", async () => {
-    const response = await h.app.request("/v1/me", {
-      method: "OPTIONS",
-      headers: { Origin: ORIGIN, "Access-Control-Request-Method": "GET" },
+  it("preserves CORS preflight, public Cache-Control, 500/503, and connections self-headers", async () => {
+    const preflight = await h.app.request("/v1/me", {
+      method: "OPTIONS", headers: { Origin: ORIGIN, "Access-Control-Request-Method": "GET" },
     });
-    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(response.headers.get("Access-Control-Allow-Origin")).toBe(ORIGIN);
-  });
-
-  it("marks a public JSON answer nosniff and does not make it no-store", async () => {
-    const health = await call(h.app, "GET", "/healthz");
-    expect(health.status).toBe(200);
-    expect(health.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(health.headers.get("Cache-Control")).toBeNull();
-
-    const notFound = await call(h.app, "GET", "/no-such-route");
-    expect(notFound.status).toBe(404);
-    expect(notFound.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(notFound.headers.get("Cache-Control")).toBeNull();
-  });
-
-  it("keeps the cache headers a public route chose on purpose", async () => {
+    expect([preflight.headers.get("X-Content-Type-Options"), preflight.headers.get("Access-Control-Allow-Origin")])
+      .toEqual(["nosniff", ORIGIN]);
     const script = await h.app.request("/booker.js");
-    expect(script.status).toBe(200);
-    expect(script.headers.get("Cache-Control")).toBe("public, max-age=300");
-    expect(script.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect([script.status, script.headers.get("Cache-Control"), script.headers.get("X-Content-Type-Options")])
+      .toEqual([200, "public, max-age=300", "nosniff"]);
     expect(script.headers.get("Content-Type")).toContain("javascript");
-  });
-});
 
-describe("responseHeaders without a database", () => {
-  const app = createApp({
-    verifier: createHs256Verifier(SECRET, { clock }),
-    sessionCheck: { isLive: () => Promise.reject(new Error("unused")) },
-    clock,
-    db: { tenant: () => Promise.reject(new Error("unused")), withoutTenant: () => Promise.reject(new Error("unused")) },
-    generateId: randomUUID,
-    config: { allowedOrigins: [] },
-    ready: () => Promise.resolve(false),
-    onError: () => undefined,
-  });
-  app.get("/test/boom", () => {
-    throw new Error("internal detail");
-  });
+    const bare = createApp({
+      verifier: createHs256Verifier(SECRET, { clock }),
+      sessionCheck: { isLive: () => Promise.reject(new Error("unused")) }, clock,
+      db: { tenant: () => Promise.reject(new Error("unused")), withoutTenant: () => Promise.reject(new Error("unused")) },
+      generateId: randomUUID, config: { allowedOrigins: [] }, ready: () => Promise.resolve(false), onError: () => undefined,
+    });
+    bare.get("/test/boom", () => { throw new Error("internal detail"); });
+    const boom = await bare.request("/test/boom");
+    expect([boom.status, boom.headers.get("X-Content-Type-Options")]).toEqual([500, "nosniff"]);
+    expect(await boom.text()).not.toContain("internal detail");
+    const ready = await bare.request("/readyz");
+    expect([ready.status, ready.headers.get("X-Content-Type-Options"), ready.headers.get("Cache-Control"),
+      ready.headers.get("Retry-After")]).toEqual([503, "nosniff", "no-store", "1"]);
 
-  it("marks an unexpected 500 and keeps the detail out of the body", async () => {
-    const response = await app.request("/test/boom");
-    expect(response.status).toBe(500);
-    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(await response.text()).not.toContain("internal detail");
-  });
-
-  it("marks the readiness 503 and keeps its own no-store and Retry-After", async () => {
-    const response = await app.request("/readyz");
-    expect(response.status).toBe(503);
-    expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(response.headers.get("Retry-After")).toBe("1");
-  });
-});
-
-describe("the connections function routes carry the headers themselves", () => {
-  it("connectionsInternalRoutes and shopifyWebhookRoutes need no outer middleware", async () => {
     const internal = connectionsInternalRoutes({ worker: null, env: "preview", secrets: { current: "" }, clock });
     const webhook = shopifyWebhookRoutes({ native: null });
-    const checks = [
-      await internal.request("/internal/connections/link", { method: "POST" }),
-      await internal.request("/internal/not-here"),
-      await webhook.request("/webhooks/shopify", { method: "POST" }),
-    ];
-    for (const reply of checks) {
-      expect(reply.headers.get("X-Content-Type-Options")).toBe("nosniff");
-      expect(reply.headers.get("Cache-Control")).toBe("no-store");
-    }
+    for (const res of [await internal.request("/internal/connections/link", { method: "POST" }),
+      await internal.request("/internal/not-here"), await webhook.request("/webhooks/shopify", { method: "POST" })])
+      expect([res.headers.get("X-Content-Type-Options"), res.headers.get("Cache-Control")]).toEqual(["nosniff", "no-store"]);
   });
 });
 
 describe("responseHeaders rules", () => {
   const app = new Hono();
   app.use("*", responseHeaders);
-  app.get("/v1/plain", (c) => c.json({ ok: true }));
-  app.get("/v1/own", (c) => c.json({ ok: true }, 200, { "Cache-Control": "private, max-age=60", "X-Content-Type-Options": "nosniff" }));
-  app.get("/mcp", (c) => c.json({ ok: true }));
-  app.get("/public/page", (c) => c.json({ ok: true }, 200, { "Cache-Control": "public, max-age=300" }));
-
-  app.get("/v1/loud", (c) => c.json({ ok: true }, 200, { "Cache-Control": "private, no-store" }));
-  app.get("/integrations/activepieces/v1/flows", (c) => c.json({ ok: true }));
+  for (const [p, h] of [
+    ["/v1/plain", {}], ["/v1/own", { "Cache-Control": "private, max-age=60", "X-Content-Type-Options": "nosniff" }],
+    ["/v1/loud", { "Cache-Control": "private, no-store" }], ["/mcp", {}],
+    ["/public/page", { "Cache-Control": "public, max-age=300" }],
+    ["/integrations/activepieces/v1/flows", {}], ["/oauth/google/callback", {}],
+  ] as [string, Record<string, string>][]) app.get(p, (c) => c.json({ ok: true }, 200, h));
   app.post("/webhooks/shopify", (c) => c.json({ ok: true }));
-  app.get("/oauth/google/callback", (c) => c.json({ ok: true }));
   app.get("/oauth/google/error", (c) => c.json({ ok: true }, 400, { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" }));
   app.get("/oauth/boom", () => { throw new Error("callback failed"); });
-  app.onError((_error, c) => c.json({ error: "x" }, 500));
+  app.onError((_e, c) => c.json({ error: "x" }, 500));
 
-  it("forces no-store on a private path, unless the route already said no-store (fail closed)", async () => {
-    expect((await app.request("/v1/plain")).headers.get("Cache-Control")).toBe("no-store");
-    expect((await app.request("/v1/own")).headers.get("Cache-Control")).toBe("no-store");
-    expect((await app.request("/v1/loud")).headers.get("Cache-Control")).toBe("private, no-store");
-    expect((await app.request("/mcp")).headers.get("Cache-Control")).toBe("no-store");
-    expect((await app.request("/public/page")).headers.get("Cache-Control")).toBe("public, max-age=300");
+  it.each([
+    ["GET", "/v1/plain", "no-store"], ["GET", "/v1/own", "no-store"], ["GET", "/v1/loud", "private, no-store"],
+    ["GET", "/mcp", "no-store"], ["GET", "/public/page", "public, max-age=300"],
+    ["GET", "/integrations/activepieces/v1/flows", "no-store"], ["POST", "/webhooks/shopify", "no-store"],
+  ])("%s %s -> Cache-Control %s", async (method, path, cache) => {
+    const res = await app.request(path, { method });
+    expect([res.headers.get("Cache-Control"), res.headers.get("X-Content-Type-Options")]).toEqual([cache, "nosniff"]);
   });
-
-  it("covers the Activepieces integration API and the webhook receivers", async () => {
-    expect((await app.request("/integrations/activepieces/v1/flows")).headers.get("Cache-Control")).toBe("no-store");
-    const hook = await app.request("/webhooks/shopify", { method: "POST" });
-    expect(hook.headers.get("Cache-Control")).toBe("no-store");
-    expect(hook.headers.get("X-Content-Type-Options")).toBe("nosniff");
-  });
-
-  it("keeps the callback headers on /oauth answers, errors included, and fills them when a route left them out", async () => {
+  it("keeps callback headers on /oauth answers including errors", async () => {
     for (const path of ["/oauth/google/callback", "/oauth/google/error", "/oauth/boom"]) {
-      const reply = await app.request(path);
-      expect(reply.headers.get("Cache-Control"), path).toBe("no-store");
-      expect(reply.headers.get("Referrer-Policy"), path).toBe("no-referrer");
-      expect(reply.headers.get("X-Content-Type-Options"), path).toBe("nosniff");
+      const res = await app.request(path);
+      expect([res.headers.get("Cache-Control"), res.headers.get("Referrer-Policy"), res.headers.get("X-Content-Type-Options")], path)
+        .toEqual(["no-store", "no-referrer", "nosniff"]);
     }
   });
-
-  it("matches whole path segments", () => {
-    expect(isPrivateApiPath("/v1")).toBe(true);
-    expect(isPrivateApiPath("/v1/crm/contacts")).toBe(true);
-    expect(isPrivateApiPath("/mcp")).toBe(true);
-    expect(isPrivateApiPath("/cron/billing")).toBe(true);
-    expect(isPrivateApiPath("/webhooks/shopify")).toBe(true);
-    expect(isPrivateApiPath("/integrations/activepieces/v1/x")).toBe(true);
-    expect(isPrivateApiPath("/integrations/activepieces")).toBe(false);
-    expect(isPrivateApiPath("/webhooksx")).toBe(false);
-    expect(isPrivateApiPath("/v10/x")).toBe(false);
-    expect(isPrivateApiPath("/mcpx")).toBe(false);
-    expect(isPrivateApiPath("/public/v1/book")).toBe(false);
-    expect(isPrivateApiPath("/healthz")).toBe(false);
-  });
+  it.each<[string, boolean]>([
+    ["/v1", true], ["/v1/crm/contacts", true], ["/mcp", true], ["/cron/billing", true],
+    ["/webhooks/shopify", true], ["/integrations/activepieces/v1/x", true],
+    ["/integrations/activepieces", false], ["/webhooksx", false], ["/v10/x", false],
+    ["/mcpx", false], ["/public/v1/book", false], ["/healthz", false],
+  ])("isPrivateApiPath(%s) -> %s", (path, expected) => { expect(isPrivateApiPath(path)).toBe(expected); });
 });

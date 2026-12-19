@@ -1,43 +1,28 @@
-// Backlog B05: GET /v1/actions and GET /v1/actions/:id over HTTP. Owners only, one tenant's rows,
-// no address or body in the response.
+// B05: GET /v1/actions and GET /v1/actions/:id — owners only, one tenant's rows, redacted.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { actionLogEntrySchema, actionLogPageSchema, apiErrorBodySchema } from "@zs/contracts";
-import { call, signedInMember, createApiHarness, type ApiHarness } from "./helpers.js";
-
+import { actionLogEntrySchema, actionLogPageSchema } from "@zs/contracts";
+import { api, expectErr } from "./api-test-kit.js";
+import { createApiHarness, signedInMember, type ApiHarness } from "./helpers.js";
 let h: ApiHarness;
 beforeAll(async () => { h = await createApiHarness(); });
 afterAll(async () => { await h?.close(); });
 
-const EMAIL = "linnea.halden@haldenrowe.example";
-
 describe("GET /v1/actions", () => {
-  it("lists the owner's own tenant's actions, redacted, and opens one receipt", async () => {
-    const created = await call(h.app, "POST", "/v1/crm/contacts", { token: h.a.token, key: randomUUID(), body: { displayName: "Linnea Halden", email: EMAIL } });
-    expect(created.status).toBe(201);
-    const list = await call(h.app, "GET", "/v1/actions?limit=10", { token: h.a.token });
-    expect(list.status).toBe(200);
-    const page = actionLogPageSchema.parse(list.body);
-    expect(page.items[0]).toMatchObject({ actor: { kind: "person", memberId: h.a.memberId, role: "owner" }, target: { type: "contact" } });
-    expect(JSON.stringify(list.body)).not.toContain(EMAIL);
-    expect(JSON.stringify(list.body)).not.toContain("Linnea");
-
-    const receipt = await call(h.app, "GET", `/v1/actions/${page.items[0]!.id}`, { token: h.a.token });
-    expect(receipt.status).toBe(200);
-    expect(actionLogEntrySchema.parse(receipt.body)).toEqual(page.items[0]);
-
-    // Tenant B's owner sees none of it, and cannot open A's receipt.
-    const other = actionLogPageSchema.parse((await call(h.app, "GET", "/v1/actions", { token: h.b.token })).body);
-    expect(other.items.some((item) => item.id === page.items[0]!.id)).toBe(false);
-    expect((await call(h.app, "GET", `/v1/actions/${page.items[0]!.id}`, { token: h.b.token })).status).toBe(404);
-  });
-
-  it("refuses staff with 403", async () => {
-    const staff = await signedInMember(h.database, h.fixture, h.a.tenantId, "staff");
-    for (const path of ["/v1/actions", "/v1/actions?limit=9999", `/v1/actions/${randomUUID()}`]) {
-      const response = await call(h.app, "GET", path, { token: staff.token });
-      expect(response.status).toBe(403);
-      expect(apiErrorBodySchema.parse(response.body).error.code).toBe("Forbidden");
-    }
+  it("lists own tenant actions redacted, opens receipt, isolates tenant B, refuses staff", async () => {
+    const email = "linnea.halden@haldenrowe.example";
+    const [a, b] = [api(h.app, h.a.token), api(h.app, h.b.token)];
+    expect((await a.post("/v1/crm/contacts", { displayName: "Linnea Halden", email })).status).toBe(201);
+    const list = await a.get("/v1/actions?limit=10");
+    const item = actionLogPageSchema.parse(list.body).items[0]!;
+    expect([list.status, JSON.stringify(list.body).includes(email), JSON.stringify(list.body).includes("Linnea")])
+      .toEqual([200, false, false]);
+    expect(item).toMatchObject({ actor: { kind: "person", memberId: h.a.memberId, role: "owner" }, target: { type: "contact" } });
+    expect(actionLogEntrySchema.parse((await a.get(`/v1/actions/${item.id}`)).body)).toEqual(item);
+    expect([actionLogPageSchema.parse((await b.get("/v1/actions")).body).items.some((i) => i.id === item.id),
+      (await b.get(`/v1/actions/${item.id}`)).status]).toEqual([false, 404]);
+    const staff = api(h.app, (await signedInMember(h.database, h.fixture, h.a.tenantId, "staff")).token);
+    for (const p of ["/v1/actions", "/v1/actions?limit=9999", `/v1/actions/${randomUUID()}`])
+      expectErr(await staff.get(p), 403, "Forbidden");
   });
 });

@@ -1,93 +1,77 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import {
+  actAs, dealCard, expectFetched, expectIdle, h1, mainNav, openAccountItem, openPage, seriousAxe, tid,
+} from "./helpers";
 
 const PAGES = [
-  { path: "/", heading: "This week" },
-  { path: "/inbox", heading: "Inbox" },
-  { path: "/calendar", heading: "Calendar" },
-  { path: "/customers", heading: "Customers" },
-  { path: "/customers?view=pipeline", heading: "Customers" },
-  { path: "/customers/enrichment", heading: "Company details to review" },
-  { path: "/site", heading: "Site" },
-  { path: "/agents", heading: "Agents" },
-  { path: "/account/settings", heading: "Settings" },
-  { path: "/account/connections", heading: "Connections" },
-  { path: "/account/activity", heading: "Activity" },
-  { path: "/account/activity/5d3f9b21-7c4e-4a6b-8f82-1e3d5c7b9f01", heading: "Receipt" },
-  { path: "/account/plan", heading: "Plan" },
-  { path: "/setup", heading: "Setup" },
-];
+  ["/", "This week"], ["/inbox", "Inbox"], ["/calendar", "Calendar"], ["/customers", "Customers"],
+  ["/customers?view=pipeline", "Customers"], ["/customers/enrichment", "Company details to review"],
+  ["/site", "Site"], ["/agents", "Agents"], ["/account/settings", "Settings"], ["/account/connections", "Connections"],
+  ["/account/activity", "Activity"], ["/account/activity/5d3f9b21-7c4e-4a6b-8f82-1e3d5c7b9f01", "Receipt"],
+  ["/account/plan", "Plan"], ["/setup", "Setup"],
+] as const;
+const THEMES = ["dark", "light"] as const;
+
+const pickTheme = (page: Page, theme: (typeof THEMES)[number]) =>
+  page.addInitScript((v) => localStorage.setItem("zs-theme", v), theme);
 
 async function open(page: Page, path: string, heading: string) {
-  await page.goto(path);
-  await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
-  await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
-  // Cards fill with a top-light gradient, and axe skips contrast over gradients ("bgGradient").
-  // Check text against the brightest stop instead: a little over the surface in black, near white in light.
+  await openPage(page, path, heading);
+  // Check contrast against the brightest gradient stop (axe skips contrast over gradients).
   await page.addStyleTag({
-    content: "html { --surface-lit: color-mix(in srgb, var(--surface), white 3.5%) !important; } html[data-theme=light] { --surface-lit: #fbfbfc !important; }",
+    content: "html { --surface-lit: color-mix(in srgb, var(--surface), white 3.5%) !important; } "
+      + "html[data-theme=light] { --surface-lit: #fbfbfc !important; }",
   });
 }
 
-/** Interactive elements smaller than 44 by 44 CSS px (1px slop), ignoring hidden ones. */
-function smallTargets(page: Page) {
-  return page.evaluate(() => {
-    const selector = "a[href], button, select, input:not([type=hidden]), textarea, [role=switch], [role=menuitem]";
-    return [...document.querySelectorAll<HTMLElement>(selector)].flatMap((element) => {
-      const box = element.getBoundingClientRect();
-      const style = getComputedStyle(element);
-      // Skip what is not on screen: display none, sr-only (1px) and the skip link until focused.
-      if (box.width <= 1 || box.height <= 1 || style.visibility === "hidden") return [];
-      if (box.width >= 43 && box.height >= 43) return [];
-      return [`${element.tagName.toLowerCase()} "${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 40)}" ${Math.round(box.width)}x${Math.round(box.height)}`];
-    });
+const smallTargets = (page: Page) => page.evaluate(() => {
+  const sel = "a[href], button, select, input:not([type=hidden]), textarea, [role=switch], [role=menuitem]";
+  return [...document.querySelectorAll<HTMLElement>(sel)].flatMap((el) => {
+    const b = el.getBoundingClientRect();
+    if (b.width <= 1 || b.height <= 1 || getComputedStyle(el).visibility === "hidden") return [];
+    if (b.width >= 43 && b.height >= 43) return [];
+    const label = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 40);
+    return [`${el.tagName.toLowerCase()} "${label}" ${Math.round(b.width)}x${Math.round(b.height)}`];
   });
-}
+});
 
-/** label[for] that points at nothing, or at something that is not a form control. */
-function brokenLabels(page: Page) {
-  return page.evaluate(() => [...document.querySelectorAll("label[for]")].flatMap((label) => {
-    const target = document.getElementById(label.getAttribute("for")!);
-    const ok = target !== null && ["INPUT", "SELECT", "TEXTAREA", "BUTTON", "METER", "OUTPUT", "PROGRESS"].includes(target.tagName);
-    return ok ? [] : [`label "${label.textContent?.trim()}" -> ${target?.tagName ?? "nothing"}`];
-  }));
-}
+const brokenLabels = (page: Page) => page.evaluate(() => [...document.querySelectorAll("label[for]")].flatMap((label) => {
+  const target = document.getElementById(label.getAttribute("for")!);
+  const ok = target !== null && ["INPUT", "SELECT", "TEXTAREA", "BUTTON", "METER", "OUTPUT", "PROGRESS"].includes(target.tagName);
+  return ok ? [] : [`label "${label.textContent?.trim()}" -> ${target?.tagName ?? "nothing"}`];
+}));
 
-/** Disabled buttons whose reason is not on screen: they need aria-describedby to visible text. */
-function silentDisabled(page: Page) {
-  return page.evaluate(() => [...document.querySelectorAll<HTMLButtonElement>("button:disabled, [role=switch][disabled]")].flatMap((button) => {
-    if (button.getBoundingClientRect().width <= 1 || button.getAttribute("aria-busy") === "true") return [];
-    // The label itself says what to do ("Pick a time").
-    if (/^Pick /.test(button.textContent ?? "")) return [];
-    const reasons = (button.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean)
+const silentDisabled = (page: Page) => page.evaluate(() =>
+  [...document.querySelectorAll<HTMLButtonElement>("button:disabled, [role=switch][disabled]")].flatMap((btn) => {
+    if (btn.getBoundingClientRect().width <= 1 || btn.getAttribute("aria-busy") === "true") return [];
+    if (/^Pick /.test(btn.textContent ?? "")) return [];
+    const reasons = (btn.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean)
       .map((id) => document.getElementById(id))
-      .filter((node): node is HTMLElement => node !== null && node.getBoundingClientRect().height > 0 && (node.textContent ?? "").trim() !== "");
-    return reasons.length > 0 ? [] : [`"${(button.getAttribute("aria-label") ?? button.textContent ?? "").trim()}"`];
+      .filter((n): n is HTMLElement => n !== null && n.getBoundingClientRect().height > 0 && (n.textContent ?? "").trim() !== "");
+    return reasons.length > 0 ? [] : [`"${(btn.getAttribute("aria-label") ?? btn.textContent ?? "").trim()}"`];
   }));
-}
 
-/** Tab through the page; report any focus ring an overflow ancestor cuts off. */
 async function clippedFocusRings(page: Page, maxTabs = 45) {
   const problems = new Set<string>();
   await page.locator("body").focus();
-  for (let index = 0; index < maxTabs; index += 1) {
+  for (let i = 0; i < maxTabs; i += 1) {
     await page.keyboard.press("Tab");
     const issue = await page.evaluate(() => {
-      const element = document.activeElement as HTMLElement | null;
-      if (!element || element === document.body) return null;
-      const style = getComputedStyle(element);
-      const name = `${element.tagName.toLowerCase()} "${(element.getAttribute("aria-label") ?? element.textContent ?? "").trim().slice(0, 30)}"`;
-      if (style.outlineStyle === "none" || parseFloat(style.outlineWidth) < 2) return `${name} has no visible focus outline`;
-      const reach = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
-      const box = element.getBoundingClientRect();
-      const ring = { left: box.left - reach, right: box.right + reach, top: box.top - reach, bottom: box.bottom + reach };
-      for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
-        const clip = getComputedStyle(node);
-        const area = node.getBoundingClientRect();
-        const inner = { left: area.left + node.clientLeft, top: area.top + node.clientTop, right: area.left + node.clientLeft + node.clientWidth, bottom: area.top + node.clientTop + node.clientHeight };
-        const cutX = clip.overflowX !== "visible" && (ring.left < inner.left - 1 || ring.right > inner.right + 1);
-        const cutY = clip.overflowY !== "visible" && (ring.top < inner.top - 1 || ring.bottom > inner.bottom + 1);
-        if (cutX || cutY) return `${name} ring clipped by ${node.tagName.toLowerCase()}.${[...node.classList].slice(0, 3).join(".")}`;
+      const el = document.activeElement as HTMLElement | null;
+      if (!el || el === document.body) return null;
+      const s = getComputedStyle(el);
+      const name = `${el.tagName.toLowerCase()} "${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 30)}"`;
+      if (s.outlineStyle === "none" || parseFloat(s.outlineWidth) < 2) return `${name} has no visible focus outline`;
+      const r = parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth);
+      const b = el.getBoundingClientRect();
+      for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
+        const c = getComputedStyle(n);
+        const a = n.getBoundingClientRect();
+        const [il, it] = [a.left + n.clientLeft, a.top + n.clientTop];
+        const cutX = c.overflowX !== "visible" && (b.left - r < il - 1 || b.right + r > il + n.clientWidth + 1);
+        const cutY = c.overflowY !== "visible" && (b.top - r < it - 1 || b.bottom + r > it + n.clientHeight + 1);
+        if (cutX || cutY) return `${name} ring clipped by ${n.tagName.toLowerCase()}.${[...n.classList].slice(0, 3).join(".")}`;
       }
       return null;
     });
@@ -96,107 +80,82 @@ async function clippedFocusRings(page: Page, maxTabs = 45) {
   return [...problems];
 }
 
-/** Light is the default; every check names its theme, so a change of default never drops one. */
-const THEMES = ["dark", "light"] as const;
+async function checkClean(page: Page, label = "") {
+  const p = label ? `${label}: ` : "";
+  await expectIdle(page);
+  expect(await seriousAxe(page, undefined, true), `${p}serious or critical axe violations`).toEqual([]);
+  expect(await smallTargets(page), `${p}targets under 44px`).toEqual([]);
+  expect(await brokenLabels(page), `${p}labels without a control`).toEqual([]);
+  expect(await silentDisabled(page), `${p}disabled buttons without a visible reason`).toEqual([]);
+  expect(await clippedFocusRings(page), `${p}focus rings`).toEqual([]);
+}
 
-async function pickTheme(page: Page, theme: (typeof THEMES)[number]) {
-  await page.addInitScript((value) => localStorage.setItem("zs-theme", value), theme);
+async function checkContrast(page: Page, label: string) {
+  const axe = await new AxeBuilder({ page }).withRules(["color-contrast"]).analyze();
+  const failures = axe.violations.flatMap((v) => v.nodes.slice(0, 5).map((n) => n.target.join(" ")));
+  expect(failures, label).toEqual([]);
 }
 
 test.describe("accessibility", () => {
-  for (const { path, heading } of PAGES) {
-    test(`${path} has no serious axe issues, small targets, broken labels, silent disabled buttons or clipped focus`, async ({ page }) => {
+  for (const [path, heading] of PAGES) {
+    test(`${path} has no serious axe issues, small targets, broken labels, silent disabled buttons or clipped focus`,
+      async ({ page }) => {
       await pickTheme(page, "light");
       await open(page, path, heading);
       await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-      // The default rule set: every WCAG A and AA rule axe ships as stable, plus best practices.
-      const axe = await new AxeBuilder({ page }).analyze();
-      const serious = axe.violations
-        .filter((violation) => violation.impact === "serious" || violation.impact === "critical")
-        .map((violation) => `${violation.id}: ${violation.nodes.slice(0, 3).map((node) => node.target.join(" ")).join(", ")}`);
-      expect(serious, "serious or critical axe violations").toEqual([]);
-      expect(await smallTargets(page), "targets under 44px").toEqual([]);
-      expect(await brokenLabels(page), "labels without a control").toEqual([]);
-      expect(await silentDisabled(page), "disabled buttons without a visible reason").toEqual([]);
-      expect(await clippedFocusRings(page), "focus rings").toEqual([]);
+      await checkClean(page);
     });
   }
 
-  // Setup's other states open only from the page: the preview, the applied view, and staff's view of it.
-  test("/setup's preview and applied views have no serious axe issues, small targets, broken labels, silent disabled buttons or clipped focus", async ({ page }) => {
-    const clean = async (state: string) => {
-      await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
-      const axe = await new AxeBuilder({ page }).analyze();
-      const serious = axe.violations
-        .filter((violation) => violation.impact === "serious" || violation.impact === "critical")
-        .map((violation) => `${violation.id}: ${violation.nodes.slice(0, 3).map((node) => node.target.join(" ")).join(", ")}`);
-      expect(serious, `${state}: serious or critical axe violations`).toEqual([]);
-      expect(await smallTargets(page), `${state}: targets under 44px`).toEqual([]);
-      expect(await brokenLabels(page), `${state}: labels without a control`).toEqual([]);
-      expect(await silentDisabled(page), `${state}: disabled buttons without a visible reason`).toEqual([]);
-      expect(await clippedFocusRings(page), `${state}: focus rings`).toEqual([]);
-    };
-    await pickTheme(page, "light");
-    await open(page, "/setup", "Setup");
-    await page.getByTestId("template-fitness").getByRole("button", { name: "See the full preview" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "Gym or personal trainer" })).toBeVisible();
-    await clean("preview");
-    await page.getByRole("button", { name: "Set up with this template" }).click();
-    await expect(page.getByRole("heading", { level: 1, name: "This week" })).toBeVisible();
-    await page.getByRole("button", { name: "Account menu" }).filter({ visible: true }).click();
-    await page.getByRole("menuitem", { name: "Setup" }).click();
-    await expect(page.getByTestId("applied-page")).toBeVisible();
-    await clean("applied");
-    await page.evaluate(() => window.__zsDemo!.actAs("staff"));
-    await expect(page.getByRole("switch", { name: "Take the booking page live" })).toBeDisabled();
-    await clean("applied, staff");
-  });
+  test("/setup's preview and applied views have no serious axe issues, small targets, broken labels, silent disabled buttons or clipped"
+    + " focus", async ({ page }) => {
+      await pickTheme(page, "light");
+      await open(page, "/setup", "Setup");
+      await tid(page, "template-fitness").getByRole("button", { name: "See the full preview" }).click();
+      await expect(h1(page, "Gym or personal trainer")).toBeVisible();
+      await checkClean(page, "preview");
+      await page.getByRole("button", { name: "Set up with this template" }).click();
+      await expect(h1(page, "This week")).toBeVisible();
+      await openAccountItem(page, "Setup");
+      await expect(tid(page, "applied-page")).toBeVisible();
+      await checkClean(page, "applied");
+      await actAs(page, "staff");
+      await expect(page.getByRole("switch", { name: "Take the booking page live" })).toBeDisabled();
+      await checkClean(page, "applied, staff");
+    });
 
-  // Each theme has its own colour values, so every page gets a contrast pass in both.
   for (const theme of THEMES) {
-    for (const { path, heading } of PAGES) {
+    for (const [path, heading] of PAGES) {
       test(`${path} meets text contrast in the ${theme} theme`, async ({ page }) => {
         await pickTheme(page, theme);
         await open(page, path, heading);
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-        const axe = await new AxeBuilder({ page }).withRules(["color-contrast"]).analyze();
-        const failures = axe.violations.flatMap((violation) => violation.nodes.slice(0, 5).map((node) => node.target.join(" ")));
-        expect(failures, `${theme}-theme contrast`).toEqual([]);
+        await checkContrast(page, `${theme}-theme contrast`);
       });
     }
-  }
-
-  // A selected row and the open thread's bubbles tint their fills, so check them in both themes.
-  for (const theme of THEMES) {
     test(`an open conversation meets text contrast in the ${theme} theme`, async ({ page }) => {
       await pickTheme(page, theme);
       await open(page, "/inbox", "Inbox");
       await page.getByRole("main").getByRole("listitem").getByRole("link").first().click();
       await expect(page).toHaveURL(/\/inbox\/.+/);
-      await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
-      const axe = await new AxeBuilder({ page }).withRules(["color-contrast"]).analyze();
-      const failures = axe.violations.flatMap((violation) => violation.nodes.slice(0, 5).map((node) => node.target.join(" ")));
-      expect(failures, `${theme}-theme thread contrast`).toEqual([]);
+      await expectIdle(page);
+      await checkContrast(page, `${theme}-theme thread contrast`);
     });
-  }
-
-  // The lit current item is the only cue for "you are here" in the nav: 3:1 against the bar (WCAG 1.4.11).
-  for (const theme of THEMES) {
+    // WCAG 1.4.11: lit nav item needs 3:1 against the nav bar.
     test(`the lit nav item stands out from the bar in the ${theme} theme`, async ({ page }) => {
       await pickTheme(page, theme);
       await open(page, "/", "This week");
-      const ratio = await page.getByRole("navigation", { name: "Main" }).filter({ visible: true }).evaluate((nav) => {
-        const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number);
-        const luminance = (value: string) => {
-          const [r, g, b] = rgb(value).map((channel) => {
-            const c = channel / 255;
+      const ratio = await mainNav(page).evaluate((nav) => {
+        const lum = (v: string) => {
+          const ch = (v.match(/[\d.]+/g) ?? []).slice(0, 3).map((x) => {
+            const c = Number(x) / 255;
             return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
           });
-          return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
+          return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
         };
         const lit = nav.querySelector('[aria-current="page"]')?.parentElement?.querySelector("span[aria-hidden]");
         if (!lit) return 0;
-        const [a, b] = [luminance(getComputedStyle(lit).backgroundColor), luminance(getComputedStyle(nav).backgroundColor)];
+        const [a, b] = [lum(getComputedStyle(lit).backgroundColor), lum(getComputedStyle(nav).backgroundColor)];
         return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
       });
       expect(ratio, "lit item against the nav bar").toBeGreaterThanOrEqual(3);
@@ -209,8 +168,7 @@ test.describe("accessibility", () => {
     await expect(page.getByRole("dialog")).toBeVisible();
     expect(await brokenLabels(page)).toEqual([]);
     expect(await silentDisabled(page)).toEqual([]);
-    const axe = await new AxeBuilder({ page }).include('[role="dialog"]').analyze();
-    expect(axe.violations.filter((violation) => violation.impact === "serious" || violation.impact === "critical").map((violation) => violation.id)).toEqual([]);
+    expect(await seriousAxe(page, '[role="dialog"]')).toEqual([]);
   });
 
   test("an open conversation keeps one visible h1 and takes focus", async ({ page }) => {
@@ -220,7 +178,7 @@ test.describe("accessibility", () => {
     await first.click();
     await expect(page).toHaveURL(/\/inbox\/.+/);
     await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
-    await expect(page.getByRole("heading", { level: 1, name: "Inbox" })).toBeVisible();
+    await expect(h1(page, "Inbox")).toBeVisible();
     await expect(page.getByRole("heading", { level: 2, name })).toBeFocused();
   });
 
@@ -228,21 +186,20 @@ test.describe("accessibility", () => {
     await page.clock.install();
     await page.goto("/customers?view=pipeline");
     if (info.project.name === "phone") await page.getByRole("button", { name: /^Design/ }).click();
-    await expect(page.locator("[data-fetching]")).toHaveCount(0);
-    // Record, in page time, when each toast is added and removed.
+    await expectFetched(page);
     await page.evaluate(() => {
       const log: { added?: number; removed?: number } = {};
       (window as unknown as { __toastLog: typeof log }).__toastLog = log;
       new MutationObserver((records) => {
-        for (const record of records) {
-          if (record.addedNodes.length > 0) log.added ??= Date.now();
-          if (record.removedNodes.length > 0) log.removed ??= Date.now();
+        for (const r of records) {
+          if (r.addedNodes.length > 0) log.added ??= Date.now();
+          if (r.removedNodes.length > 0) log.removed ??= Date.now();
         }
       }).observe(document.querySelector("[role=status][aria-live]")!, { childList: true });
     });
-    const ring = page.locator("[data-deal-id]").filter({ hasText: "Custom engagement ring, 2 ct oval" });
+    const ring = dealCard(page, "Custom engagement ring, 2 ct oval");
     await ring.getByRole("combobox").selectOption({ label: "Deposit" });
-    const toast = page.getByTestId("toast").filter({ hasText: "Moved to Deposit." });
+    const toast = tid(page, "toast").filter({ hasText: "Moved to Deposit." });
     await expect(toast).toBeVisible();
     await page.clock.runFor(11_000);
     await expect(toast).toHaveCount(0);
@@ -251,11 +208,9 @@ test.describe("accessibility", () => {
       return log.removed - log.added;
     });
     expect(shown, "ms the toast stayed").toBeGreaterThanOrEqual(10_000);
-
-    // A second toast: reach its Dismiss button with the keyboard and close it.
     if (info.project.name === "phone") await page.getByRole("button", { name: /^Deposit/ }).click();
     await ring.getByRole("combobox").selectOption({ label: "Design" });
-    const next = page.getByTestId("toast").filter({ hasText: "Moved to Design." });
+    const next = tid(page, "toast").filter({ hasText: "Moved to Design." });
     await expect(next).toBeVisible();
     const dismiss = next.getByRole("button", { name: "Dismiss" });
     await dismiss.focus();

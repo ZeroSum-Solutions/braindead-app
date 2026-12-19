@@ -1,21 +1,20 @@
-// What the owner reads around a cancel (booking.md B-30, B-33).
+// booking.md B-30, B-33: cancel toast and error copy.
 import { describe, expect, it } from "vitest";
 import { cancelBookingMessage, cancelledToast } from "../src/components/calendar/booking-cancel-dialog";
 import { ApiError, demoError } from "../src/lib/api";
 
-describe("cancelledToast", () => {
-  const at = "Mon, Oct 26 at 10:00 AM";
-  it("says whether the customer was told", () => {
-    expect(cancelledToast(at, "Ana Ruiz", "queued")).toBe(`Cancelled ${at}. An email to Ana Ruiz is queued.`);
-    expect(cancelledToast(at, "Ana Ruiz", "off")).toBe(`Cancelled ${at}. No email was sent.`);
-    expect(cancelledToast(at, null, "no_email")).toBe(`Cancelled ${at}. The customer has no email on file, so nothing was sent.`);
-    expect(cancelledToast(at, null, "no_customer")).toBe(`Cancelled ${at}.`);
-    expect(cancelledToast(at, null, "already_cancelled")).toBe(`${at} was already cancelled.`);
-  });
-});
+const at = "Mon, Oct 26 at 10:00 AM";
 
-describe("cancelBookingMessage", () => {
-  it("explains an ended booking and a missing one, and leaves other errors to the default text", () => {
+describe("booking cancel dialog copy", () => {
+  it.each([
+    ["Ana Ruiz", "queued", `Cancelled ${at}. An email to Ana Ruiz is queued.`],
+    ["Ana Ruiz", "off", `Cancelled ${at}. No email was sent.`],
+    [null, "no_email", `Cancelled ${at}. The customer has no email on file, so nothing was sent.`],
+    [null, "no_customer", `Cancelled ${at}.`],
+    [null, "already_cancelled", `${at} was already cancelled.`],
+  ] as const)("cancelledToast(%s, %s)", (name, notice, expected) => expect(cancelledToast(at, name, notice)).toBe(expected));
+
+  it("maps ended and missing booking errors only", () => {
     expect(cancelBookingMessage(demoError("Conflict", { reason: "booking_over" }))).toMatch(/already over/);
     expect(cancelBookingMessage(demoError("NotFound"))).toMatch(/no longer on file/);
     expect(cancelBookingMessage(new ApiError("network", "offline"))).toBeUndefined();

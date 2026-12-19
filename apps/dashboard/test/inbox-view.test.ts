@@ -1,11 +1,15 @@
-// The Inbox as it first paints with data (UI audit U1 and its visual review): the draft's
-// actions, the composer, the list rows and the panes around them.
+// Inbox initial render, draft/conflict notices, role actions (I-6/7, H-6, A-16), focus, composer, sender threads (U1, IE-21, IE-24).
 import { createElement as h } from "react";
+import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { ThreadDetail } from "@zs/contracts";
-import { composerSubmit, focusAfterStep, InboxView, REPLY_STATUS, stepNotice } from "../src/components/inbox/inbox-view";
+import { ROLE_PERMISSIONS, roleCan, type ReplyRecord, type ThreadDetail } from "@zs/contracts";
+import {
+  composerSubmit, DraftActions, focusAfterStep, InboxView, QUEUED_MESSAGE, RedraftAction, REPLY_STATUS, stepNotice,
+} from "../src/components/inbox/inbox-view";
 import { ApiError, defaultMessage } from "../src/lib/api/errors";
-import { demoApp, type DemoApp } from "./helpers/render";
+import { APPROVE_REPLIES } from "../src/lib/session";
+import { CONTACT_ID, expectHas, expectLacks, stripComments, TENANT_ID, uid } from "./fixture-kit";
+import { demoApp, failQuery, type DemoApp } from "./helpers/render";
 
 async function seeded(app: DemoApp) {
   const page = await app.api.listThreads({ limit: 100 });
@@ -13,229 +17,122 @@ async function seeded(app: DemoApp) {
   app.queryClient.setQueryData(app.keys.resources, await app.api.listResources());
   return page.items;
 }
-
 async function open(name: string, app?: DemoApp) {
-  const workspace = app ?? await demoApp();
-  const items = await seeded(workspace);
-  const summary = items.find((item) => item.name === name)!;
-  const thread = await workspace.api.getThread(summary.id);
-  workspace.queryClient.setQueryData(workspace.keys.thread(summary.id), thread);
-  return { html: workspace.render(h(InboxView, { selectedId: summary.id })), thread, app: workspace };
+  const ws = app ?? await demoApp(), summary = (await seeded(ws)).find((i) => i.name === name)!;
+  const thread = await ws.api.getThread(summary.id);
+  ws.queryClient.setQueryData(ws.keys.thread(summary.id), thread);
+  return { html: ws.render(h(InboxView, { selectedId: summary.id })), thread, app: ws };
 }
-
-/** The opening tag of the first element whose text starts with `text`. */
-function tagBefore(html: string, text: string): string {
+const tagBefore = (html: string, text: string) => {
   const at = html.indexOf(`>${text}`);
   expect(at, `"${text}" is on the page`).toBeGreaterThan(-1);
   return html.slice(html.lastIndexOf("<", at), at + 1);
-}
+};
+const sn = (reason: string, message: string, t: ThreadDetail | undefined, id: string, details: Record<string, unknown> = {}) =>
+  stepNotice(Object.assign(new ApiError("conflict", "", 409, "Conflict", { reason, ...details }), { message }), t, id, null);
+const draftOf = (t: ThreadDetail) =>
+  t.entries.flatMap((e) => e.type === "reply" ? [e.reply] : []).find((r) => r.status === "draft")!;
 
-const conflict = (reason: string, details: Record<string, unknown> = {}) => new ApiError("conflict", "", 409, "Conflict", { reason, ...details });
-const withMessage = (reason: string, message: string, details: Record<string, unknown> = {}) => Object.assign(conflict(reason, details), { message });
-
-describe("a draft for a customer with no email address", () => {
-  it("cannot be approved, says why next to the button and links to the customer record", async () => {
-    const { html, thread } = await open("Dashiell Moreau");
-    expect(thread.email).toBeNull();
-    const approve = html.slice(html.lastIndexOf("<button", html.indexOf("Approve and queue")), html.indexOf("Approve and queue"));
-    expect(approve).toMatch(/\sdisabled=""/);
-    expect(html).toContain("Add an email address to the customer record to approve it.");
-    expect(html).not.toContain("Approving queues it for delivery by email.");
-    expect(html).toMatch(new RegExp(`href="/customers/${thread.contactId}"[^>]*>Open customer record<`));
-  });
-});
-
-describe("draft actions", () => {
-  it("name the step for what it does: approval queues the reply", async () => {
-    const { html } = await open("Noor Haddad");
-    expect(html).toContain("Approve and queue");
-    expect(html).not.toContain("Approve and send");
-  });
-
-  it("draw Discard as a button with an edge, not as plain text", async () => {
-    const { html } = await open("Noor Haddad");
-    expect(tagBefore(html, "Discard")).toContain("shadow-[inset_0_0_0_1px_var(--border-strong)]");
-  });
-});
-
-describe("the step error after approve or discard", () => {
-  const draft = (thread: ThreadDetail) => thread.entries.flatMap((entry) => entry.type === "reply" ? [entry.reply] : []).find((reply) => reply.status === "draft")!;
-
-  it("says the thread was reloaded only for conflicts that reload it", async () => {
-    const { thread } = await open("Dashiell Moreau");
-    const id = draft(thread).id;
-    const noEmail = withMessage("no_email", "This customer has no email address yet. Add one in Customers, then approve the reply.");
-    expect(stepNotice(noEmail, thread, id, null).message).not.toContain("reloaded");
-    const other = withMessage("approved_by_other", "Another owner already approved this reply.");
-    expect(stepNotice(other, thread, id, null).message).toBe("Another owner already approved this reply. The thread was reloaded.");
-  });
-
-  it("names who approved the reply when another owner got there first, as information", async () => {
-    const app = await demoApp();
-    const { thread: before } = await open("Noor Haddad", app);
-    const id = draft(before).id;
-    app.api.approveReplyElsewhere(id);
-    const after = await app.api.getThread(before.id);
-    const notice = stepNotice(withMessage("not_draft", "This reply is no longer a draft. Someone approved or discarded it first."), after, id, null);
-    expect(notice.tone).toBe("info");
-    expect(notice.message).toMatch(/^Already approved by .+@.+\. It is queued for delivery\.$/);
-  });
-
-  it("keeps the server's words until the thread has reloaded", async () => {
-    const { thread } = await open("Noor Haddad");
-    const notice = stepNotice(withMessage("not_draft", "This reply is no longer a draft."), thread, draft(thread).id, null);
-    expect(notice).toEqual({ tone: "danger", message: "This reply is no longer a draft. The thread was reloaded." });
-  });
-
-  it("says a discarded draft was discarded", async () => {
-    const { thread } = await open("Noor Haddad");
-    const notice = stepNotice(withMessage("not_draft", "x", { status: "discarded" }), thread, "00000000-0000-4000-8000-00000000dead", null);
-    expect(notice).toEqual({ tone: "info", message: "Someone discarded this draft first." });
-  });
-
-  it("does not call an approved draft discarded when it fell out of the latest 200 entries", async () => {
-    const app = await demoApp();
-    const { thread: before } = await open("Noor Haddad", app);
-    const id = draft(before).id;
-    app.api.approveReplyElsewhere(id);
-    const reloaded = await app.api.getThread(before.id);
-    // I-3 returns the latest 200 entries: newer replies have pushed the approved one out.
-    const truncated: ThreadDetail = { ...reloaded, olderEntries: true, entries: reloaded.entries.filter((entry) => entry.type !== "reply" || entry.reply.id !== id) };
-    const error = withMessage("not_draft", "This reply is no longer a draft. Someone approved or discarded it first.", { status: "approved" });
-    expect(stepNotice(error, truncated, id, null)).toEqual({ tone: "info", message: "Someone already approved this draft. It is queued for delivery." });
-    // Without a status the conflict proves nothing either way.
-    expect(stepNotice(withMessage("not_draft", "This reply is no longer a draft. Someone approved or discarded it first."), truncated, id, null))
-      .toEqual({ tone: "danger", message: "This reply is no longer a draft. Someone approved or discarded it first. The thread was reloaded." });
-  });
-
-  it("uses the error's own message for anything else", () => {
-    const network = new ApiError("network", defaultMessage("network"));
-    expect(stepNotice(network, undefined, "x", null)).toEqual({ tone: "danger", message: defaultMessage("network") });
-  });
-});
-
-describe("focus after approve or discard", () => {
-  const entries = (ids: [string, "draft" | "approved"][]) => ids.map(([id, status]) => ({ type: "reply" as const, reply: { id, status } }));
-
-  it("lands on the approved reply", () => {
-    expect(focusAfterStep("approve", "a", entries([["a", "approved"], ["b", "draft"]]))).toEqual({ replyId: "a" });
-  });
-
-  it("lands on the next waiting draft after a discard, else on the messages", () => {
-    expect(focusAfterStep("discard", "a", entries([["b", "draft"], ["c", "approved"]]))).toEqual({ replyId: "b" });
-    expect(focusAfterStep("discard", "a", entries([["c", "approved"]]))).toBe("messages");
-  });
-
-  it("waits while the reloaded thread still shows the reply as a draft", () => {
-    expect(focusAfterStep("approve", "a", entries([["a", "draft"]]))).toBeNull();
-    expect(focusAfterStep("discard", "a", entries([["a", "draft"]]))).toBeNull();
-  });
-});
-
-describe("the composer", () => {
-  it("says an empty subject uses the business name, without naming any business", async () => {
-    const { html } = await open("Noor Haddad");
-    const form = html.slice(html.indexOf("<form"), html.indexOf("</form>"));
-    expect(form).not.toMatch(/Halden|Rowe|Jewel/);
-    expect(form).toContain("Leave it empty to use “Message from” and your business name.");
-    expect(form).toMatch(/id="reply-subject"[^>]*aria-describedby="reply-subject-help"|aria-describedby="reply-subject-help"[^>]*id="reply-subject"/);
-  });
-
-  it("asks for another reply when a draft is already waiting", async () => {
-    const { html } = await open("Noor Haddad");
-    expect(html).toContain("Write another reply to Noor Haddad");
-    const linnea = await open("Linnea Castellanos");
-    expect(linnea.html).toContain("Reply to Linnea Castellanos");
-    expect(linnea.html).not.toContain("Write another reply");
-  });
-
-  it("reddens the reply box when it is invalid", async () => {
-    const { html } = await open("Noor Haddad");
-    expect(html).toMatch(/<textarea[^>]*aria-invalid:shadow-\[inset_0_0_0_1px_var\(--danger\)\]/);
-  });
-
-  it("keeps Save draft on the right when it wraps under the help text", async () => {
-    const { html } = await open("Noor Haddad");
-    expect(tagBefore(html, "Save draft")).toContain("ml-auto");
-  });
-
-  it("ignores a submit while a save is pending, and an empty one right after a save", () => {
-    expect(composerSubmit({ body: "Hi", pending: true, justSaved: false })).toBe("ignore");
-    expect(composerSubmit({ body: "  ", pending: false, justSaved: true })).toBe("ignore");
-    expect(composerSubmit({ body: "  ", pending: false, justSaved: false })).toBe("empty");
-    expect(composerSubmit({ body: "Hi", pending: false, justSaved: true })).toBe("save");
-  });
-});
-
-describe("thread rows", () => {
-  it("wrap a long unbroken preview inside a column that cannot grow past the list", async () => {
-    const { html } = await open("Noor Haddad");
+describe("InboxView panes, draft actions, and composer", () => {
+  it("blocks no-email approve, styles Discard/composer/rows, formats past booking/chip/missing/error states", async () => {
+    const dash = await open("Dashiell Moreau"), ai = dash.html.indexOf("Approve and queue");
+    expect([dash.thread.email, /\sdisabled=""/.test(dash.html.slice(dash.html.lastIndexOf("<button", ai), ai))]).toEqual([null, true]);
+    expectHas(dash.html, ["Add an email address to the customer record to approve it."]);
+    expectLacks(dash.html, ["Approving queues it for delivery by email."]);
+    expect(dash.html).toMatch(new RegExp(`href="/customers/${dash.thread.contactId}"[^>]*>Open customer record<`));
+    const { html } = await open("Noor Haddad"), form = html.slice(html.indexOf("<form"), html.indexOf("</form>"));
+    expectHas(html, ["Approve and queue", "Write another reply to Noor Haddad"]);
+    expectLacks(html, ["Approve and send"]);
+    expect([tagBefore(html, "Discard"), tagBefore(html, "Save draft"), tagBefore(html, "Hi Noor"),
+      tagBefore(html, "Website requests, emails and your replies")]).toEqual([
+      expect.stringContaining("shadow-[inset_0_0_0_1px_var(--border-strong)]"), expect.stringContaining("ml-auto"),
+      expect.stringContaining("[overflow-wrap:anywhere]"), expect.stringContaining("hidden lg:inline")]);
     expect(html).toMatch(/<ul aria-label="Conversations" class="[^"]*grid-cols-1/);
-    expect(tagBefore(html, "Hi Noor")).toContain("[overflow-wrap:anywhere]");
-  });
-
-  it("mark the open conversation with a tint, leaving the outline ring to keyboard focus", async () => {
-    const { html } = await open("Noor Haddad");
-    const row = html.slice(html.lastIndexOf("<a", html.indexOf('aria-current="true"')), html.indexOf('aria-current="true"') + 200);
-    expect(row).toContain("bg-accent-tint");
-    expect(row).not.toContain("0_0_0_2px_var(--accent)");
-  });
-});
-
-describe("the conversation pane", () => {
-  it("keeps times, dates and phone numbers whole", async () => {
-    const { html } = await open("Marguerite Okafor");
-    expect(html).toMatch(/<span class="whitespace-nowrap">\+1 212 555 0142<\/span>/);
-    expect(html).toMatch(/<span class="whitespace-nowrap">\d{1,2}:\d{2} [AP]M<\/span>/);
-  });
-
-  it("gives the Website visitor chip an edge on the grey header", async () => {
-    const { html } = await open("M. Okafor");
-    expect(tagBefore(html, "Website visitor").length).toBeGreaterThan(0);
-    const chip = html.slice(html.lastIndexOf('<span class="', html.indexOf("Website visitor")), html.indexOf("Website visitor"));
-    expect(chip).toContain("shadow-[inset_0_0_0_1px_var(--border)]");
-  });
-
-  it("marks a booking that has passed as past", async () => {
-    // Marguerite's request booked a time that is already over in the seed.
-    const { html, thread } = await open("Marguerite Okafor");
-    const booking = thread.entries.find((entry) => entry.type === "request" && entry.booking)!;
-    expect(booking.type === "request" && Date.parse(booking.booking!.startsAt) < Date.now()).toBe(true);
-    expect(html).toContain(">Past<");
-    expect(html).not.toContain("Booked Showroom for");
-  });
-
-  it("hides the page description on a phone while a conversation is open", async () => {
-    const { html } = await open("Noor Haddad");
-    expect(tagBefore(html, "Website requests, emails and your replies")).toContain("hidden lg:inline");
-  });
-
-  it("shows a missing conversation on the grey panel without a second way back", async () => {
-    const app = await demoApp();
-    await seeded(app);
-    const id = "c_00000000-0000-4000-8000-000000000000";
-    const query = app.queryClient.getQueryCache().build(app.queryClient, { queryKey: app.keys.thread(id) });
-    query.setState({ status: "error", error: await app.api.getThread(id).then(() => null, (error: unknown) => error as Error), fetchStatus: "idle" });
-    const html = app.render(h(InboxView, { selectedId: id }));
-    expect(html).toContain("We could not find that conversation.");
-    expect(html).not.toContain("Back to all conversations");
-    expect(html).toMatch(/<div class="tray[^"]*"[^>]*><div role="alert"/);
-  });
-
-  it("says the list could not load instead of asking to pick a conversation", async () => {
-    const app = await demoApp();
-    const query = app.queryClient.getQueryCache().build(app.queryClient, { queryKey: app.keys.threads });
-    query.setState({ status: "error", error: new ApiError("network", defaultMessage("network")), fetchStatus: "idle" });
-    const html = app.render(h(InboxView, { selectedId: null }));
-    expect(html).not.toContain("Pick a conversation");
-    expect(html).toContain("Conversations show here once they load.");
-  });
-});
-
-describe("reply states", () => {
-  it("draw a sent reply apart from a queued one", () => {
+    expect(html).toMatch(/<textarea[^>]*aria-invalid:shadow-\[inset_0_0_0_1px_var\(--danger\)\]/);
+    expectLacks(form, [/Halden|Rowe|Jewel/]);
+    expect(form).toMatch(/Leave it empty to use “Message from” and your business name\./);
+    expect(form).toMatch(/id="reply-subject"[^>]*aria-describedby="reply-subject-help"/);
+    const active = html.slice(html.lastIndexOf("<a", html.indexOf('aria-current="true"')), html.indexOf('aria-current="true"') + 200);
+    expectHas(active, ["bg-accent-tint"]); expectLacks(active, ["0_0_0_2px_var(--accent)"]);
+    const linnea = await open("Linnea Castellanos"), marg = await open("Marguerite Okafor"), vis = await open("M. Okafor");
+    const bk = marg.thread.entries.find((e) => e.type === "request" && e.booking)!;
+    expectHas(linnea.html, ["Reply to Linnea Castellanos"]); expectLacks(linnea.html, ["Write another reply"]);
     expect(REPLY_STATUS.sent.tone).not.toBe(REPLY_STATUS.approved.tone);
+    expect(marg.html).toMatch(/<span class="whitespace-nowrap">\+1 212 555 0142<\/span>/);
+    expect(marg.html).toMatch(/<span class="whitespace-nowrap">\d{1,2}:\d{2} [AP]M<\/span>/);
+    expect(bk.type === "request" && Date.parse(bk.booking!.startsAt) < Date.now()).toBe(true);
+    expectHas(marg.html, [">Past<"]); expectLacks(marg.html, ["Booked Showroom for"]);
+    expect(vis.html.slice(vis.html.lastIndexOf('<span class="', vis.html.indexOf("Website visitor")), vis.html.indexOf("Website visitor")))
+      .toContain("shadow-[inset_0_0_0_1px_var(--border)]");
+    const app = await demoApp(); await seeded(app);
+    const missingId = "c_00000000-0000-4000-8000-000000000000";
+    failQuery(app.queryClient, app.keys.thread(missingId),
+      (await app.api.getThread(missingId).then(() => null, (e: unknown) => e as Error))!);
+    const missing = app.render(h(InboxView, { selectedId: missingId }));
+    expectHas(missing, ["We could not find that conversation."]); expectLacks(missing, ["Back to all conversations"]);
+    expect(missing).toMatch(/<div class="tray[^"]*"[^>]*><div role="alert"/);
+    const errApp = await demoApp();
+    failQuery(errApp.queryClient, errApp.keys.threads, new ApiError("network", defaultMessage("network")));
+    const listErr = errApp.render(h(InboxView, { selectedId: null }));
+    expectLacks(listErr, ["Pick a conversation"]); expectHas(listErr, ["Conversations show here once they load."]);
   });
+
+  it("gates Approve by role, offers redraft recovery (A-16), and never calls approved sent", () => {
+    const reply: ReplyRecord = { id: "e7f9a1b3-5c7d-4e9f-8a1b-000000000001", tenantId: TENANT_ID, contactId: CONTACT_ID,
+      channel: "email", subject: "Hello", body: "Hi", status: "draft",
+      draftedBy: { userId: uid(2, "9a1b3c5d-7e9f-4a1b-8c2d"), email: "staff@example.com" },
+      createdAt: "2026-10-20T12:00:00.000Z", approvedBy: null, approvedAt: null, discardedAt: null, settledAt: null, deliveryReason: null };
+    const r = (role: "owner" | "staff") => stripComments(renderToString(h(DraftActions, { reply,
+      canApprove: roleCan(role, APPROVE_REPLIES), canDiscard: roleCan(role, "inbox.drafts"), busy: false, onStep: () => undefined })));
+    expectHas(r("owner"), ["Approve and queue", ">Discard<", "Approving queues it for delivery by email."]);
+    expect(r("owner")).toMatch(/aria-describedby="draft-note-e7f9a1b3-5c7d-4e9f-8a1b-000000000001"/);
+    expect([ROLE_PERMISSIONS.staff.includes(APPROVE_REPLIES), ROLE_PERMISSIONS.owner.includes(APPROVE_REPLIES)]).toEqual([false, true]);
+    expectLacks(r("staff"), ["Approve and queue"]);
+    expectHas(r("staff"), [">Discard<", "Waiting for an owner to approve it before it is queued to send."]);
+    const redraft = stripComments(renderToString(h(RedraftAction, { busy: false, onRedraft: () => undefined })));
+    expectHas(redraft, ["Draft again for the new address"]); expectLacks(redraft, ['disabled=""']);
+    expect(renderToString(h(RedraftAction, { busy: true, onRedraft: () => undefined }))).toContain('disabled=""');
+    expectHas(renderToString(h(RedraftAction, { busy: false, onRedraft: () => undefined, noEmailRecord: "/customers/x" })),
+      ['disabled=""', 'href="/customers/x"']);
+    expect([REPLY_STATUS.approved.label, /queued for delivery/.test(QUEUED_MESSAGE), /\bsent\b/i.test(QUEUED_MESSAGE)])
+      .toEqual(["Approved and queued", true, false]);
+  });
+});
+
+describe("stepNotice, focusAfterStep, and composerSubmit", () => {
+  it("reports reload, approver, discarded, truncated (I-3), and default errors", async () => {
+    const dash = await open("Dashiell Moreau"), dId = draftOf(dash.thread).id;
+    const app = await demoApp(), { thread: before } = await open("Noor Haddad", app), id = draftOf(before).id;
+    app.api.approveReplyElsewhere(id);
+    const after = await app.api.getThread(before.id), byOther = sn("not_draft", "No longer a draft.", after, id);
+    const trunc: ThreadDetail = { ...after, olderEntries: true,
+      entries: after.entries.filter((e) => e.type !== "reply" || e.reply.id !== id) };
+    expect([sn("no_email", "Add one.", dash.thread, dId).message.includes("reloaded"),
+      sn("approved_by_other", "Another owner already approved this reply.", dash.thread, dId).message,
+      sn("not_draft", "This reply is no longer a draft.", before, id),
+      sn("not_draft", "x", before, "00000000-0000-4000-8000-00000000dead", { status: "discarded" }),
+      byOther.tone, /^Already approved by .+@.+\. It is queued for delivery\.$/.test(byOther.message),
+      sn("not_draft", "x", trunc, id, { status: "approved" }), sn("not_draft", "Gone.", trunc, id),
+      stepNotice(new ApiError("network", defaultMessage("network")), undefined, "x", null)]).toEqual([
+      false, "Another owner already approved this reply. The thread was reloaded.",
+      { tone: "danger", message: "This reply is no longer a draft. The thread was reloaded." },
+      { tone: "info", message: "Someone discarded this draft first." }, "info", true,
+      { tone: "info", message: "Someone already approved this draft. It is queued for delivery." },
+      { tone: "danger", message: "Gone. The thread was reloaded." }, { tone: "danger", message: defaultMessage("network") }]);
+  });
+
+  it.each([
+    ["approve", "a", [["a", "approved"], ["b", "draft"]], { replyId: "a" }],
+    ["discard", "a", [["b", "draft"], ["c", "approved"]], { replyId: "b" }],
+    ["discard", "a", [["c", "approved"]], "messages"], ["approve", "a", [["a", "draft"]], null], ["discard", "a", [["a", "draft"]], null],
+  ] as const)("focusAfterStep(%s, %s)", (action, id, rows, exp) => {
+    expect(focusAfterStep(action, id, rows.map(([rid, status]) => ({ type: "reply" as const, reply: { id: rid, status } })))).toEqual(exp);
+  });
+
+  it.each([
+    [{ body: "Hi", pending: true, justSaved: false }, "ignore"], [{ body: "  ", pending: false, justSaved: true }, "ignore"],
+    [{ body: "  ", pending: false, justSaved: false }, "empty"], [{ body: "Hi", pending: false, justSaved: true }, "save"],
+  ] as const)("composerSubmit %j -> %s", (input, expected) => expect(composerSubmit(input)).toBe(expected));
 });
 
 describe("a sender thread (inbound-email.md IE-21, slice 1)", () => {
@@ -244,28 +141,20 @@ describe("a sender thread (inbound-email.md IE-21, slice 1)", () => {
     name: "pat.guest@example.org", email: "pat.guest@example.org", preview: "Question about my booking",
     lastActivityAt: "2026-10-19T08:00:00.000Z", needsReply: false, needsReview: true, drafts: 0, phone: null, olderEntries: false,
     entries: [
-      { type: "email", id: "00000000-0000-4000-8000-0000000000a1", at: "2026-10-19T07:00:00.000Z", fromAddress: "pat.guest@example.org", fromName: null, subject: "Question about my booking", contentPending: true },
-      { type: "email", id: "00000000-0000-4000-8000-0000000000a2", at: "2026-10-19T08:00:00.000Z", fromAddress: "pat.guest@example.org", fromName: "Pat Guest", subject: null, contentPending: false },
+      { type: "email", id: "00000000-0000-4000-8000-0000000000a1", at: "2026-10-19T07:00:00.000Z",
+        fromAddress: "pat.guest@example.org", fromName: null, subject: "Question about my booking", contentPending: true },
+      { type: "email", id: "00000000-0000-4000-8000-0000000000a2", at: "2026-10-19T08:00:00.000Z",
+        fromAddress: "pat.guest@example.org", fromName: "Pat Guest", subject: null, contentPending: false },
     ],
   };
 
-  it("shows each email's metadata, says the text is not shown yet, and offers no composer", async () => {
-    const app = await demoApp();
-    await seeded(app);
+  it("shows metadata only without composer and leaves focus to replies", async () => {
+    const app = await demoApp(); await seeded(app);
     app.queryClient.setQueryData(app.keys.thread(sender.id), sender);
     const html = app.render(h(InboxView, { selectedId: sender.id }));
-    expect(html).toContain('data-thread-kind="sender"');
-    expect(html).toContain(">Email sender<");
-    expect(html.match(/data-entry="email"/g)).toHaveLength(2);
-    expect(html).toContain("Question about my booking");
-    expect(html).toContain("No subject");
-    expect(html.match(/The message text is not shown yet\./g)).toHaveLength(1);
-    expect(html).toContain("Pat Guest, ");
-    expect(html).toContain('data-testid="sender-notice"');
-    expect(html).not.toContain("Save draft");
-  });
-
-  it("leaves focus handling to replies only", () => {
-    expect(focusAfterStep("discard", "x", sender.entries)).toBe("messages");
+    expectHas(html, ['data-thread-kind="sender"', ">Email sender<", "Question about my booking", "No subject", "Pat Guest, ",
+      'data-testid="sender-notice"']);
+    expect([html.match(/data-entry="email"/g)?.length, html.match(/The message text is not shown yet\./g)?.length,
+      html.includes("Save draft"), focusAfterStep("discard", "x", sender.entries)]).toEqual([2, 1, false, "messages"]);
   });
 });

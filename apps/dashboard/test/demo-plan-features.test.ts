@@ -1,85 +1,50 @@
-// The demo plan page reads its feature switches from the demo agents with the rules the API uses (plans.md PL-26):
-// the gate's first stop reason and the template approval, ordered by `planFeatureSwitch`. The demo has no runners, so
-// none is ever "not running"; text back is off because the demo has no voice number.
+// Demo plan feature switches (plans.md PL-26, agents.md G-15).
 import { describe, expect, it } from "vitest";
-import { createDemoAdapter } from "../src/lib/api/demo/adapter";
+import { type DemoWithClock, makeDemo, mkKeys } from "./fixture-kit";
 
-// Wednesday 2026-10-21, 15:00 in New York: outside the default quiet hours.
-const NOW = new Date("2026-10-21T19:00:00.000Z");
-let ids = 0;
-let keys = 0;
-const key = () => ({ idempotencyKey: `plan-key-${++keys}` });
-const adapter = (now = NOW) => createDemoAdapter({ clock: { now: () => now }, newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}` });
-const states = async (api: ReturnType<typeof adapter>) =>
-  Object.fromEntries((await api.getBillingPlan()).features!.map((feature) => [feature.kind, feature.offReason ?? feature.state]));
-const settings = async (api: ReturnType<typeof adapter>, kind: "appointment_reminder" | "review_request") => {
-  const status = await api.getAgentKindStatus(kind);
-  return { ...status.settings, expectedRevision: status.revision };
+const [NOW, REM, key] = [new Date("2026-10-21T19:00:00.000Z"), "appointment_reminder" as const, mkKeys("plan")];
+const states = async (api: DemoWithClock) =>
+  Object.fromEntries((await api.getBillingPlan()).features!.map((f) => [f.kind, f.offReason ?? f.state]));
+const setRem = async (api: DemoWithClock, over: Record<string, unknown>) => {
+  const s = await api.getAgentKindStatus(REM);
+  return api.updateAgentKindSettings(REM, { ...s.settings, ...over, expectedRevision: s.revision }, key());
+};
+const WORDING = {
+  channel: "email" as const, subject: "See you soon at {business_name}",
+  body: "Hi {customer_first_name}, your appointment is {booking_start_local}. Change it at {booking_link}.", timingHours: 24,
 };
 
 describe("demo plan features", () => {
-  it("shows a message kind as off until its agent is on, and as waiting for approval until its wording is approved", async () => {
-    const api = adapter();
-    // The demo's follow-up agent starts on; the two message kinds start off.
-    expect(await states(api)).toEqual({ appointment_reminder: "disabled", review_request: "disabled", inquiry_followup: "included" });
-
-    await api.updateAgentKindSettings("appointment_reminder", { ...(await settings(api, "appointment_reminder")), enabled: true }, key());
-    // On, but with no wording nobody approved: a run would stop at `template_not_approved`.
-    expect(await states(api)).toMatchObject({ appointment_reminder: "not_approved" });
-
-    const state = await api.createTemplateRevision("appointment_reminder", {
-      expectedRevision: 0, channel: "email", subject: "See you soon at {business_name}",
-      body: "Hi {customer_first_name}, your appointment is {booking_start_local}. Change it at {booking_link}.", timingHours: 24,
+  it("tracks disabled -> not_approved -> included -> not_approved, kill, quiet hours, and zero budget (G-15)", async () => {
+    const api = makeDemo(NOW);
+    expect((await api.getBillingPlan()).features!.some((f) => f.kind === "missed_call_textback")).toBe(false);
+    expect(await states(api)).toEqual({ [REM]: "disabled", review_request: "disabled", inquiry_followup: "included" });
+    await setRem(api, { enabled: true });
+    expect(await states(api)).toMatchObject({ [REM]: "not_approved" });
+    const rev1 = await api.createTemplateRevision(REM, { expectedRevision: 0, ...WORDING }, key());
+    expect(await states(api)).toMatchObject({ [REM]: "not_approved" });
+    await api.approveTemplate(REM, { revision: 1, contentDigest: rev1.revisions[0]!.contentDigest }, key());
+    expect(await states(api)).toMatchObject({ [REM]: "included", review_request: "disabled" });
+    await api.createTemplateRevision(REM, {
+      expectedRevision: 1, ...WORDING, body: "Hi {customer_first_name}, see you {booking_start_local}: {booking_link}", timingHours: 6,
     }, key());
-    expect(await states(api)).toMatchObject({ appointment_reminder: "not_approved" });
-    await api.approveTemplate("appointment_reminder", { revision: 1, contentDigest: state.revisions[0]!.contentDigest }, key());
-    expect(await states(api)).toMatchObject({ appointment_reminder: "included", review_request: "disabled" });
+    expect(await states(api)).toMatchObject({ [REM]: "not_approved" });
 
-    // A new revision ends the approval, so the line goes back to waiting.
-    await api.createTemplateRevision("appointment_reminder", {
-      expectedRevision: 1, channel: "email", subject: "See you soon at {business_name}", body: "Hi {customer_first_name}, see you {booking_start_local}: {booking_link}", timingHours: 6,
-    }, key());
-    expect(await states(api)).toMatchObject({ appointment_reminder: "not_approved" });
-  });
-
-  it("follows support's pause and the quiet hours, as the runners' gate does", async () => {
-    const api = adapter();
-    const followUp = await api.getFollowUpStatus();
-    await api.updateFollowUpSettings({ ...followUp.settings, enabled: true, expectedRevision: followUp.revision }, key());
+    const fu = await api.getFollowUpStatus();
+    await api.updateFollowUpSettings({ ...fu.settings, enabled: true, expectedRevision: fu.revision }, key());
     expect(await states(api)).toMatchObject({ inquiry_followup: "included" });
     api.setGlobalAgentKill(true);
-    expect(Object.values(await states(api)).every((state) => state === "paused")).toBe(true);
+    expect(Object.values(await states(api)).every((s) => s === "paused")).toBe(true);
     api.setGlobalAgentKill(false);
-    // Quiet hours are open at 03:00 New York time.
-    const night = adapter(new Date("2026-10-21T07:00:00.000Z"));
-    const status = await night.getFollowUpStatus();
-    await night.updateFollowUpSettings({ ...status.settings, enabled: true, expectedRevision: status.revision }, key());
+    const rev2 = await api.getTemplate(REM);
+    await api.approveTemplate(REM, { revision: 2, contentDigest: rev2.revisions[0]!.contentDigest }, key());
+    await setRem(api, { maxCostMicrosPerDay: 0 });
+    expect(await states(api)).toMatchObject({ inquiry_followup: "included", [REM]: "included" });
+    expect((await api.startKindRun(REM, key())).stopReason).toBeNull();
+
+    const night = makeDemo(new Date("2026-10-21T07:00:00.000Z")); // 03:00 NY
+    const ns = await night.getFollowUpStatus();
+    await night.updateFollowUpSettings({ ...ns.settings, enabled: true, expectedRevision: ns.revision }, key());
     expect(await states(night)).toMatchObject({ inquiry_followup: "quiet_hours" });
-  });
-
-  it("lets a zero AI budget leave a message kind on: it makes no model call (agents.md G-15)", async () => {
-    const api = adapter();
-    const followUp = await api.getFollowUpStatus();
-    await api.updateFollowUpSettings({ ...followUp.settings, enabled: true, expectedRevision: followUp.revision }, key());
-    const reminder = await settings(api, "appointment_reminder");
-    await api.updateAgentKindSettings("appointment_reminder", { ...reminder, enabled: true }, key());
-    const state = await api.createTemplateRevision("appointment_reminder", {
-      expectedRevision: 0, channel: "email", subject: "See you soon at {business_name}",
-      body: "Hi {customer_first_name}, your appointment is {booking_start_local}. Change it at {booking_link}.", timingHours: 24,
-    }, key());
-    await api.approveTemplate("appointment_reminder", { revision: 1, contentDigest: state.revisions[0]!.contentDigest }, key());
-    expect(await states(api)).toMatchObject({ inquiry_followup: "included", appointment_reminder: "included" });
-
-    // The demo's follow-up has a fixed cap; a message kind's budget is its own setting.
-    const current = await settings(api, "appointment_reminder");
-    await api.updateAgentKindSettings("appointment_reminder", { ...current, maxCostMicrosPerDay: 0 }, key());
-    expect(await states(api)).toMatchObject({ inquiry_followup: "included", appointment_reminder: "included" });
-    // The demo runner agrees with the page: a run for the zero-budget kind is not stopped by the budget.
-    expect((await api.startKindRun("appointment_reminder", key())).stopReason).toBeNull();
-  });
-
-  it("keeps missed-call text back off: the demo has no voice number", async () => {
-    const plan = await adapter().getBillingPlan();
-    expect(plan.features!.some((feature) => feature.kind === "missed_call_textback")).toBe(false);
   });
 });

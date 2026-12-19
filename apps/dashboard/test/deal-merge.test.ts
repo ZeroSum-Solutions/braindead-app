@@ -9,17 +9,12 @@ const deal = (id: string, revision: number, stageId: string): DealRecord => ({
 });
 
 describe("preferNewerDeals", () => {
-  it("keeps a moved deal when a refetch that left before the move lands after it", () => {
-    const afterMove = completeList([deal("a", 3, "won"), deal("b", 1, "new")]);
-    const lateRefetch = completeList([deal("a", 2, "quoted"), deal("b", 1, "new")]);
-    const merged = preferNewerDeals(afterMove, lateRefetch);
-    expect(merged.items.map((item) => [item.id, item.revision, item.stageId])).toEqual([["a", 3, "won"], ["b", 1, "new"]]);
-  });
-
-  it("takes newer revisions, new deals and dropped deals from the server", () => {
-    const held = completeList([deal("a", 2, "quoted"), deal("gone", 1, "new")]);
+  it("keeps newer moved deals and accepts newer/added/dropped server rows", () => {
+    const after = completeList([deal("a", 3, "won"), deal("b", 1, "new")]);
+    const late = completeList([deal("a", 2, "quoted"), deal("b", 1, "new")]);
+    expect(preferNewerDeals(after, late).items.map((i) => [i.id, i.revision, i.stageId])).toEqual([["a", 3, "won"], ["b", 1, "new"]]);
     const fresh = { items: [deal("a", 4, "lost"), deal("c", 1, "new")], incomplete: true, loaded: 2 };
-    expect(preferNewerDeals(held, fresh)).toEqual(fresh);
+    expect(preferNewerDeals(completeList([deal("a", 2, "quoted"), deal("gone", 1, "new")]), fresh)).toEqual(fresh);
     expect(preferNewerDeals(undefined, fresh)).toBe(fresh);
   });
 });

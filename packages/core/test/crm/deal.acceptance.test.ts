@@ -16,182 +16,118 @@ const T1 = "2026-10-01T08:00:00.000Z";
 
 beforeAll(async () => {
   h = await createHarness();
-  a = h.fixture.a.tenantId;
-  b = h.fixture.b.tenantId;
-  pipe = await h.seedPipeline(a);
-  otherPipe = await h.seedPipeline(a);
-  const contact = await createOrFindContact(contactCommand(a, { email: "deal@example.test" }), h.ctx(a));
-  contactId = contact.result.contact.id;
+  [a, b] = [h.fixture.a.tenantId, h.fixture.b.tenantId];
+  [pipe, otherPipe] = [await h.seedPipeline(a), await h.seedPipeline(a)];
+  contactId = (await createOrFindContact(contactCommand(a, { email: "deal@example.test" }), h.ctx(a))).result.contact.id;
   const bPipe = await h.seedPipeline(b);
-  const bContact = await createOrFindContact(contactCommand(b, { email: "deal@example.test" }), h.ctx(b));
-  foreign = { ...bPipe, contactId: bContact.result.contact.id };
+  const bContact = (await createOrFindContact(contactCommand(b, { email: "deal@example.test" }), h.ctx(b))).result.contact.id;
+  foreign = { ...bPipe, contactId: bContact };
 });
 afterAll(async () => { await h?.close(); });
 
 const newDeal = async (now = T1) => (await createDeal(dealCommand(a, {
   contactId, pipelineId: pipe.pipelineId, stageId: pipe.stages[0], title: "Consult",
 }), h.ctx(a, now))).result;
-
 const readDeal = (id: string) => h.fixture.service(async (tx) => (await tx.query(
-  "SELECT stage_id, revision::integer AS revision, updated_at FROM crm_deals WHERE tenant_id=$1 AND id=$2", [a, id])).rows[0]);
+  "SELECT stage_id,revision::integer AS revision,updated_at FROM crm_deals WHERE tenant_id=$1 AND id=$2", [a, id])).rows[0]);
 
-describe("deal creation", () => {
-  it("C-13: inserts revision 1 with injected timestamps; several deals per contact", async () => {
+describe("deal creation, clock range, and stage moves", () => {
+  it("C-1/C-13/C-18: creates revision 1, rejects wrong-pipeline/foreign/duplicate IDs, frees foreign ID", async () => {
     const deal = await newDeal(NOW);
-    expect(deal).toMatchObject({ tenantId: a, contactId, pipelineId: pipe.pipelineId, stageId: pipe.stages[0], revision: 1, createdAt: NOW, updatedAt: NOW });
+    expect(deal).toMatchObject({
+      tenantId: a, contactId, pipelineId: pipe.pipelineId, stageId: pipe.stages[0], revision: 1, createdAt: NOW, updatedAt: NOW,
+    });
     expect((await newDeal()).id).not.toBe(deal.id);
-  });
-
-  it("C-13: an owned stage from another pipeline is ValidationFailed", async () => {
-    const error = await rejection(createDeal(dealCommand(a, {
+    expect(await rejection(createDeal(dealCommand(a, {
       contactId, pipelineId: pipe.pipelineId, stageId: otherPipe.stages[0], title: "Bad",
-    }), h.ctx(a)));
-    expect(error).toBeInstanceOf(ValidationFailed);
-  });
-
-  it("C-1/C-13: foreign parents are TenantDenied, even with a wrong-pipeline stage", async () => {
+    }), h.ctx(a)))).toBeInstanceOf(ValidationFailed);
     for (const payload of [
       { contactId: foreign.contactId, pipelineId: pipe.pipelineId, stageId: pipe.stages[0] },
       { contactId, pipelineId: foreign.pipelineId, stageId: foreign.stages[0] },
       { contactId, pipelineId: pipe.pipelineId, stageId: foreign.stages[0] },
       { contactId: foreign.contactId, pipelineId: pipe.pipelineId, stageId: otherPipe.stages[0] },
       { contactId: randomUUID(), pipelineId: pipe.pipelineId, stageId: pipe.stages[0] },
-    ]) {
-      const error = await rejection(createDeal(dealCommand(a, { ...payload, title: "X" }), h.ctx(a)));
-      expect(error).toBeInstanceOf(TenantDenied);
-    }
-  });
-
-  it("C-13/C-18: reusing an owned deal ID is id_in_use; an ID used only in another tenant is free", async () => {
-    const deal = await newDeal();
-    const error = await rejection(createDeal(dealCommand(a, {
+    ]) expect(await rejection(createDeal(dealCommand(a, { ...payload, title: "X" }), h.ctx(a)))).toBeInstanceOf(TenantDenied);
+    expect(await rejection(createDeal(dealCommand(a, {
       dealId: deal.id, contactId, pipelineId: pipe.pipelineId, stageId: pipe.stages[0], title: "Again",
-    }), h.ctx(a)));
-    expect(error).toMatchObject({ code: "Conflict", details: { reason: "id_in_use" } });
-    const inB = await createDeal(dealCommand(b, {
+    }), h.ctx(a)))).toMatchObject({ code: "Conflict", details: { reason: "id_in_use" } });
+    expect((await createDeal(dealCommand(b, {
       dealId: deal.id, contactId: foreign.contactId, pipelineId: foreign.pipelineId, stageId: foreign.stages[0], title: "B",
-    }), h.ctx(b));
-    expect(inB.result).toMatchObject({ id: deal.id, tenantId: b, revision: 1 });
+    }), h.ctx(b))).result).toMatchObject({ id: deal.id, tenantId: b, revision: 1 });
   });
-});
 
-describe("deal clock range", () => {
-  it("a year-0001 clock creates and moves a deal with exact timestamps under a non-UTC time zone", async () => {
-    const clock = "0001-01-01T00:00:00.000Z";
+  it("enforces UTC year 0001-9999 clock range across create, move, and details under LA timezone", async () => {
+    const clk = "0001-01-01T00:00:00.000Z";
+    const pId = pipe.pipelineId;
     await inLosAngeles(h.database, async (db) => {
-      const deal = (await createDeal(dealCommand(a, {
-        contactId, pipelineId: pipe.pipelineId, stageId: pipe.stages[0], title: "Ancient",
-      }), h.ctx(a, clock, db))).result;
-      expect(deal).toMatchObject({ createdAt: clock, updatedAt: clock });
-      const moved = (await moveDealStage(moveCommand(a, {
-        dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 1,
-      }), h.ctx(a, clock, db))).result;
-      expect(moved).toMatchObject({ revision: 2, createdAt: clock, updatedAt: clock });
-      const detailed = (await setDealDetails(detailsCommand(a, {
-        dealId: deal.id, expectedRevision: 2, value: { amountMinor: 500, currency: "USD" }, leadSource: null,
-      }), h.ctx(a, clock, db))).result;
-      expect(detailed).toMatchObject({ revision: 3, createdAt: clock, updatedAt: clock });
+      const d = (await createDeal(dealCommand(a, { contactId, pipelineId: pId, stageId: pipe.stages[0], title: "Old" }),
+        h.ctx(a, clk, db))).result;
+      expect(d).toMatchObject({ createdAt: clk, updatedAt: clk });
+      const mv = moveCommand(a, { dealId: d.id, pipelineId: pId, stageId: pipe.stages[1], expectedRevision: 1 });
+      expect((await moveDealStage(mv, h.ctx(a, clk, db))).result).toMatchObject({ revision: 2, createdAt: clk, updatedAt: clk });
+      const dt = detailsCommand(a, { dealId: d.id, expectedRevision: 2, value: { amountMinor: 500, currency: "USD" }, leadSource: null });
+      expect((await setDealDetails(dt, h.ctx(a, clk, db))).result).toMatchObject({ revision: 3, createdAt: clk, updatedAt: clk });
     });
-  });
-
-  it("a clock outside UTC years 0001-9999 is ValidationFailed and writes nothing", async () => {
     const deal = await newDeal();
-    const counts = async () => Promise.all((["actions", "crm_deals"] as const).map((table) => h.count(table, a)));
-    const before = await counts();
-    for (const clock of ["0000-06-01T00:00:00.000Z", "+010000-01-01T00:00:00.000Z"]) {
-      expect(await rejection(createDeal(dealCommand(a, {
-        contactId, pipelineId: pipe.pipelineId, stageId: pipe.stages[0], title: "Out of range",
-      }), h.ctx(a, clock)))).toBeInstanceOf(ValidationFailed);
-      expect(await rejection(moveDealStage(moveCommand(a, {
-        dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 1,
-      }), h.ctx(a, clock)))).toBeInstanceOf(ValidationFailed);
-      expect(await rejection(setDealDetails(detailsCommand(a, {
-        dealId: deal.id, expectedRevision: 1, value: null, leadSource: null,
-      }), h.ctx(a, clock)))).toBeInstanceOf(ValidationFailed);
+    const before = [await h.count("actions", a), await h.count("crm_deals", a)];
+    for (const bad of ["0000-06-01T00:00:00.000Z", "+010000-01-01T00:00:00.000Z"]) {
+      for (const fn of [
+        () => createDeal(dealCommand(a, { contactId, pipelineId: pId, stageId: pipe.stages[0], title: "Bad" }), h.ctx(a, bad)),
+        () => moveDealStage(moveCommand(a, { dealId: deal.id, pipelineId: pId, stageId: pipe.stages[1], expectedRevision: 1 }),
+          h.ctx(a, bad)),
+        () => setDealDetails(detailsCommand(a, { dealId: deal.id, expectedRevision: 1, value: null, leadSource: null }), h.ctx(a, bad)),
+      ]) expect(await rejection(fn())).toBeInstanceOf(ValidationFailed);
     }
-    expect(await counts()).toEqual(before);
-    expect(await readDeal(deal.id)).toMatchObject({ revision: 1 });
-  });
-});
-
-describe("deal stage moves", () => {
-  it("C-14/C-15: a move increments revision by one, even to the same stage", async () => {
-    const deal = await newDeal();
-    const moved = await moveDealStage(moveCommand(a, {
-      dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 1,
-    }), h.ctx(a, NOW));
-    expect(moved.result).toEqual({ ...deal, stageId: pipe.stages[1], revision: 2, updatedAt: NOW });
-    const same = await moveDealStage(moveCommand(a, {
-      dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 2,
-    }), h.ctx(a, NOW));
-    expect(same.result.revision).toBe(3);
+    expect([await h.count("actions", a), await h.count("crm_deals", a), (await readDeal(deal.id))!.revision]).toEqual([...before, 1]);
   });
 
-  it("C-14/C-19: a stale move raises typed Conflict and leaves the deal and history unchanged", async () => {
-    const deal = await newDeal();
-    await moveDealStage(moveCommand(a, { dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 1 }), h.ctx(a, NOW));
-    const before = await readDeal(deal.id);
-    const actions = await h.count("actions", a);
-    const outbox = await h.count("outbox", a);
-    const error = await rejection(moveDealStage(moveCommand(a, {
-      dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[0], expectedRevision: 1,
-    }), h.ctx(a, "2026-10-20T08:00:00.000Z")));
-    expect(error).toBeInstanceOf(Conflict);
-    expect(error).toMatchObject({ code: "Conflict", details: { reason: "stale_revision", currentRevision: 2 } });
-    expect(await readDeal(deal.id)).toEqual(before);
-    expect(before).toMatchObject({ stage_id: pipe.stages[1], revision: 2 });
-    expect(await h.count("actions", a)).toBe(actions);
-    expect(await h.count("outbox", a)).toBe(outbox);
-  });
-
-  it("C-14/C-15: wrong pipeline (even when stale) is ValidationFailed; foreign deal or stage is TenantDenied", async () => {
-    const deal = await newDeal();
-    expect(await rejection(moveDealStage(moveCommand(a, {
-      dealId: deal.id, pipelineId: otherPipe.pipelineId, stageId: otherPipe.stages[1], expectedRevision: 5,
-    }), h.ctx(a)))).toBeInstanceOf(ValidationFailed);
-    expect(await rejection(moveDealStage(moveCommand(a, {
-      dealId: deal.id, pipelineId: pipe.pipelineId, stageId: otherPipe.stages[1], expectedRevision: 1,
-    }), h.ctx(a)))).toBeInstanceOf(ValidationFailed);
-    expect(await rejection(moveDealStage(moveCommand(a, {
-      dealId: deal.id, pipelineId: pipe.pipelineId, stageId: foreign.stages[1], expectedRevision: 5,
-    }), h.ctx(a)))).toBeInstanceOf(TenantDenied);
-    const error = await rejection(moveDealStage(moveCommand(b, {
-      dealId: deal.id, pipelineId: foreign.pipelineId, stageId: foreign.stages[1], expectedRevision: 1,
-    }), h.ctx(b)));
-    expect(error).toBeInstanceOf(TenantDenied);
-    expect(error).not.toHaveProperty("details.currentRevision");
-    expect((await readDeal(deal.id))!.revision).toBe(1);
-  });
-
-  it("C-16: of two concurrent moves from one revision, exactly one commits", async () => {
-    const deal = await newDeal();
-    const settled = await Promise.allSettled([pipe.stages[1], pipe.stages[0]].map((stageId) =>
-      moveDealStage(moveCommand(a, { dealId: deal.id, pipelineId: pipe.pipelineId, stageId, expectedRevision: 1 }), h.ctx(a))));
-    const ok = settled.filter((s) => s.status === "fulfilled");
-    const failed = settled.filter((s): s is PromiseRejectedResult => s.status === "rejected");
-    expect(ok).toHaveLength(1);
-    expect(failed).toHaveLength(1);
-    expect(failed[0]!.reason).toMatchObject({ code: "Conflict", details: { reason: "stale_revision", currentRevision: 2 } });
-    expect((await readDeal(deal.id))!.revision).toBe(2);
-  });
-
-  it("C-16: an exact replay returns its original revision after later moves", async () => {
+  it("C-14/C-15/C-16/C-19: increments revision, refuses stale/wrong/foreign moves, handles race, replay, and safe-int cap", async () => {
     const deal = await newDeal();
     const ctx = h.ctx(a);
-    const command = moveCommand(a, { dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 1 });
-    const first = await moveDealStage(command, ctx);
-    await moveDealStage(moveCommand(a, { dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[0], expectedRevision: 2 }), ctx);
-    expect(await moveDealStage(command, ctx)).toEqual(first);
-    expect(first.result.revision).toBe(2);
-    expect((await readDeal(deal.id))!.revision).toBe(3);
-  });
+    const mv1 = moveCommand(a, { dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 1 });
+    const first = await moveDealStage(mv1, h.ctx(a, NOW));
+    expect(first.result).toEqual({ ...deal, stageId: pipe.stages[1], revision: 2, updatedAt: NOW });
+    const mv2 = moveCommand(a, { dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 2 });
+    expect((await moveDealStage(mv2, h.ctx(a, NOW))).result.revision).toBe(3);
 
-  it("C-15: the revision cannot pass the safe-integer boundary", async () => {
-    const deal = await newDeal();
-    await h.fixture.service((tx) => tx.query("UPDATE crm_deals SET revision=9007199254740991 WHERE tenant_id=$1 AND id=$2", [a, deal.id]));
-    const error = await rejection(moveDealStage(moveCommand(a, {
-      dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 9007199254740990,
-    }), h.ctx(a)));
-    expect(error).toMatchObject({ code: "Conflict", details: { reason: "stale_revision", currentRevision: 9007199254740991 } });
+    const before = [await readDeal(deal.id), await h.count("actions", a), await h.count("outbox", a)];
+    const stale = await rejection(moveDealStage(moveCommand(a, {
+      dealId: deal.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[0], expectedRevision: 1,
+    }), h.ctx(a, "2026-10-20T08:00:00.000Z")));
+    expect(stale).toBeInstanceOf(Conflict);
+    expect(stale).toMatchObject({ code: "Conflict", details: { reason: "stale_revision", currentRevision: 3 } });
+    expect([await readDeal(deal.id), await h.count("actions", a), await h.count("outbox", a)]).toEqual(before);
+
+    const fresh = await newDeal();
+    for (const [p, s, rev] of [[otherPipe.pipelineId, otherPipe.stages[1], 5], [pipe.pipelineId, otherPipe.stages[1], 1]] as const) {
+      expect(await rejection(moveDealStage(moveCommand(a, { dealId: fresh.id, pipelineId: p, stageId: s, expectedRevision: rev }), ctx)))
+        .toBeInstanceOf(ValidationFailed);
+    }
+    const fMv = moveCommand(a, { dealId: fresh.id, pipelineId: pipe.pipelineId, stageId: foreign.stages[1], expectedRevision: 5 });
+    expect(await rejection(moveDealStage(fMv, ctx))).toBeInstanceOf(TenantDenied);
+    const bMv = moveCommand(b, { dealId: fresh.id, pipelineId: foreign.pipelineId, stageId: foreign.stages[1], expectedRevision: 1 });
+    const fErr = await rejection(moveDealStage(bMv, h.ctx(b)));
+    expect(fErr).toBeInstanceOf(TenantDenied);
+    expect(fErr).not.toHaveProperty("details.currentRevision");
+    expect((await readDeal(fresh.id))!.revision).toBe(1);
+
+    const settled = await Promise.allSettled([pipe.stages[1], pipe.stages[0]].map((stageId) =>
+      moveDealStage(moveCommand(a, { dealId: fresh.id, pipelineId: pipe.pipelineId, stageId, expectedRevision: 1 }), ctx)));
+    const failed = settled.filter((s): s is PromiseRejectedResult => s.status === "rejected");
+    expect([settled.length - failed.length, failed.length]).toEqual([1, 1]);
+    expect(failed[0]!.reason).toMatchObject({ code: "Conflict", details: { reason: "stale_revision", currentRevision: 2 } });
+    expect((await readDeal(fresh.id))!.revision).toBe(2);
+
+    const rep = await newDeal();
+    const rCmd = moveCommand(a, { dealId: rep.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 1 });
+    const r1 = await moveDealStage(rCmd, ctx);
+    await moveDealStage(moveCommand(a, { dealId: rep.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[0], expectedRevision: 2 }), ctx);
+    expect(await moveDealStage(rCmd, ctx)).toEqual(r1);
+    expect([r1.result.revision, (await readDeal(rep.id))!.revision]).toEqual([2, 3]);
+
+    await h.fixture.service((tx) => tx.query("UPDATE crm_deals SET revision=9007199254740991 WHERE tenant_id=$1 AND id=$2", [a, rep.id]));
+    expect(await rejection(moveDealStage(moveCommand(a, {
+      dealId: rep.id, pipelineId: pipe.pipelineId, stageId: pipe.stages[1], expectedRevision: 9007199254740990,
+    }), ctx))).toMatchObject({ code: "Conflict", details: { reason: "stale_revision", currentRevision: 9007199254740991 } });
   });
 });
