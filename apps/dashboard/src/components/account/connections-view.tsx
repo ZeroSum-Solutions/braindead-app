@@ -1,57 +1,55 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { LoadingRows, PageHeader } from "@/components/ui/states";
 import { returnNotice, type ReturnNotice } from "@/lib/calendar-sync";
-import { forgetPending, pendingRemembered, pendingStorage, rememberPending, returnNotice as managedReturnNotice } from "@/lib/managed-connections";
+import {
+  forgetPending, pendingRemembered, pendingStorage, rememberPending, returnNotice as managedReturnNotice,
+} from "@/lib/managed-connections";
 import { useKeys, useSetup } from "@/lib/queries";
 import { orderConnections } from "@/lib/recommended-connections";
 import { GoogleCalendarCard } from "./google-calendar-card";
 import { ShopifyCard } from "./shopify-card";
 
-/** The hub serves two connections, Google Calendar and Shopify (connections.md rev 2), and lists nothing else. */
-const DESCRIPTION = "Accounts this business uses. Connect Google Calendar and Shopify here.";
-
-/** The connection cards this environment offers, by catalog id. */
-const OFFERED_CONNECTIONS = ["google_calendar", "shopify"] as const;
+const OFFERED = ["google_calendar", "shopify"] as const;
 
 export function ConnectionsView() {
   const [notice, setNotice] = useState<ReturnNotice | null>(null);
-  const [shopifyNotice, setShopifyNotice] = useState<ReturnNotice | null>(null);
-  // Shopify has not finished: the card asks again a few times (connections.md C-5).
-  const [shopifyWaiting, setShopifyWaiting] = useState(false);
-  const settleShopify = useCallback(() => {
-    forgetPending(pendingStorage());
-    setShopifyWaiting(false);
-  }, []);
-  // A reload while Shopify had not finished goes on waiting; the wait it remembered ends with the attempt.
-  useEffect(() => {
-    if (pendingRemembered(pendingStorage(), Date.now())) setShopifyWaiting(true);
-  }, []);
+  const [shopNotice, setShopNotice] = useState<ReturnNotice | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const settle = useCallback(() => { forgetPending(pendingStorage()); setWaiting(false); }, []);
+  useEffect(() => { if (pendingRemembered(pendingStorage(), Date.now())) setWaiting(true); }, []);
   const setup = useSetup();
-  // industry-templates.md IT-8: the applied template's recommended connections come first. Wait for
-  // the setup read to settle before ordering, so the cards do not jump; on a failed read the cards
-  // keep their default order with no recommended lines.
-  // A read that is not running (no session yet) has nothing to wait for.
   const settled = !(setup.isPending && setup.fetchStatus === "fetching");
-  // A failed read recommends nothing, even when an earlier answer is still cached.
-  const template = setup.isError ? undefined : setup.data?.templates.find((item) => item.id === setup.data?.applied?.templateId);
-  const cards: Record<(typeof OFFERED_CONNECTIONS)[number], ReactNode> = {
+  const template = setup.isError ? undefined : setup.data?.templates.find((t) => t.id === setup.data?.applied?.templateId);
+  const { keys } = useKeys();
+  const cards: Record<(typeof OFFERED)[number], ReactNode> = {
     google_calendar: <GoogleCalendarCard notice={notice} onNotice={setNotice} />,
-    shopify: <ShopifyCard notice={shopifyNotice} onNotice={setShopifyNotice} waiting={shopifyWaiting} onSettled={settleShopify} />,
+    shopify: <ShopifyCard notice={shopNotice} onNotice={setShopNotice} waiting={waiting} onSettled={settle} />,
   };
   return (
     <>
-      <PageHeader title="Connections" description={DESCRIPTION} />
+      <PageHeader title="Connections" description="Accounts this business uses. Connect Google Calendar and Shopify here." />
       <Suspense fallback={null}>
-        <GoogleReturn onNotice={setNotice} />
-        <ManagedReturn onNotice={setShopifyNotice} onWaiting={setShopifyWaiting} />
+        <ReturnSync param="calendar"
+          invalidate={(out) => [keys.calendarPending, keys.calendarConnections, ...(out === "connected" ? [keys.slotsAll] : [])]}
+          onReturn={(out, reason) => { const n = returnNotice(out, reason); if (n || out === "confirm") setNotice(n); }} />
+        <ReturnSync param="connection" invalidate={() => [keys.managedPending, keys.managedConnections]}
+          onReturn={(out, reason) => {
+            setShopNotice(managedReturnNotice(out, reason));
+            if (out === "pending") rememberPending(pendingStorage(), Date.now()); else forgetPending(pendingStorage());
+            setWaiting(out === "pending");
+          }} />
       </Suspense>
-      {settled ? orderConnections(OFFERED_CONNECTIONS, template?.recommendedConnections ?? []).map(({ id, recommended }) => (
+      {settled ? orderConnections(OFFERED, template?.recommendedConnections ?? []).map(({ id, recommended }) => (
         <Fragment key={id}>
-          {recommended && template ? <p className="mb-2 text-sm font-semibold text-muted" data-testid={`recommended-${id}`}>Recommended for {template.label}</p> : null}
+          {recommended && template ? (
+            <p className="mb-2 text-sm font-semibold text-muted" data-testid={`recommended-${id}`}>
+              Recommended for {template.label}
+            </p>
+          ) : null}
           {cards[id]}
         </Fragment>
       )) : <LoadingRows rows={2} label="Loading connections" />}
@@ -59,72 +57,26 @@ export function ConnectionsView() {
   );
 }
 
-/**
- * Shopify's callback sends the owner back here with `?connection=confirm`, `?connection=pending` or
- * `?connection=error&reason=...` (connections.md C-5). Keep what it said on screen, read the waiting grant and the
- * connections again, and take the query off the address so a reload or a shared link does not repeat it.
- */
-function ManagedReturn({ onNotice, onWaiting }: { onNotice: (notice: ReturnNotice | null) => void; onWaiting: (waiting: boolean) => void }) {
+/** Handles OAuth callback query params once, refreshes queries, and strips the query from the URL. */
+function ReturnSync({ param, invalidate, onReturn }: {
+  param: "calendar" | "connection"; invalidate: (outcome: string) => QueryKey[];
+  onReturn: (outcome: string, reason: string | null) => void;
+}) {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const queryClient = useQueryClient();
-  const { keys } = useKeys();
-  const outcome = params.get("connection");
+  const qc = useQueryClient();
+  const outcome = params.get(param);
   const reason = params.get("reason");
   const handled = useRef<string | null>(null);
   useEffect(() => {
-    if (outcome === null) {
-      handled.current = null;
-      return;
-    }
+    if (outcome === null) { handled.current = null; return; }
     const search = params.toString();
     if (handled.current === search) return;
     handled.current = search;
-    onNotice(managedReturnNotice(outcome, reason));
-    // Remember a pending wait in this tab, so a reload keeps asking; any other answer ends it.
-    if (outcome === "pending") rememberPending(pendingStorage(), Date.now());
-    else forgetPending(pendingStorage());
-    onWaiting(outcome === "pending");
-    void queryClient.invalidateQueries({ queryKey: keys.managedPending });
-    void queryClient.invalidateQueries({ queryKey: keys.managedConnections });
+    onReturn(outcome, reason);
+    for (const queryKey of invalidate(outcome)) void qc.invalidateQueries({ queryKey });
     router.replace(pathname, { scroll: false });
-  }, [params, outcome, reason, onNotice, onWaiting, queryClient, keys, router, pathname]);
-  return null;
-}
-
-/**
- * Google sends the owner back here with `?calendar=confirm` when a grant waits for the owner to
- * confirm its account, or `?calendar=error&reason=…` (google-calendar.md G-2). Keep what it said
- * on screen, read the waiting grant and the connections again, and take the query off the address
- * so a reload or a shared link does not repeat it. `?calendar=connected` is still understood.
- */
-function GoogleReturn({ onNotice }: { onNotice: (notice: ReturnNotice | null) => void }) {
-  const params = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
-  const queryClient = useQueryClient();
-  const { keys } = useKeys();
-  const outcome = params.get("calendar");
-  const reason = params.get("reason");
-  // The address keeps the query until the replace lands; handle each return once.
-  const handled = useRef<string | null>(null);
-  useEffect(() => {
-    if (outcome === null) {
-      handled.current = null;
-      return;
-    }
-    const search = params.toString();
-    if (handled.current === search) return;
-    handled.current = search;
-    const notice = returnNotice(outcome, reason);
-    // A confirm return clears an older notice: the card asks about the waiting grant instead.
-    if (notice || outcome === "confirm") onNotice(notice);
-    void queryClient.invalidateQueries({ queryKey: keys.calendarPending });
-    void queryClient.invalidateQueries({ queryKey: keys.calendarConnections });
-    // Busy times from a new connection change which times are open.
-    if (outcome === "connected") void queryClient.invalidateQueries({ queryKey: keys.slotsAll });
-    router.replace(pathname, { scroll: false });
-  }, [params, outcome, reason, onNotice, queryClient, keys, router, pathname]);
+  }, [params, outcome, reason, onReturn, invalidate, qc, router, pathname]);
   return null;
 }

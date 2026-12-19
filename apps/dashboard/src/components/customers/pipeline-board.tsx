@@ -1,109 +1,112 @@
 "use client";
 
-import { ArrowsClockwise, PencilSimple } from "@phosphor-icons/react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ArrowDown, ArrowUp, ArrowsClockwise, PencilSimple } from "@phosphor-icons/react";
 import Link from "next/link";
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useId, useMemo, useState, type CSSProperties, type FormEvent } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Select } from "@/components/ui/input";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Input, Label, Select } from "@/components/ui/input";
 import { EmptyState, ErrorNote, IncompleteNote, LoadingRows } from "@/components/ui/states";
-import { useToast } from "@/components/ui/toast";
 import { isApiError, isDealChanged, type DealSummary, type ListResult, type PipelineSummary } from "@/lib/api";
-import { useApi } from "@/lib/api/react";
-import { useIntentKey } from "@/lib/intent-key";
 import { LEAD_SOURCE_LABELS } from "@/lib/lead-sources";
-import { browserZone, useContactNames, useDeals, useKeys, usePipelines } from "@/lib/queries";
+import { browserZone, useContactNames, useDeals, usePipelines } from "@/lib/queries";
 import { formatDay } from "@/lib/time";
 import { cn, formatMinor, relativeTime } from "@/lib/utils";
 import { DealDetailsDialog } from "./deal-details-dialog";
-import { StageEditorDialog } from "./stage-editor-dialog";
+import { isConflict, META_CLS, nameOf, QueryBody, SelectField, useEnv, useIntentMutation, useResetOnOpen } from "./shared";
 
 type DealMove = { dealId: string; pipelineId: string; stageId: string; expectedRevision: number };
+type Outcome = "open" | "won" | "lost";
+type StageOp =
+  | { kind: "create"; pipelineId: string; name: string; outcome: Outcome }
+  | { kind: "rename"; stageId: string; name: string }
+  | { kind: "reorder"; pipelineId: string; stageIds: string[]; focus: string }
+  | { kind: "archive"; stageId: string; name: string; moveDealsTo: string | null }
+  | { kind: "restore"; stageId: string; name: string };
+
+const NAME_MAX = 100; // Server counts UTF-16 code units (zod `.max(100)`).
+const STALE_REASONS = new Set(["stage_set_changed", "stage_archived", "stage_limit", "last_stage", "name_in_use"]);
+const OUTCOME_OPTS: [Outcome, string][] = [["open", "Open"], ["won", "Won (a deal here counts as won)"], ["lost", "Lost"]];
 
 export const staleDealMessage = (title: string) => `Someone changed ${title}. Reloaded.`;
-export const RELOAD_FAILED_MESSAGE = "Someone changed this deal, but the board could not reload. You can move it again once it has.";
+export const RELOAD_FAILED_MESSAGE =
+  "Someone changed this deal, but the board could not reload. You can move it again once it has.";
+
+const outcomeNote = (from: Outcome, to: Outcome | undefined) => to === undefined || from === to ? null
+  : to === "won" ? "Deals moved into a won stage count as won today. Automations do not run for this move."
+  : from === "won" ? "Deals moved out of a won stage lose their won date, and Home revenue drops." : null;
+
+const focusTo = (id: string, tries = 20): number => requestAnimationFrame(() => {
+  const el = document.getElementById(id);
+  if (el instanceof HTMLButtonElement && el.disabled && tries > 0) focusTo(id, tries - 1);
+  else el?.focus();
+});
 
 function DealCard({ deal, pipeline, contactName, onMove, onEdit, moving, blockedBy, zone }: {
-  deal: DealSummary;
-  pipeline: PipelineSummary;
-  contactName: string;
-  onMove: (deal: DealSummary, stageId: string) => void;
-  onEdit: (deal: DealSummary) => void;
-  moving: boolean;
-  /** Id of the note that says why this deal cannot move now. */
-  blockedBy: string | null;
-  zone: string;
+  deal: DealSummary; pipeline: PipelineSummary; contactName: string; moving: boolean; blockedBy: string | null; zone: string;
+  onMove: (deal: DealSummary, stageId: string) => void; onEdit: (deal: DealSummary) => void;
 }) {
   const selectId = `stage-${deal.id}`;
   return (
     <li className="card p-3" data-deal-id={deal.id} aria-busy={moving}>
       <p className="text-sm font-medium break-words text-fg">{deal.title}</p>
       <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-fg-2">
-        <span className="tabular font-medium" data-testid="deal-value">{deal.value ? formatMinor(deal.value.amountMinor, deal.value.currency) : "No value yet"}</span>
+        <span className="tabular font-medium" data-testid="deal-value">
+          {deal.value ? formatMinor(deal.value.amountMinor, deal.value.currency) : "No value yet"}
+        </span>
         <span data-testid="deal-source">{deal.leadSource ? `From ${LEAD_SOURCE_LABELS[deal.leadSource]}` : "Source not set"}</span>
         {deal.wonAt ? <span className="font-medium text-fg" data-testid="deal-won">Won {formatDay(deal.wonAt, zone)}</span> : null}
       </p>
-      <Link href={`/customers/${deal.contactId}`} className="mt-0.5 inline-flex min-h-11 max-w-full items-center text-sm break-words text-accent underline-offset-4 hover:underline">
-        {contactName}
-      </Link>
-      {/* Stacked on a desktop board, so the select gets the card's full width; the native arrow keeps its own space, so little right padding is needed and "Design approved" fits in a 7-stage column. */}
+      <Link href={`/customers/${deal.contactId}`}
+        className="mt-0.5 inline-flex min-h-11 max-w-full items-center text-sm break-words text-accent
+          underline-offset-4 hover:underline">{contactName}</Link>
       <div className="mt-2 flex items-center justify-between gap-2 lg:flex-col lg:items-stretch lg:gap-1">
         <label htmlFor={selectId} className="text-xs font-medium text-fg-2">Stage<span className="sr-only"> of {deal.title}</span></label>
-        <Select id={selectId} value={deal.stageId} disabled={moving || blockedBy !== null} aria-describedby={blockedBy ?? undefined} onChange={(event) => onMove(deal, event.target.value)} className="min-w-0 flex-1 pr-8 lg:w-full lg:flex-none lg:pr-1 lg:pl-2.5">
-          {pipeline.stages.map((stage) => <option key={stage.id} value={stage.id}>{stage.name}</option>)}
+        <Select id={selectId} value={deal.stageId} disabled={moving || blockedBy !== null} aria-describedby={blockedBy ?? undefined}
+          onChange={(e) => onMove(deal, e.target.value)}
+          className="min-w-0 flex-1 pr-8 lg:w-full lg:flex-none lg:pr-1 lg:pl-2.5">
+          {pipeline.stages.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
         </Select>
       </div>
-      {/* On a narrow desktop column "Details" wraps under the date and stays on the right. */}
       <div className="mt-1 flex flex-wrap items-center justify-between gap-x-2">
-        <p className="text-xs text-meta">Updated {relativeTime(deal.updatedAt).toLowerCase()}</p>
-        <Button variant="ghost" className="-mr-2 ml-auto" disabled={moving} aria-label={`Edit details of ${deal.title}`} onClick={() => onEdit(deal)}>Details</Button>
+        <p className={META_CLS}>Updated {relativeTime(deal.updatedAt).toLowerCase()}</p>
+        <Button variant="ghost" className="-mr-2 ml-auto" disabled={moving} aria-label={`Edit details of ${deal.title}`}
+          onClick={() => onEdit(deal)}>Details</Button>
       </div>
     </li>
   );
 }
 
-/**
- * The deal board for one pipeline. A business may have no pipeline yet, a pipeline whose
- * stages are not set up, or several pipelines; each gets its own state before any stage is read.
- */
 export function PipelineBoard() {
   const pipelines = usePipelines();
   const [chosen, setChosen] = useState<string | null>(null);
-
-  if (pipelines.isPending) return <LoadingRows rows={5} label="Loading pipeline" />;
-  if (pipelines.isError) return <ErrorNote error={pipelines.error} retry={() => pipelines.refetch()} />;
-  const list = pipelines.data;
-  const pipeline = list.find((item) => item.id === chosen) ?? list[0];
-
   return (
-    <section aria-labelledby="pipeline-title">
-      <h2 id="pipeline-title" className="sr-only">Pipeline</h2>
-      {list.length > 1 && pipeline ? (
-        <div className="mb-4 max-w-xs">
-          <label htmlFor="pipeline-choice" className="mb-1 block text-sm font-medium text-fg-2">Pipeline</label>
-          <Select id="pipeline-choice" value={pipeline.id} onChange={(event) => setChosen(event.target.value)}>
-            {list.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </Select>
-        </div>
-      ) : null}
-      {!pipeline ? (
-        <EmptyState title="No pipeline yet">Once a pipeline is set up, each deal shows here under its stage.</EmptyState>
-      ) : pipeline.stages.length === 0 ? (
-        <NoStages pipeline={pipeline} />
-      ) : (
-        // A new key per pipeline: a stage filter or a pending move never carries over.
-        <StageBoard key={pipeline.id} pipeline={pipeline} />
-      )}
-    </section>
+    <QueryBody query={pipelines} rows={5} label="Loading pipeline">{(list) => {
+      const pipeline = list.find((i) => i.id === chosen) ?? list[0];
+      return (
+        <section aria-labelledby="pipeline-title">
+          <h2 id="pipeline-title" className="sr-only">Pipeline</h2>
+          {list.length > 1 && pipeline ? (
+            <SelectField id="pipeline-choice" label="Pipeline" value={pipeline.id} onChange={setChosen}
+              wrapCls="mb-4 max-w-xs" options={list.map((i) => [i.id, i.name] as [string, string])} />
+          ) : null}
+          {!pipeline ? <EmptyState title="No pipeline yet">Once a pipeline is set up, each deal shows here under its stage.</EmptyState>
+            : pipeline.stages.length === 0 ? <NoStages pipeline={pipeline} />
+            : <StageBoard key={pipeline.id} pipeline={pipeline} />}
+        </section>
+      );
+    }}</QueryBody>
   );
 }
 
-/** A pipeline whose stages are not set up yet still opens the editor, so its first stage can be added. */
 function NoStages({ pipeline }: { pipeline: PipelineSummary }) {
   const [editing, setEditing] = useState(false);
   return (
     <>
-      <EmptyState title={`${pipeline.name} has no stages yet`}>Its deals show here once the pipeline has stages to move them through.</EmptyState>
+      <EmptyState title={`${pipeline.name} has no stages yet`}>
+        Its deals show here once the pipeline has stages to move them through.
+      </EmptyState>
       <div className="mt-3 flex justify-center">
         <Button variant="secondary" onClick={() => setEditing(true)}><PencilSimple aria-hidden /> Edit stages</Button>
       </div>
@@ -113,94 +116,53 @@ function NoStages({ pipeline }: { pipeline: PipelineSummary }) {
 }
 
 function StageBoard({ pipeline }: { pipeline: PipelineSummary }) {
-  const api = useApi();
-  const queryClient = useQueryClient();
-  const { keys } = useKeys();
-  const toast = useToast();
+  const { api, qc, keys, toast, inv } = useEnv();
   const dealQuery = useMemo(() => ({ pipelineId: pipeline.id }), [pipeline.id]);
   const deals = useDeals(dealQuery);
-  const contacts = useContactNames(useMemo(() => deals.data?.items.map((deal) => deal.contactId) ?? [], [deals.data]));
+  const contactIds = useMemo(() => deals.data?.items.map((d) => d.contactId) ?? [], [deals.data]);
+  const contacts = useContactNames(contactIds);
   const [stageFilter, setStageFilter] = useState<string | null>(null);
-  // The title of the deal someone else changed, while the note about it shows.
   const [stale, setStale] = useState<string | null>(null);
-  // A deal whose move hit a newer revision while the reload after it failed: its revision
-  // on screen is known to be old, so it stays unmovable until a later read succeeds.
   const [reloadNeeded, setReloadNeeded] = useState<{ dealId: string; title: string; since: number } | null>(null);
-  // The deal whose stage select had focus when it moved: the card re-mounts, so focus goes back to it.
   const [refocus, setRefocus] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ dealId: string; open: boolean } | null>(null);
   const [editingStages, setEditingStages] = useState(false);
-  // CRM dates show in the viewer's zone; only bookings carry a calendar's own.
   const zone = browserZone();
+  const names = useMemo(() => new Map(contacts.data?.map((c) => [c.id, nameOf(c, "Customer")]) ?? []), [contacts.data]);
 
-  const names = useMemo(() => new Map(contacts.data?.map((contact) => [contact.id, contact.displayName ?? contact.email ?? "Customer"]) ?? []), [contacts.data]);
-
-  // The intent is (deal, expected revision, target stage): retrying it after a lost answer
-  // replays the first attempt instead of failing on the revision that attempt moved on.
-  const intents = useIntentKey();
-
-  const move = useMutation({
-    mutationFn: (request: DealMove) => api.moveDealStage(request, { idempotencyKey: intents.keyFor(request) }),
-    onSettled: (_updated, error, request) => {
-      intents.settle(request, error);
-      setRefocus(request.dealId);
-    },
+  const move = useIntentMutation({
+    fn: (request: DealMove, req) => api.moveDealStage(request, req),
+    onSettled: (_u, _e, r) => setRefocus(r.dealId),
     onSuccess: async (updated) => {
       setStale(null);
-      // A move answers with the frozen record: keep the value and lead source on screen.
-      queryClient.setQueryData<ListResult<DealSummary>>(keys.deals(dealQuery), (current) => current && {
-        ...current, items: current.items.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+      qc.setQueryData<ListResult<DealSummary>>(keys.deals(dealQuery), (cur) => cur && {
+        ...cur, items: cur.items.map((i) => (i.id === updated.id ? { ...i, ...updated } : i)),
       });
-      // Settle on the server's list before saying "Moved", so the next move reads its revision.
-      // A refetch that started before this move cannot roll it back: useDeals keeps the
-      // higher revision of each deal.
-      await queryClient.invalidateQueries({ queryKey: keys.dealsAll });
-      // A move into or out of a won stage changes Home's revenue (H-2).
-      void queryClient.invalidateQueries({ queryKey: keys.resultsAll });
-      const stage = pipeline.stages.find((item) => item.id === updated.stageId)?.name ?? "the new stage";
-      // On phones the board shows one stage: follow the deal to its new one.
+      await inv(keys.dealsAll);
+      void inv(keys.resultsAll);
       setStageFilter(updated.stageId);
-      toast(`Moved to ${stage}.`);
+      toast(`Moved to ${pipeline.stages.find((i) => i.id === updated.stageId)?.name ?? "the new stage"}.`);
     },
     onError: async (error, request) => {
-      // The stage was archived since this list loaded: show the pipeline as it is now.
-      if (isApiError(error, "conflict") && error.reason === "stage_archived") void queryClient.invalidateQueries({ queryKey: keys.pipelines });
+      if (isConflict(error, "stage_archived")) void inv(keys.pipelines);
       const since = Date.now();
-      let reloaded = true;
-      try {
-        await queryClient.invalidateQueries({ queryKey: keys.dealsAll }, { throwOnError: true });
-      } catch {
-        reloaded = false;
-      }
-      // A concurrent_update is the same story as a stale revision: reload, then retry.
+      const ok = await qc.invalidateQueries({ queryKey: keys.dealsAll }, { throwOnError: true }).then(() => true, () => false);
       if (!isDealChanged(error)) return;
-      const title = deals.data?.items.find((item) => item.id === request.dealId)?.title ?? "this deal";
-      // Say "Reloaded" only once a read that started after the conflict has landed, so the
-      // fresh revision is on screen and a retry uses it.
-      const state = queryClient.getQueryState(keys.deals(dealQuery));
-      if (reloaded && state?.status === "success" && state.dataUpdatedAt >= since) {
-        setStale(title);
-        toast(staleDealMessage(title), "info");
-      } else {
-        setStale(null);
-        setReloadNeeded({ dealId: request.dealId, title, since });
-      }
+      const title = deals.data?.items.find((i) => i.id === request.dealId)?.title ?? "this deal";
+      const state = qc.getQueryState(keys.deals(dealQuery));
+      if (ok && state?.status === "success" && state.dataUpdatedAt >= since) {
+        setStale(title); toast(staleDealMessage(title), "info");
+      } else { setStale(null); setReloadNeeded({ dealId: request.dealId, title, since }); }
     },
   });
 
-  // Any later read that succeeds (the note's Try again, a background refetch) clears the block.
   useEffect(() => {
     if (!reloadNeeded || deals.isFetching || deals.status !== "success" || deals.dataUpdatedAt < reloadNeeded.since) return;
-    setReloadNeeded(null);
-    setStale(reloadNeeded.title);
-    toast(staleDealMessage(reloadNeeded.title), "info");
+    setReloadNeeded(null); setStale(reloadNeeded.title); toast(staleDealMessage(reloadNeeded.title), "info");
   }, [reloadNeeded, deals.isFetching, deals.status, deals.dataUpdatedAt, toast]);
-
-  // Once the move has settled and the select is enabled again. Focus someone moved on their own stays put.
   useEffect(() => {
     if (!refocus || move.isPending) return;
-    const active = document.activeElement;
-    if (!active || active === document.body) document.getElementById(`stage-${refocus}`)?.focus();
+    if (!document.activeElement || document.activeElement === document.body) document.getElementById(`stage-${refocus}`)?.focus();
     setRefocus(null);
   }, [refocus, move.isPending]);
 
@@ -208,24 +170,18 @@ function StageBoard({ pipeline }: { pipeline: PipelineSummary }) {
   if (deals.isError && !deals.data) return <ErrorNote error={deals.error} retry={() => deals.refetch()} />;
 
   const stages = pipeline.stages;
-  // The open dialog follows the deal in the list, so a reload brings in its new revision.
-  const editingDeal = editing ? deals.data.items.find((item) => item.id === editing.dealId) : undefined;
-  // PipelineBoard renders this only for a pipeline with stages.
-  // A filter on a stage that was archived since falls back to the first stage.
-  const activeStage = stages.find((stage) => stage.id === stageFilter)?.id ?? stages[0]!.id;
+  const editingDeal = editing ? deals.data.items.find((i) => i.id === editing.dealId) : undefined;
+  const activeStage = stages.find((s) => s.id === stageFilter)?.id ?? stages[0]!.id;
   const dealCounts = new Map<string, number>();
-  for (const deal of deals.data.items) dealCounts.set(deal.stageId, (dealCounts.get(deal.stageId) ?? 0) + 1);
+  for (const d of deals.data.items) dealCounts.set(d.stageId, (dealCounts.get(d.stageId) ?? 0) + 1);
   const moveError = move.isError && !isDealChanged(move.error) ? move.error : null;
-  // A failed refresh keeps the last board on screen, with the note above it.
   const refreshError = deals.isError && !moveError && !reloadNeeded ? deals.error : null;
 
   return (
-    // data-fetching lets tests wait out a background refetch before acting as someone else.
     <div data-fetching={deals.isFetching || undefined}>
       {stale !== null ? (
         <div role="alert" className="mb-4 flex items-center gap-3 rounded-md bg-accent-tint p-3 text-sm text-fg">
-          <ArrowsClockwise size={20} aria-hidden className="shrink-0 text-accent" />
-          <p>{staleDealMessage(stale)}</p>
+          <ArrowsClockwise size={20} aria-hidden className="shrink-0 text-accent" /><p>{staleDealMessage(stale)}</p>
         </div>
       ) : null}
       {reloadNeeded ? (
@@ -237,82 +193,228 @@ function StageBoard({ pipeline }: { pipeline: PipelineSummary }) {
       {moveError ? <div className="mb-4"><ErrorNote error={moveError} /></div> : null}
       {refreshError ? <div className="mb-4"><ErrorNote error={refreshError} retry={() => deals.refetch()} /></div> : null}
       <IncompleteNote list={deals.data} />
-
       <div className="mb-3 flex justify-end">
-        <Button variant="secondary" onClick={() => setEditingStages(true)}>
-          <PencilSimple aria-hidden /> Edit stages
-        </Button>
+        <Button variant="secondary" onClick={() => setEditingStages(true)}><PencilSimple aria-hidden /> Edit stages</Button>
       </div>
-
       <div role="group" aria-label="Stage" className="mb-3 flex flex-wrap gap-2 py-1 lg:hidden">
-        {stages.map((stage) => {
-          const count = deals.data.items.filter((deal) => deal.stageId === stage.id).length;
-          const active = stage.id === activeStage;
+        {stages.map((s) => {
+          const active = s.id === activeStage;
           return (
-            <button
-              key={stage.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => setStageFilter(stage.id)}
-              className={cn(
-                "flex min-h-11 shrink-0 items-center gap-2 rounded-pill px-4 text-sm font-medium transition-quick",
-                active ? "bg-accent-tint text-accent-ink ring-2 ring-inset ring-accent" : "bg-surface text-fg-2 shadow-ring hover:bg-inset",
-              )}
-            >
-              {stage.name}
-              <span className={cn("tabular text-xs", active ? "text-accent" : "text-meta")}>{count}</span>
+            <button key={s.id} type="button" aria-pressed={active} onClick={() => setStageFilter(s.id)} className={cn(
+              "flex min-h-11 shrink-0 items-center gap-2 rounded-pill px-4 text-sm font-medium transition-quick",
+              active ? "bg-accent-tint text-accent-ink ring-2 ring-inset ring-accent" : "bg-surface text-fg-2 shadow-ring hover:bg-inset",
+            )}>
+              {s.name}<span className={cn("tabular text-xs", active ? "text-accent" : "text-meta")}>{dealCounts.get(s.id) ?? 0}</span>
             </button>
           );
         })}
       </div>
-
-      {/* One column per stage, however many the pipeline has. Seven stages (the longest template)
-          fit a 1440 px window; a longer pipeline scrolls sideways. */}
-      <div
-        className="grid grid-cols-1 gap-4 lg:-m-1 lg:grid-cols-[repeat(var(--stages),minmax(9rem,1fr))] lg:gap-3 lg:overflow-x-auto lg:p-1"
-        style={{ "--stages": stages.length } as CSSProperties}
-      >
-        {stages.map((stage) => {
-          const items = deals.data.items.filter((deal) => deal.stageId === stage.id);
+      <div className="grid grid-cols-1 gap-4 lg:-m-1 lg:grid-cols-[repeat(var(--stages),minmax(9rem,1fr))] lg:gap-3
+        lg:overflow-x-auto lg:p-1" style={{ "--stages": stages.length } as CSSProperties}>
+        {stages.map((s) => {
+          const items = deals.data.items.filter((d) => d.stageId === s.id);
           return (
-            <div key={stage.id} className={cn(stage.id === activeStage ? "block" : "hidden", "lg:block")} data-stage={stage.name}>
+            <div key={s.id} className={cn(s.id === activeStage ? "block" : "hidden", "lg:block")} data-stage={s.name}>
               <h3 className="mb-2 hidden items-baseline justify-between text-sm font-medium text-fg-2 lg:flex">
-                {stage.name}<span className="tabular text-xs text-meta">{items.length}</span>
+                {s.name}<span className="tabular text-xs text-meta">{items.length}</span>
               </h3>
-              {items.length === 0 ? (
-                <p className="rounded-md border border-dashed border-border p-4 text-sm text-meta">No deals here.</p>
-              ) : (
-                <ul className="space-y-2">
-                  {items.map((deal) => (
-                    <DealCard
-                      key={deal.id}
-                      deal={deal}
-                      pipeline={pipeline}
-                      contactName={names.get(deal.contactId) ?? "Customer"}
-                      moving={move.isPending && move.variables?.dealId === deal.id}
-                      blockedBy={reloadNeeded?.dealId === deal.id ? "deal-reload-needed" : null}
-                      zone={zone}
-                      onMove={(target, stageId) => move.mutate({ dealId: target.id, pipelineId: target.pipelineId, stageId, expectedRevision: target.revision })}
-                      onEdit={(target) => setEditing({ dealId: target.id, open: true })}
-                    />
-                  ))}
-                </ul>
-              )}
+              {items.length === 0
+                ? <p className="rounded-md border border-dashed border-border p-4 text-sm text-meta">No deals here.</p>
+                : <ul className="space-y-2">{items.map((d) => (
+                    <DealCard key={d.id} deal={d} pipeline={pipeline} contactName={names.get(d.contactId) ?? "Customer"}
+                      moving={move.isPending && move.variables?.dealId === d.id}
+                      blockedBy={reloadNeeded?.dealId === d.id ? "deal-reload-needed" : null} zone={zone}
+                      onMove={(t, stageId) => move.mutate({
+                        dealId: t.id, pipelineId: t.pipelineId, stageId, expectedRevision: t.revision,
+                      })}
+                      onEdit={(t) => setEditing({ dealId: t.id, open: true })} />
+                  ))}</ul>}
             </div>
           );
         })}
       </div>
       <StageEditorDialog pipeline={pipeline} dealCounts={dealCounts} open={editingStages} onOpenChange={setEditingStages} />
       {editingDeal ? (
-        <DealDetailsDialog
-          deal={editingDeal}
-          open={editing?.open ?? false}
-          onOpenChange={(open) => setEditing((current) => current && { ...current, open })}
-          onSaved={(updated) => queryClient.setQueryData<ListResult<DealSummary>>(keys.deals(dealQuery), (current) => current && {
-            ...current, items: current.items.map((item) => (item.id === updated.id && item.revision < updated.revision ? updated : item)),
-          })}
-        />
+        <DealDetailsDialog deal={editingDeal} open={editing?.open ?? false}
+          onOpenChange={(open) => setEditing((cur) => cur && { ...cur, open })}
+          onSaved={(u) => qc.setQueryData<ListResult<DealSummary>>(keys.deals(dealQuery), (cur) => cur && {
+            ...cur, items: cur.items.map((i) => (i.id === u.id && i.revision < u.revision ? u : i)),
+          })} />
       ) : null}
     </div>
+  );
+}
+
+function StageEditorDialog({ pipeline, dealCounts, open, onOpenChange }: {
+  pipeline: PipelineSummary; dealCounts: ReadonlyMap<string, number>; open: boolean; onOpenChange: (open: boolean) => void;
+}) {
+  const { api, qc, keys, toast, inv } = useEnv();
+  const nameId = useId(), outcomeId = useId();
+  const [newName, setNewName] = useState(""), [newOutcome, setNewOutcome] = useState<Outcome>("open");
+  const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
+  const [archiving, setArchiving] = useState<{ id: string; to: string; ask: boolean } | null>(null);
+  const stages = pipeline.stages;
+
+  const edit = useIntentMutation({
+    fn: (op: StageOp, req) => {
+      if (op.kind === "create") return api.createStage({ pipelineId: op.pipelineId, name: op.name, outcome: op.outcome }, req);
+      if (op.kind === "rename") return api.renameStage({ stageId: op.stageId, name: op.name }, req);
+      if (op.kind === "reorder") return api.reorderStages({ pipelineId: op.pipelineId, stageIds: op.stageIds }, req);
+      if (op.kind === "archive") return api.archiveStage({ stageId: op.stageId, moveDealsTo: op.moveDealsTo }, req);
+      return api.restoreStage({ stageId: op.stageId }, req);
+    },
+    onSuccess: async (result, op) => {
+      await qc.cancelQueries({ queryKey: keys.pipelines });
+      qc.setQueryData<PipelineSummary[]>(keys.pipelines, (list) => list?.map((i) => (i.id === result.id ? result : i)));
+      void inv(keys.pipelines);
+      if (op.kind === "archive") {
+        if (op.moveDealsTo !== null) {
+          qc.setQueriesData<ListResult<DealSummary>>({ queryKey: keys.dealsAll }, (l) => l && {
+            ...l, items: l.items.map((d) => (d.stageId === op.stageId ? { ...d, stageId: op.moveDealsTo!, revision: d.revision + 1 } : d)),
+          });
+        }
+        void inv(keys.dealsAll, keys.resultsAll);
+      }
+      const after = {
+        create: () => { setNewName(""); toast(`Added ${op.kind === "create" ? op.name : ""}.`); focusTo(nameId); },
+        rename: () => { setRenaming(null); toast(`Renamed to ${op.kind === "rename" ? op.name : ""}.`);
+          if (op.kind === "rename") focusTo(`stage-rename-${op.stageId}`); },
+        reorder: () => { if (op.kind === "reorder") focusTo(op.focus); },
+        archive: () => { setArchiving(null); toast(`Archived ${op.kind === "archive" ? op.name : ""}.`); focusTo(nameId); },
+        restore: () => { if (op.kind === "restore") { toast(`Restored ${op.name}.`); focusTo(`stage-rename-${op.stageId}`); } },
+      };
+      after[op.kind]();
+    },
+    onError: (err, op) => {
+      if (!isApiError(err, "conflict")) return;
+      if (err.reason && STALE_REASONS.has(err.reason)) void inv(keys.pipelines);
+      if (err.reason === "stage_has_deals" && op.kind === "archive") {
+        const other = stages.find((s) => s.id !== op.stageId);
+        if (other) setArchiving({ id: op.stageId, to: other.id, ask: true });
+      }
+    },
+  });
+  const busy = edit.isPending;
+  const close = (next: boolean) => { if (next || !busy) onOpenChange(next); };
+  useResetOnOpen(open, () => { setNewName(""); setNewOutcome("open"); setRenaming(null); setArchiving(null); edit.reset(); });
+
+  const moveStage = (index: number, by: -1 | 1) => {
+    const ids = stages.map((s) => s.id);
+    const [moved] = ids.splice(index, 1);
+    const target = index + by;
+    ids.splice(target, 0, moved!);
+    const dir = target === 0 ? "down" : target === stages.length - 1 ? "up" : by === -1 ? "up" : "down";
+    edit.mutate({ kind: "reorder", pipelineId: pipeline.id, stageIds: ids, focus: `stage-${dir}-${moved}` });
+  };
+  const submitNew = (e: FormEvent) => {
+    e.preventDefault();
+    if (newName.trim()) edit.mutate({ kind: "create", pipelineId: pipeline.id, name: newName.trim(), outcome: newOutcome });
+  };
+  const newTrimmed = newName.trim(), newTooLong = newTrimmed.length > NAME_MAX;
+
+  return (
+    <Dialog open={open} onOpenChange={close}>
+      <DialogContent title="Edit stages" description={`${pipeline.name}. Each change saves as you make it.`}
+        footer={<div className="flex justify-end"><Button disabled={busy} onClick={() => close(false)}>Done</Button></div>}>
+        <div className="space-y-5" aria-busy={busy}>
+          <ul className="space-y-2" aria-label="Stages">
+            {stages.map((s, idx) => {
+              const count = dealCounts.get(s.id) ?? 0;
+              const others = stages.filter((i) => i.id !== s.id);
+              const note = archiving?.id === s.id ? outcomeNote(s.outcome, others.find((i) => i.id === archiving.to)?.outcome) : null;
+              return (
+                <li key={s.id} data-stage-row={s.name} className="rounded-md bg-inset px-3 py-2">
+                  {renaming?.id === s.id ? (
+                    <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => {
+                      e.preventDefault();
+                      const n = renaming.value.trim();
+                      if (n && n !== s.name) edit.mutate({ kind: "rename", stageId: s.id, name: n }); else setRenaming(null);
+                    }}>
+                      <Input aria-label={`New name for ${s.name}`} value={renaming.value} maxLength={NAME_MAX * 2} autoFocus
+                        disabled={busy} className="min-w-0 flex-1" onChange={(e) => setRenaming({ id: s.id, value: e.target.value })} />
+                      <Button type="submit" disabled={busy || !renaming.value.trim() || renaming.value.trim().length > NAME_MAX}>
+                        Save
+                      </Button>
+                      <Button variant="ghost" disabled={busy} onClick={() => setRenaming(null)}>Cancel</Button>
+                    </form>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <div className="flex min-w-0 basis-full flex-wrap items-center gap-x-2 gap-y-0.5 sm:flex-1 sm:basis-0">
+                        <span className="min-w-0 break-words text-sm font-medium text-fg [overflow-wrap:anywhere]">{s.name}</span>
+                        {s.outcome !== "open" ? (
+                          <Badge tone={s.outcome === "won" ? "success" : "neutral"}>{s.outcome === "won" ? "Won" : "Lost"}</Badge>
+                        ) : null}
+                        <span className={`tabular ${META_CLS}`}>{count === 1 ? "1 deal" : `${count} deals`}</span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <Button variant="ghost" size="icon" id={`stage-up-${s.id}`} disabled={busy || idx === 0}
+                          aria-label={`Move ${s.name} earlier`} onClick={() => moveStage(idx, -1)}><ArrowUp aria-hidden /></Button>
+                        <Button variant="ghost" size="icon" id={`stage-down-${s.id}`} disabled={busy || idx === stages.length - 1}
+                          aria-label={`Move ${s.name} later`} onClick={() => moveStage(idx, 1)}><ArrowDown aria-hidden /></Button>
+                        <Button variant="ghost" id={`stage-rename-${s.id}`} disabled={busy} aria-label={`Rename ${s.name}`}
+                          onClick={() => setRenaming({ id: s.id, value: s.name })}>Rename</Button>
+                        <Button variant="ghost" disabled={busy || others.length === 0} aria-label={`Archive ${s.name}`}
+                          onClick={() => others[0] && setArchiving({ id: s.id, to: others[0].id, ask: count > 0 })}>Archive</Button>
+                      </div>
+                    </div>
+                  )}
+                  {archiving?.id === s.id ? (
+                    <div className="mt-2 space-y-2 border-t border-border pt-2" role="group" aria-label={`Archive ${s.name}`}>
+                      <p className="text-sm text-fg-2">
+                        {archiving.ask
+                          ? (count > 0 ? `${count === 1 ? "1 deal is" : `${count} deals are`} in ${s.name}. Choose where they go.`
+                              : `Deals are still in ${s.name}. Choose where they go.`)
+                          : `${s.name} leaves the board. You can restore it later.`}
+                      </p>
+                      {archiving.ask ? (
+                        <div className="space-y-2">
+                          <SelectField id={`archive-to-${s.id}`} label="Move its deals to" value={archiving.to} disabled={busy}
+                            className="w-full" options={others.map((i) => [i.id, i.name] as [string, string])}
+                            onChange={(to) => setArchiving({ id: s.id, to, ask: true })} />
+                          {note ? <p className="text-sm text-fg-2">{note}</p> : null}
+                        </div>
+                      ) : null}
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <Button variant="ghost" disabled={busy} onClick={() => setArchiving(null)}>Keep stage</Button>
+                        <Button variant="danger" disabled={busy} onClick={() => edit.mutate({
+                          kind: "archive", stageId: s.id, name: s.name, moveDealsTo: archiving.ask ? archiving.to : null,
+                        })}>Archive stage</Button>
+                      </div>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+          <form onSubmit={submitNew} className="space-y-2" aria-label="Add a stage">
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="min-w-0 flex-1 basis-40">
+                <Label htmlFor={nameId}>New stage</Label>
+                <Input id={nameId} value={newName} maxLength={NAME_MAX * 2} placeholder="For example, Quote sent"
+                  aria-invalid={newTooLong || undefined} disabled={busy} onChange={(e) => setNewName(e.target.value)} />
+              </div>
+              <SelectField id={outcomeId} label="Counts as" value={newOutcome} disabled={busy} options={OUTCOME_OPTS}
+                onChange={(v) => setNewOutcome(v as Outcome)} />
+              <Button type="submit" disabled={busy || !newTrimmed || newTooLong}>Add stage</Button>
+            </div>
+            {newTooLong ? <p role="alert" className="text-sm text-danger">Keep it to {NAME_MAX} characters.</p> : null}
+          </form>
+          {pipeline.archivedStages.length > 0 ? (
+            <section aria-labelledby={`${nameId}-archived`}>
+              <h3 id={`${nameId}-archived`} className="mb-2 text-sm font-semibold text-fg-2">Archived stages</h3>
+              <ul className="space-y-2">{pipeline.archivedStages.map((s) => (
+                <li key={s.id} data-archived-stage={s.name}
+                  className="flex items-center justify-between gap-2 rounded-md bg-inset px-3 py-1">
+                  <span className="min-w-0 break-words text-sm text-fg-2">{s.name}</span>
+                  <Button variant="ghost" disabled={busy} aria-label={`Restore ${s.name}`}
+                    onClick={() => edit.mutate({ kind: "restore", stageId: s.id, name: s.name })}>Restore</Button>
+                </li>
+              ))}</ul>
+            </section>
+          ) : null}
+          {edit.isError ? <ErrorNote error={edit.error} /> : null}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }

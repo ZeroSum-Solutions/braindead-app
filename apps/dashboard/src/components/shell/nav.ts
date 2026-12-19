@@ -1,12 +1,7 @@
-import { CalendarBlank, ChatsCircle, House, Browser, Robot, UsersThree, type Icon } from "@phosphor-icons/react";
+import { Browser, CalendarBlank, ChatsCircle, House, Robot, UsersThree, type Icon } from "@phosphor-icons/react";
 
-export interface NavItem {
-  href: string;
-  label: string;
-  icon: Icon;
-}
+export interface NavItem { href: string; label: string; icon: Icon }
 
-/** The six areas. Settings, Connections and Plan live under the account menu. */
 export const NAV_ITEMS: NavItem[] = [
   { href: "/", label: "Home", icon: House },
   { href: "/inbox", label: "Inbox", icon: ChatsCircle },
@@ -16,6 +11,8 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/agents", label: "Agents", icon: Robot },
 ];
 
-export function isActive(pathname: string, href: string): boolean {
-  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
-}
+export const isActive = (pathname: string, href: string) =>
+  href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+
+export const MENU_PANEL = "z-50 rounded-[18px] bg-surface p-1.5 shadow-raised ring-1 ring-border data-[state=open]:animate-enter";
+export const MENU_ITEM = "flex min-h-11 items-center gap-3 rounded-md px-3 text-sm font-semibold text-fg data-[highlighted]:bg-tray";

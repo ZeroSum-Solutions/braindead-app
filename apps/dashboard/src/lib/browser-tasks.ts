@@ -1,4 +1,3 @@
-// Website tasks (browser-tasks.md): plain words for what a run did and why it stopped.
 import type { BrowserAction, BrowserRun, BrowserStatus, BrowserStopReason } from "@zs/contracts";
 
 export const BROWSER_STOP_WORDS: Record<BrowserStopReason, string> = {
@@ -16,23 +15,14 @@ export const BROWSER_STOP_WORDS: Record<BrowserStopReason, string> = {
   model_error: "the helper that plans the steps failed",
   runner_error: "the computer that runs the task failed",
 };
-
 export const BROWSER_RUN_STATUS: Record<BrowserRun["status"], { label: string; tone: "accent" | "success" | "warn" | "neutral" }> = {
-  queued: { label: "Waiting", tone: "neutral" },
-  running: { label: "Running", tone: "accent" },
-  completed: { label: "Done", tone: "success" },
-  stopped: { label: "Stopped", tone: "warn" },
+  queued: { label: "Waiting", tone: "neutral" }, running: { label: "Running", tone: "accent" },
+  completed: { label: "Done", tone: "success" }, stopped: { label: "Stopped", tone: "warn" },
 };
-
 export const BROWSER_ACTION_WORDS: Record<BrowserAction, string> = {
-  sign_in: "Signed in",
-  open: "Opened a page",
-  click_link: "Followed a link",
-  set_date_filter: "Chose the month",
-  download: "Saved an invoice",
-  stop: "Finished",
+  sign_in: "Signed in", open: "Opened a page", click_link: "Followed a link",
+  set_date_filter: "Chose the month", download: "Saved an invoice", stop: "Finished",
 };
-
 export const BROWSER_BLOCKED_WORDS: Record<NonNullable<BrowserStatus["blockedBy"]>, string> = {
   global_killed: "Website tasks are stopped for every business right now.",
   disabled: "Website tasks are off. An owner can turn them on in the settings.",
@@ -40,42 +30,25 @@ export const BROWSER_BLOCKED_WORDS: Record<NonNullable<BrowserStatus["blockedBy"
   daily_cap: "Today's limit of runs is used up. It starts again tomorrow.",
   cost_cap: "Today's cost limit is used up. It starts again tomorrow.",
 };
-
-/** Why a request for a run was refused (a conflict reason from the API), in words. */
 export const BROWSER_REFUSED_WORDS: Record<string, string> = {
   ...BROWSER_BLOCKED_WORDS,
   target_disabled: "This website is switched off. An owner can turn it on first.",
 };
-
-/** The sentence under a stopped run. */
-export function stopSentence(run: Pick<BrowserRun, "status" | "stopReason">): string | null {
-  if (run.status !== "stopped" || !run.stopReason) return null;
-  return `Stopped because ${BROWSER_STOP_WORDS[run.stopReason]}.`;
-}
+export const stopSentence = (run: Pick<BrowserRun, "status" | "stopReason">) =>
+  run.status === "stopped" && run.stopReason ? `Stopped because ${BROWSER_STOP_WORDS[run.stopReason]}.` : null;
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-/** "2026-09" as "September 2026". */
-export function monthLabel(month: string): string {
+export const monthLabel = (month: string) => {
   const [year, number] = month.split("-");
   return `${MONTH_NAMES[Number(number) - 1] ?? month} ${year}`;
-}
-
-/** The last `count` months, newest first, ending at the month of `now` in UTC. */
+};
 export function recentMonths(now: Date, count = 12): string[] {
-  const months: string[] = [];
-  let year = now.getUTCFullYear();
-  let month = now.getUTCMonth() + 1;
-  for (let i = 0; i < count; i += 1) {
-    months.push(`${year}-${String(month).padStart(2, "0")}`);
-    month -= 1;
-    if (month === 0) { month = 12; year -= 1; }
-  }
-  return months;
+  let [year, month] = [now.getUTCFullYear(), now.getUTCMonth() + 1];
+  return Array.from({ length: count }, () => {
+    const label = `${year}-${String(month).padStart(2, "0")}`;
+    if (--month === 0) { month = 12; year -= 1; }
+    return label;
+  });
 }
-
-export function fileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+export const fileSize = (bytes: number) =>
+  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;

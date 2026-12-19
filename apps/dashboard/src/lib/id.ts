@@ -1,4 +1,4 @@
-/** RFC 4122 v4 ID. Falls back to getRandomValues where randomUUID is missing (plain-HTTP LAN previews). */
+/** RFC 4122 v4 ID with getRandomValues fallback for plain-HTTP LAN previews. */
 export function newId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));

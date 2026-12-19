@@ -1,223 +1,118 @@
-/**
- * The demo adapter's first-run setup (industry-templates.md IT-4, IT-6, IT-11). It keeps the rules
- * the API enforces, in the API's order: a malformed body is 400, only an owner applies (403), then an unknown template is
- * 404 and an unknown zone 422 `invalid_time_zone`, then the same template again replays and another
- * one is 409 `template_already_applied`. An apply confirms the zone on the business profile and adds
- * the template's pipeline, calendar, booking page (off line) and wording beside what the business
- * already has; it changes or removes nothing. The booking page switch is the owner's, and the value
- * a page already has answers changed:false (a replay only for the same Idempotency-Key). In memory: it starts again on every page load.
- */
+/** Demo first-run setup (industry-templates.md IT-4, IT-6, IT-11). */
+import * as C from "@zs/contracts";
 import type { z } from "zod";
-import {
-  applyTemplateRequestSchema,
-  bookingTimeZoneSchema,
-  INDUSTRY_TEMPLATE_IDS,
-  INDUSTRY_TEMPLATES,
-  industryTemplatePreview,
-  isIndustryTemplateId,
-  setBookingPagePublishedRequestSchema,
-  updateBookingPageRequestSchema,
-  uuidSchema,
-  type AppliedSetup,
-  type ApplyTemplateResponse,
-  type BookingPageSummary,
-  type DeliveryChannel,
-  type IndustryTemplate,
-  type IndustryTemplateId,
-  type PipelineSummary,
-  type TemplateApplied,
-  type TemplatedKind,
-} from "@zs/contracts";
-import { demoError, demoErrorBody, errorFromBody } from "../errors";
+import { demoErrorBody, errorFromBody } from "../errors";
 import type { SetupApi, WriteOptions } from "../types";
-import type { DemoActor } from "./agents";
-import { DEMO_BOOKING_HOST, type DemoResource } from "./seed";
+import type { DemoResource } from "./seed";
+import * as S from "./shared";
 
-export interface DemoSetupControls {
-  /** The business was set up before this visit (or by another owner): applies a template as the owner. */
-  applyTemplateElsewhere(templateId: IndustryTemplateId, timeZone?: string): AppliedSetup;
+export interface DemoSetupControls { applyTemplateElsewhere(templateId: C.IndustryTemplateId, timeZone?: string): C.AppliedSetup }
+export interface DemoSetupContext extends S.DemoCtx {
+  profileTimeZone(): string | null; confirmTimeZone(zone: string): void; addPipeline(pipeline: C.PipelineSummary): void;
+  resources: DemoResource[]; bookingPages: C.BookingPageSummary[];
+  seedWording(
+    kind: C.TemplatedKind, draft: { channel: C.DeliveryChannel; subject: string | null; body: string; timingHours: number },
+  ): string | null;
 }
+const PREVIEWS = C.INDUSTRY_TEMPLATE_IDS.map((id) => C.industryTemplatePreview(C.INDUSTRY_TEMPLATES[id]));
+const pageKey = (id: string) => `zsb1_${id.replace(/-/g, "").padEnd(64, "0")}`;
+const invalidZone = () => errorFromBody(422, demoErrorBody("ValidationFailed", { reason: "invalid_time_zone" }));
 
-export interface DemoSetupContext {
-  now(): Date;
-  newId(): string;
-  wait(): Promise<void>;
-  idempotent<T>(operation: string, payload: unknown, options: WriteOptions, run: () => T): Promise<T>;
-  parse<T extends z.ZodType>(schema: T, value: unknown): z.output<T>;
-  actor(): DemoActor;
-  /** The business profile's zone, or null before anyone set one. */
-  profileTimeZone(): string | null;
-  /** Writes the zone the owner confirmed to the business profile. */
-  confirmTimeZone(zone: string): void;
-  addPipeline(pipeline: PipelineSummary): void;
-  /** The adapter's calendars and booking pages; an apply adds one of each. */
-  resources: DemoResource[];
-  bookingPages: BookingPageSummary[];
-  /** Writes a kind's first wording when it has none; answers the template id, or null when it had wording. */
-  seedWording(kind: TemplatedKind, draft: { channel: DeliveryChannel; subject: string | null; body: string; timingHours: number }): string | null;
-}
-
-interface StoredSetup {
-  actionId: string;
-  result: TemplateApplied;
-}
-
-const clone = <T>(value: T): T => structuredClone(value);
-const PREVIEWS = INDUSTRY_TEMPLATE_IDS.map((id) => industryTemplatePreview(INDUSTRY_TEMPLATES[id]));
-
-/**
- * Like the API's check: an IANA name (or UTC) this runtime knows. An alias such as Asia/Kolkata or
- * Etc/UTC is a name PostgreSQL lists, so it passes; a name in the wrong case does not (PostgreSQL
- * compares names exactly).
- */
+/** Mirrors PostgreSQL exact-case IANA check while accepting valid aliases like Asia/Kolkata or Etc/UTC. */
 function zoneKnown(zone: string): boolean {
-  if (!bookingTimeZoneSchema.safeParse(zone).success) return false;
+  if (!C.bookingTimeZoneSchema.safeParse(zone).success) return false;
   try {
     const resolved = new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone;
     return resolved === zone || resolved.toLowerCase() !== zone.toLowerCase();
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
-/** The API's 422 for a zone it does not know (`Refused(422, "invalid_time_zone")`). */
-const invalidZone = () => errorFromBody(422, demoErrorBody("ValidationFailed", { reason: "invalid_time_zone" }));
-
-const pageKey = (id: string) => `zsb1_${id.replace(/-/g, "").padEnd(64, "0")}`;
-
 export function createDemoSetup(ctx: DemoSetupContext): SetupApi & DemoSetupControls {
-  let stored: StoredSetup | null = null;
-
-  const requireOwner = () => {
-    if (ctx.actor().role !== "owner") throw demoError("Forbidden");
+  let stored: { actionId: string; result: C.TemplateApplied } | null = null;
+  const pageOp = async <Sch extends z.ZodType, R>(
+    op: string, pageId: string, body: unknown, schema: Sch, opts: WriteOptions,
+    fn: (page: C.BookingPageSummary, req: z.output<Sch>) => R,
+  ) => {
+    await S.ensureOwner(ctx);
+    return ctx.idempotent(op, { pageId, ...(body as object) }, opts, () => {
+      const page = S.uuidGet(ctx.bookingPages, pageId, (i) => i.id);
+      if (!page) throw S.notFound();
+      return fn(page, ctx.parse(schema, body));
+    });
   };
-
-  function create(template: IndustryTemplate, timeZone: string): StoredSetup {
+  function create(template: C.IndustryTemplate, timeZone: string) {
     ctx.confirmTimeZone(timeZone);
     const pipelineId = ctx.newId();
-    const stages = template.pipeline.stages.map((stage, index) => ({ id: ctx.newId(), name: stage.name, position: index, outcome: stage.outcome }));
+    const stages = template.pipeline.stages.map((s, i) => ({ id: ctx.newId(), name: s.name, position: i, outcome: s.outcome }));
     ctx.addPipeline({ id: pipelineId, name: template.pipeline.name, stages, archivedStages: [] });
-
-    const { resource } = template;
-    const hours: DemoResource["hours"] = {};
+    const { resource } = template, hours: DemoResource["hours"] = {};
     for (const rule of resource.weekly) {
-      const first = rule.windows[0];
-      // The demo calendar keeps one window a day; every catalog template has one.
-      if (first) hours[rule.weekday] = [first.startMinute, first.endMinute];
+      if (rule.windows[0]) hours[rule.weekday] = [rule.windows[0].startMinute, rule.windows[0].endMinute];
     }
-    const resourceId = ctx.newId();
+    const resourceId = ctx.newId(), bookingPageId = ctx.newId();
     ctx.resources.push({
       id: resourceId, name: resource.name, kind: "template", timeZone, hours,
       slotLengthMinutes: resource.slotLengthMinutes, slotStepMinutes: resource.slotStepMinutes,
       bufferBeforeMinutes: resource.bufferBeforeMinutes, bufferAfterMinutes: resource.bufferAfterMinutes,
       minimumNoticeMinutes: resource.minimumNoticeMinutes, bookingHorizonMinutes: resource.bookingHorizonMinutes,
     });
-
-    const bookingPageId = ctx.newId();
-    const key = pageKey(bookingPageId);
-    ctx.bookingPages.push({
-      id: bookingPageId,
-      title: template.bookingPage.title,
-      description: template.bookingPage.description ?? null,
-      // IT-4: the page starts off line; the owner takes it live with IT-11.
-      published: false,
-      disclosureVersion: ctx.now().toISOString().slice(0, 7),
-      resourceIds: [resourceId],
-      publicKey: key,
-      bookingUrl: `${DEMO_BOOKING_HOST}/book/${key}`,
-      embedScript: `<div data-zs-booking="${key}"></div>\n<script src="${DEMO_BOOKING_HOST}/embed.js" async></script>`,
-      embedIframe: `<iframe src="${DEMO_BOOKING_HOST}/book/${key}?embed=1" title="Book an appointment" style="width:100%;min-height:640px;border:0" loading="lazy"></iframe>`,
+    ctx.bookingPages.push(S.buildBookingPage(bookingPageId, pageKey(bookingPageId), template.bookingPage.title,
+      template.bookingPage.description ?? null, false, ctx.now().toISOString().slice(0, 7), [resourceId]));
+    const messageTemplateIds = template.messages.flatMap((m) => {
+      if (!template.recommendedAgents.includes(m.agentKind)) return [];
+      const id = ctx.seedWording(m.agentKind, { channel: m.channel, subject: m.subject, body: m.body, timingHours: m.timingHours });
+      return id ? [id] : [];
     });
-
-    const messageTemplateIds: string[] = [];
-    for (const message of template.messages) {
-      if (!template.recommendedAgents.includes(message.agentKind)) continue;
-      const id = ctx.seedWording(message.agentKind, { channel: message.channel, subject: message.subject, body: message.body, timingHours: message.timingHours });
-      if (id) messageTemplateIds.push(id);
-    }
-
     return {
       actionId: ctx.newId(),
-      result: {
-        templateId: template.id, templateVersion: template.version, timeZone, appliedAt: ctx.now().toISOString(),
-        pipelineId, stageIds: stages.map((stage) => stage.id), resourceId, bookingPageId, messageTemplateIds,
-      },
+      result: { templateId: template.id, templateVersion: template.version, timeZone, appliedAt: ctx.now().toISOString(),
+        pipelineId, stageIds: stages.map((s) => s.id), resourceId, bookingPageId, messageTemplateIds },
     };
   }
-
-  function appliedView(): AppliedSetup | null {
+  const appliedView = (): C.AppliedSetup | null => {
     if (!stored) return null;
-    const { result } = stored;
-    const page = ctx.bookingPages.find((item) => item.id === result.bookingPageId);
+    const { result: r } = stored, page = ctx.bookingPages.find((i) => i.id === r.bookingPageId);
     return {
-      templateId: result.templateId, templateVersion: result.templateVersion, appliedAt: result.appliedAt,
-      pipelineId: result.pipelineId, resourceId: result.resourceId, bookingPageId: result.bookingPageId,
-      // Any member reads these with the setup, as on the API; the page list stays the owner's.
-      bookingPageTitle: page?.title ?? INDUSTRY_TEMPLATES[result.templateId].bookingPage.title,
-      bookingUrl: page?.bookingUrl ?? null,
-      published: page?.published ?? false,
+      templateId: r.templateId, templateVersion: r.templateVersion, appliedAt: r.appliedAt,
+      pipelineId: r.pipelineId, resourceId: r.resourceId, bookingPageId: r.bookingPageId,
+      bookingPageTitle: page?.title ?? C.INDUSTRY_TEMPLATES[r.templateId].bookingPage.title,
+      bookingUrl: page?.bookingUrl ?? null, published: page?.published ?? false,
     };
-  }
-
+  };
   return {
-    async getSetup() {
+    getSetup: async () => {
       await ctx.wait();
-      return { applied: appliedView(), timeZone: ctx.profileTimeZone(), templates: clone(PREVIEWS) };
+      return { applied: appliedView(), timeZone: ctx.profileTimeZone(), templates: S.clone(PREVIEWS) };
     },
-
     async applyTemplate(input) {
       await ctx.wait();
-      const request = ctx.parse(applyTemplateRequestSchema, input);
-      requireOwner();
-      if (!isIndustryTemplateId(request.templateId)) throw demoError("NotFound");
-      if (!zoneKnown(request.timeZone)) throw invalidZone();
+      const req = ctx.parse(C.applyTemplateRequestSchema, input);
+      S.requireOwner(ctx.actor);
+      if (!C.isIndustryTemplateId(req.templateId)) throw S.notFound();
+      if (!zoneKnown(req.timeZone)) throw invalidZone();
       if (stored) {
-        if (stored.result.templateId !== request.templateId) throw demoError("Conflict", { reason: "template_already_applied" });
-        return { ...clone(stored), replayed: true } satisfies ApplyTemplateResponse;
+        if (stored.result.templateId !== req.templateId) throw S.conflict("template_already_applied");
+        return { ...S.clone(stored), replayed: true } satisfies C.ApplyTemplateResponse;
       }
-      stored = create(INDUSTRY_TEMPLATES[request.templateId], request.timeZone);
-      return { ...clone(stored), replayed: false };
+      stored = create(C.INDUSTRY_TEMPLATES[req.templateId], req.timeZone);
+      return { ...S.clone(stored), replayed: false };
     },
-
-    async setBookingPagePublished(pageId, published, options) {
-      // The `business` permission is checked before any replay, as on the API.
-      if (ctx.actor().role !== "owner") {
-        await ctx.wait();
-        throw demoError("Forbidden");
-      }
-      return ctx.idempotent("booking.page.set_published", { pageId, published }, options, () => {
-        if (!uuidSchema.safeParse(pageId).success) throw demoError("NotFound");
-        const request = ctx.parse(setBookingPagePublishedRequestSchema, { published });
-        const page = ctx.bookingPages.find((item) => item.id === pageId);
-        if (!page) throw demoError("NotFound");
-        const changed = page.published !== request.published;
-        page.published = request.published;
+    setBookingPagePublished: (pageId, published, opts) => pageOp(
+      "booking.page.set_published", pageId, { published }, C.setBookingPagePublishedRequestSchema, opts, (page, req) => {
+        const changed = page.published !== req.published;
+        page.published = req.published;
         return { pageId, published: page.published, changed };
-      });
-    },
-
-    async updateBookingPage(pageId, changes, options) {
-      // The `business` permission is checked before any replay, as on the API.
-      if (ctx.actor().role !== "owner") {
-        await ctx.wait();
-        throw demoError("Forbidden");
-      }
-      return ctx.idempotent("booking.page.update", { pageId, changes }, options, () => {
-        if (!uuidSchema.safeParse(pageId).success) throw demoError("NotFound");
-        const request = ctx.parse(updateBookingPageRequestSchema, { changes });
-        const page = ctx.bookingPages.find((item) => item.id === pageId);
-        if (!page) throw demoError("NotFound");
-        const title = request.changes.title ?? page.title;
-        const description = "description" in request.changes ? request.changes.description ?? null : page.description;
+      }),
+    updateBookingPage: (pageId, changes, opts) => pageOp(
+      "booking.page.update", pageId, { changes }, C.updateBookingPageRequestSchema, opts, (page, req) => {
+        const title = req.changes.title ?? page.title;
+        const description = "description" in req.changes ? req.changes.description ?? null : page.description;
         const changed = title !== page.title || description !== page.description;
-        page.title = title;
-        page.description = description;
+        page.title = title; page.description = description;
         return { pageId, title, description, changed };
-      });
-    },
-
-    applyTemplateElsewhere(templateId, timeZone = ctx.profileTimeZone() ?? "America/New_York") {
-      if (!stored) stored = create(INDUSTRY_TEMPLATES[templateId], timeZone);
+      }),
+    applyTemplateElsewhere(templateId, timeZone = ctx.profileTimeZone() ?? S.DEMO_ZONE) {
+      if (!stored) stored = create(C.INDUSTRY_TEMPLATES[templateId], timeZone);
       return appliedView()!;
     },
   };

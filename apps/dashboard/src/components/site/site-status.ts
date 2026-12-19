@@ -1,81 +1,63 @@
 import type { SiteRecord } from "@/lib/api";
 import { relativeTime } from "@/lib/utils";
 
+type Tone = "success" | "info" | "warn" | "neutral";
+type Edge = "synced" | "pending" | "error" | "loading";
 export interface SiteStatusInput {
-  /** The site has a live release. */
   published: boolean;
   live: { number: number; createdAt: string } | "loading" | "error";
-  /** Whether the site host serves the live release yet; "error" when that could not be checked. */
-  edge: "synced" | "pending" | "error" | "loading";
-  /** A publish not yet answered for good: still on its way, or its answer was lost. */
+  edge: Edge;
   open: { inFlight: boolean } | null;
   now: number;
 }
-
-type Tone = "success" | "info" | "warn" | "neutral";
-
 export interface SiteStatus {
   badge: { tone: Tone; label: string };
   summary: string;
-  /** The warning above "Update the site now", or null when the site host needs nothing. */
   note: string | null;
-  /** The live version's badge in History. */
   current: { tone: Tone; label: string };
 }
 
-/** "First published …": a version keeps that date when it is made live again. */
-export function releaseMeta(release: { createdAt: string }, now: number): string {
-  return `First published ${relativeTime(release.createdAt, now).toLowerCase()}`;
-}
+const EDGE_INFO: Record<Edge, { badge: SiteStatus["badge"]; note: string | null; state: (n: number) => string }> = {
+  synced: { badge: { tone: "success", label: "Live" }, note: null, state: (n) => `Version ${n} is live.` },
+  pending: {
+    badge: { tone: "info", label: "Updating" },
+    note: "Saved, but your site still shows the previous version.",
+    state: (n) => `Your site still shows the previous version. Version ${n} is on its way.`,
+  },
+  error: {
+    badge: { tone: "neutral", label: "Not checked" },
+    note: "Could not check whether your site shows the current version.",
+    state: (n) => `Version ${n} is published. Your site could not be checked.`,
+  },
+  loading: { badge: { tone: "neutral", label: "Checking" }, note: null, state: (n) => `Version ${n} is published. Checking your site.` },
+};
 
-/**
- * The one thing the Site card says about the site. "Live" means the site host was checked and
- * shows the live version. A publish on its way or without an answer, a host still showing the
- * previous version, and a host not checked yet each override it, so the badge, the summary, the
- * note and History never disagree.
- */
+export const releaseMeta = (release: { createdAt: string }, now: number) =>
+  `First published ${relativeTime(release.createdAt, now).toLowerCase()}`;
+
 export function siteStatus({ published, live, edge, open, now }: SiteStatusInput): SiteStatus {
-  // What visitors see, as far as anyone knows: only a host check proves the live version.
-  const shown = live === "loading" ? "loading" : live === "error" ? "error" : edge;
+  const shown: Edge = live === "loading" ? "loading" : live === "error" ? "error" : edge;
   const badge: SiteStatus["badge"] = open?.inFlight ? { tone: "info", label: "Publishing" }
     : open ? { tone: "warn", label: "Not confirmed" }
-      : !published ? { tone: "warn", label: "Not published" }
-        : shown === "pending" ? { tone: "info", label: "Updating" }
-          : shown === "error" ? { tone: "neutral", label: "Not checked" }
-            : shown === "loading" ? { tone: "neutral", label: "Checking" }
-              : { tone: "success", label: "Live" };
-  const current: SiteStatus["current"] = published && shown === "synced" ? { tone: "success", label: "Live" } : { tone: "neutral", label: "Current" };
-  const note = !published ? null
-    : edge === "pending" ? "Saved, but your site still shows the previous version."
-      : edge === "error" ? "Could not check whether your site shows the current version."
-        : null;
+      : !published ? { tone: "warn", label: "Not published" } : EDGE_INFO[shown].badge;
+  const current: SiteStatus["current"] = published && shown === "synced"
+    ? { tone: "success", label: "Live" } : { tone: "neutral", label: "Current" };
+  const note = published ? EDGE_INFO[edge].note : null;
   if (!published) {
-    return {
-      badge,
-      summary: open?.inFlight ? "Your first page is on its way."
-        : open ? "Your first publish got no answer. Open Edit site to finish it."
-          : "Write your first page and publish it.",
-      note,
-      current,
-    };
+    const summary = open?.inFlight ? "Your first page is on its way."
+      : open ? "Your first publish got no answer. Open Edit site to finish it." : "Write your first page and publish it.";
+    return { badge, summary, note, current };
   }
-  if (live === "loading") return { badge, summary: "Loading the current version.", note, current };
-  if (live === "error") return { badge, summary: "Could not load the current version.", note, current };
-  const state = edge === "synced" ? `Version ${live.number} is live.`
-    : edge === "pending" ? `Your site still shows the previous version. Version ${live.number} is on its way.`
-      : edge === "error" ? `Version ${live.number} is published. Your site could not be checked.`
-        : `Version ${live.number} is published. Checking your site.`;
+  if (typeof live === "string") {
+    return { badge, summary: live === "loading" ? "Loading the current version." : "Could not load the current version.", note, current };
+  }
   const then = open?.inFlight ? " Your changes are on their way."
     : open ? " Your last publish got no answer. Open Edit site to finish it."
-      : edge === "synced" ? ` ${releaseMeta(live, now)}.`
-        : "";
-  return { badge, summary: `${state}${then}`, note, current };
+      : edge === "synced" ? ` ${releaseMeta(live, now)}.` : "";
+  return { badge, summary: `${EDGE_INFO[edge].state(live.number)}${then}`, note, current };
 }
 
-/**
- * Lets one press through until it has an answer. A double tap calls the handler twice before
- * React re-renders the button as disabled; this answers the second call synchronously.
- */
+/** Synchronous callback guard; `lib/single-flight.ts` is Promise-based with microtask release. */
 export function singleFlight() {
   let busy = false;
   return {
@@ -88,11 +70,6 @@ export function singleFlight() {
   };
 }
 
-/**
- * The cached site list with `site` as a publish or rollback just left it, so an editor opened
- * straight away starts from the new live version instead of the one before (the server would
- * refuse that publish as stale). A list already holding a newer pointer keeps it.
- */
-export function withSite(list: SiteRecord[] | undefined, site: SiteRecord): SiteRecord[] | undefined {
-  return list?.map((item) => (item.id === site.id && item.pointerVersion < site.pointerVersion ? site : item));
-}
+/** Keeps the cached list on the newer pointer version after a publish or rollback. */
+export const withSite = (list: SiteRecord[] | undefined, site: SiteRecord): SiteRecord[] | undefined =>
+  list?.map((item) => (item.id === site.id && item.pointerVersion < site.pointerVersion ? site : item));

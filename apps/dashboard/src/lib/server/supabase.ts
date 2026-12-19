@@ -1,73 +1,38 @@
-/**
- * Supabase Auth on the dashboard server. One client per request, created by authFor(): it
- * reads the session from the request's cookies, refreshes an expiring access token on the
- * server, and records every cookie change so finish() can put it on the response. The
- * cookies are httpOnly and SameSite=Strict (Secure over https): page scripts never see a
- * token, and other sites cannot make the browser send one.
- */
+/** Per-request Supabase Auth client backed by httpOnly SameSite=Strict cookies (Secure over https). */
 import { createServerClient, parseCookieHeader, serializeCookieHeader, type CookieOptions } from "@supabase/ssr";
 import { isAuthRetryableFetchError, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { expiredCalendarCookies } from "./calendar-connect";
 import { expiredConnectionCookies } from "./connections-cookies";
-import { isHttps, type LiveConfig } from "./live-config";
+import { API_HEADERS, EMPTY_STATUSES, apiReply, copyHeaders, withCookies } from "./http";
+import { isHttps, reportSetupProblem, type LiveConfig, type LiveSetup } from "./live-config";
+import { isSameOrigin } from "./origin";
 
-/** Cookie name of the Supabase session (chunks are `zs-auth.0`, `zs-auth.1`, ...). */
 export const AUTH_COOKIE = "zs-auth";
-/** The retired pilot gate's cookie. It opens nothing now; every response that sees one expires it. */
+/** Retired pilot cookie: never trusted, always expired when seen. */
 export const PILOT_COOKIE = "zs_dashboard_session";
-
 const isAuthCookie = (name: string) => name === AUTH_COOKIE || name.startsWith(`${AUTH_COOKIE}.`) || name.startsWith(`${AUTH_COOKIE}-`);
 
-/**
- * Set-Cookie values that expire every auth cookie, the pilot cookie and the calendar connect
- * cookies the request carries. For when there is no Supabase client to sign out with (live mode
- * not set up).
- */
-export function expiredCookies(request: Request, secure: boolean): string[] {
-  return [
-    ...parseCookieHeader(request.headers.get("cookie") ?? "")
-      .filter((cookie) => isAuthCookie(cookie.name) || cookie.name === PILOT_COOKIE)
-      .map((cookie) => serializeCookieHeader(cookie.name, "", { path: "/", sameSite: "strict", httpOnly: true, secure, maxAge: 0 })),
-    ...expiredCalendarCookies(request, secure),
-    ...expiredConnectionCookies(secure),
-  ];
-}
-
-/** True when the request carries a Supabase session cookie (not just the retired pilot cookie). */
-export function hasSessionCookie(request: Request): boolean {
-  return parseCookieHeader(request.headers.get("cookie") ?? "").some((cookie) => isAuthCookie(cookie.name));
-}
+export const expiredCookies = (req: Request, secure: boolean): string[] => [
+  ...parseCookieHeader(req.headers.get("cookie") ?? "").filter((c) => isAuthCookie(c.name) || c.name === PILOT_COOKIE)
+    .map((c) => serializeCookieHeader(c.name, "", { path: "/", sameSite: "strict", httpOnly: true, secure, maxAge: 0 })),
+  ...expiredCalendarCookies(req, secure), ...expiredConnectionCookies(secure),
+];
+export const hasSessionCookie = (req: Request): boolean =>
+  parseCookieHeader(req.headers.get("cookie") ?? "").some((c) => isAuthCookie(c.name));
 
 export interface AuthContext {
-  readonly client: SupabaseClient;
-  /** True when the browser sent a session cookie or the old pilot cookie: a missing session then "ended". */
-  readonly hadSession: boolean;
-  /**
-   * Expire every auth cookie the browser sent, for example after the API refused the session, and
-   * the calendar connect cookies with them: a flow started or a grant staged under this session
-   * must not outlive it.
-   */
-  clearAll(): void;
-  /** Remember the cookie changes so far; the returned function drops any made after it. */
-  checkpoint(): () => void;
-  /** Put this request's cookie changes on the response. */
-  finish(response: Response): Response;
+  readonly client: SupabaseClient; readonly hadSession: boolean;
+  clearAll(): void; checkpoint(): () => void; finish(response: Response): Response;
 }
-
-export function authFor(request: Request, config: LiveConfig): AuthContext {
-  const forced: CookieOptions = { path: "/", sameSite: "strict", httpOnly: true, secure: isHttps(request, config.trustProxy) };
-  const sent = parseCookieHeader(request.headers.get("cookie") ?? "");
-  const jar = new Map(sent.filter((cookie) => isAuthCookie(cookie.name)).map((cookie) => [cookie.name, cookie.value ?? ""]));
+export function authFor(req: Request, config: LiveConfig): AuthContext {
+  const forced: CookieOptions = { path: "/", sameSite: "strict", httpOnly: true, secure: isHttps(req, config.trustProxy) };
+  const sent = parseCookieHeader(req.headers.get("cookie") ?? "");
+  const jar = new Map(sent.filter((c) => isAuthCookie(c.name)).map((c) => [c.name, c.value ?? ""]));
   const writes = new Map<string, string>();
   const headers: Record<string, string> = {};
-  const expire = (name: string) => {
-    writes.set(name, serializeCookieHeader(name, "", { ...forced, maxAge: 0 }));
-    jar.delete(name);
-  };
-  const hadPilot = sent.some((cookie) => cookie.name === PILOT_COOKIE);
-  const hadSession = hadPilot || jar.size > 0;
+  const expire = (name: string) => { writes.set(name, serializeCookieHeader(name, "", { ...forced, maxAge: 0 })); jar.delete(name); };
+  const hadPilot = sent.some((c) => c.name === PILOT_COOKIE);
   if (hadPilot) writes.set(PILOT_COOKIE, serializeCookieHeader(PILOT_COOKIE, "", { ...forced, maxAge: 0 }));
-
   const client = createServerClient(config.supabaseUrl, config.supabaseAnonKey, {
     cookieOptions: { name: AUTH_COOKIE, ...forced },
     cookies: {
@@ -75,53 +40,65 @@ export function authFor(request: Request, config: LiveConfig): AuthContext {
       setAll(cookies, cacheHeaders) {
         for (const { name, value, options } of cookies) {
           writes.set(name, serializeCookieHeader(name, value, { ...options, ...forced }));
-          if (value && options.maxAge !== 0) jar.set(name, value);
-          else jar.delete(name);
+          if (value && options.maxAge !== 0) jar.set(name, value); else jar.delete(name);
         }
         Object.assign(headers, cacheHeaders);
       },
     },
     global: { fetch: config.fetch ?? fetch },
   });
-
   return {
-    client,
-    hadSession,
+    client, hadSession: hadPilot || jar.size > 0,
     clearAll() {
       for (const name of [...jar.keys()]) expire(name);
-      for (const cookie of [...expiredCalendarCookies(request, forced.secure ?? false), ...expiredConnectionCookies(forced.secure ?? false)]) writes.set(cookie.slice(0, cookie.indexOf("=")), cookie);
+      for (const c of [...expiredCalendarCookies(req, forced.secure ?? false), ...expiredConnectionCookies(forced.secure ?? false)]) {
+        writes.set(c.slice(0, c.indexOf("=")), c);
+      }
     },
     checkpoint() {
       const [savedJar, savedWrites] = [new Map(jar), new Map(writes)];
       return () => {
-        jar.clear();
-        writes.clear();
-        for (const [name, value] of savedJar) jar.set(name, value);
-        for (const [name, value] of savedWrites) writes.set(name, value);
+        jar.clear(); writes.clear();
+        for (const [k, v] of savedJar) jar.set(k, v);
+        for (const [k, v] of savedWrites) writes.set(k, v);
       };
     },
-    finish(response) {
-      for (const cookie of writes.values()) response.headers.append("Set-Cookie", cookie);
-      for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
-      return response;
+    finish(res) {
+      for (const cookie of writes.values()) res.headers.append("Set-Cookie", cookie);
+      for (const [k, v] of Object.entries(headers)) res.headers.set(k, v);
+      return res;
     },
   };
 }
 
-export type SessionLookup =
-  | { status: "signed_in"; session: Session }
-  | { status: "signed_out" }
-  /** Supabase Auth could not be reached to refresh the session. */
-  | { status: "unavailable" };
-
-/**
- * The browser's session, refreshed on the server when its access token is about to expire.
- * The access token is not verified here: the API verifies it, and checks the session is
- * still live, on every call.
- */
+export type SessionLookup = { status: "signed_in"; session: Session } | { status: "signed_out" } | { status: "unavailable" };
 export async function lookupSession(auth: AuthContext): Promise<SessionLookup> {
   const { data, error } = await auth.client.auth.getSession();
   if (data.session) return { status: "signed_in", session: data.session };
-  if (error && isAuthRetryableFetchError(error)) return { status: "unavailable" };
-  return { status: "signed_out" };
+  return error && isAuthRetryableFetchError(error) ? { status: "unavailable" } : { status: "signed_out" };
+}
+
+export interface LiveSession { readonly config: LiveConfig; readonly auth: AuthContext; readonly bearer: string; readonly secure: boolean }
+export async function requireLiveSession(req: Request, setup: LiveSetup | null, method?: string): Promise<LiveSession | Response> {
+  if (!setup) return apiReply(404, "NotFound");
+  if (!setup.ok) { reportSetupProblem(setup.problem); return apiReply(503, "Internal"); }
+  const { config } = setup;
+  if (method !== undefined && req.method !== method) return apiReply(405, "NotFound", { Allow: method });
+  if (!isSameOrigin(req, config.trustProxy)) return apiReply(403, "Forbidden");
+  const auth = authFor(req, config);
+  const lookup = await lookupSession(auth);
+  if (lookup.status === "unavailable") return auth.finish(apiReply(502, "Internal"));
+  if (lookup.status === "signed_out") return auth.finish(apiReply(401, "Unauthorized"));
+  return { config, auth, bearer: lookup.session.access_token, secure: isHttps(req, config.trustProxy) };
+}
+
+/** Relays an upstream API response safely; clears session cookies on 401. */
+export async function relayResponse(
+  upstream: Response, auth: AuthContext, headerNames: readonly string[], cookies: readonly string[] = [],
+): Promise<Response> {
+  if (upstream.status === 401) auth.clearAll();
+  const headers = new Headers(API_HEADERS);
+  copyHeaders(upstream.headers, headers, headerNames);
+  const body = EMPTY_STATUSES.has(upstream.status) ? null : await upstream.arrayBuffer();
+  return auth.finish(withCookies(new Response(body, { status: upstream.status, headers }), cookies));
 }
