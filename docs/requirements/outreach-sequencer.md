@@ -12,8 +12,8 @@ the tenant's time zone, under a daily cap per mailbox. Follow-ups go in the same
 A prospect's sequence stops when the prospect replies, the email bounces, the address is
 unsubscribed or suppressed, or the owner stops it. Every email carries the hub's unsubscribe
 link, the `List-Unsubscribe` headers and a footer with the tenant's real postal address.
-First user: Zero Sum's own hub tenant, sending from `devin@zerosum-solutions.com` and
-`devin.wiggins@zerosum-solutions.com`, which are two separate licensed Workspace mailboxes
+First user: Zero Sum's own hub tenant, sending from `owner-a@zerosum-solutions.com` and
+`owner-b@zerosum-solutions.com`, which are two separate licensed Workspace mailboxes
 (repo owner, 2026-11-08). It replaces Smartlead after month 1.
 
 Out of scope: dashboard screens (owners use the API, the MCP adapter and the existing
@@ -25,7 +25,7 @@ allowlist (OS-1); a Node loop worker (cron only); importing from Smartlead's API
 
 ## Evidence and decisions
 
-- Brief from Devin (2026-11-08, through the planner): build a hub sequencer on the Gmail API
+- Brief from the owner (2026-11-08, through the planner): build a hub sequencer on the Gmail API
   from two Workspace mailboxes on `zerosum-solutions.com`; the Workspace is being created now.
   This brief is the repo owner's approval of a business Gmail connection that
   `docs/integrations.md` ("No ... business Gmail connection until the owner ... approves it")
@@ -146,7 +146,7 @@ optional `loginHint` and `hostedDomain`; `GmailPort.getProfile` (OS-21) reads th
 Test (`apps/api/test/outreach-connect.test.ts`, fake Google server, a scripted request to the
 loopback): a matching account connects and the stored token opens with the private key only
 for its own row; a forged `state`, a missing refresh token, a missing `gmail.metadata` scope,
-`other@zerosum-solutions.com` for `--mailbox devin@…` and a domain outside the list each
+`other@zerosum-solutions.com` for `--mailbox owner@…` and a domain outside the list each
 store nothing (and the first four revoke); the consent URL holds exactly the two scopes.
 
 **OS-3. Mailbox rows.** `outreach.mailbox.connect` upserts `outreach_mailboxes` by
@@ -588,7 +588,7 @@ service_role`), `OUTREACH_TENANTS`, `OUTREACH_GOOGLE_CLIENT_ID`, `OUTREACH_GOOGL
 (for example `*/5 * * * *`). API project: `OUTREACH_TENANTS` only. Tests:
 `OUTREACH_GMAIL_BASE_URL`, `GOOGLE_TOKEN_BASE_URL`.
 
-Setup (Devin, once the Workspace exists; no agent does account or DNS work):
+Setup (the owner, once the Workspace exists; no agent does account or DNS work):
 1. In the Workspace admin: SPF, DKIM (generated in the admin console) and DMARC for
    `zerosum-solutions.com`; keep "trust internal apps" on.
 2. A Google Cloud project owned by the Workspace organisation: enable the Gmail API; consent
@@ -603,7 +603,7 @@ Setup (Devin, once the Workspace exists; no agent does account or DNS work):
 ## First slice (one PR)
 
 OS-1 to OS-25 with the migration. Nothing is scheduled and `OUTREACH_SEND_ENABLED` stays unset
-in every deployed environment until Devin launches.
+in every deployed environment until the owner launches.
 
 Acceptance test (`packages/core/test/outreach/acceptance.test.ts`, real Postgres, `FakeGmail`,
 injected clock in `America/Los_Angeles`): tenant A (allowlisted, real postal address) has two

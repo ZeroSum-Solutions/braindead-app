@@ -52,7 +52,7 @@ const rowsOf = (tenantId: string) => asService(database.servicePool, async (tx) 
 describe("tenant:create (local, acceptance 7)", () => {
   const key = "zero-sum";
   const tenantId = tenantIdForKey(key);
-  const email = "devin@zerosum.example";
+  const email = "owner@zerosum.example";
 
   it("prints the plan on --dry-run, then creates Zero Sum Solutions with a pending owner, and a rerun replays", async () => {
     const dry = await tenantCreate([...args(key, "Zero Sum Solutions", email, "America/Los_Angeles"), "--dry-run"]);

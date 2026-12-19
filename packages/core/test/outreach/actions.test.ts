@@ -25,8 +25,8 @@ beforeEach(async () => {
   staffA = await world.member(tenantA, "staff");
   ownerB = await world.member(tenantB, "owner");
   boxes = [
-    await world.mailbox(tenantA, "devin@zerosum-solutions.com", { displayName: "Devin" }),
-    await world.mailbox(tenantA, "devin.wiggins@zerosum-solutions.com", { displayName: "Devin Wiggins" }),
+    await world.mailbox(tenantA, "owner-a@zerosum-solutions.com", { displayName: "Owner A" }),
+    await world.mailbox(tenantA, "owner-b@zerosum-solutions.com", { displayName: "Owner B" }),
   ];
 });
 
@@ -89,15 +89,15 @@ describe("mailboxes (OS-3)", () => {
   it("connects as active, lists without a token or cursor, and a reconnect replaces the token and sets active", async () => {
     const listed = (await owner().listMailboxes()).items;
     expect(listed.map((m) => [m.email, m.status, m.dailyLimit, m.sendsToday])).toEqual([
-      ["devin.wiggins@zerosum-solutions.com", "active", 20, 0], ["devin@zerosum-solutions.com", "active", 20, 0]]);
+      ["owner-a@zerosum-solutions.com", "active", 20, 0], ["owner-b@zerosum-solutions.com", "active", 20, 0]]);
     expect(JSON.stringify(listed)).not.toMatch(/zsg1|sealed|history|lease/);
     // The worker's word: reauthorize.
     await world.rows("UPDATE outreach_mailboxes SET status='reauthorize' WHERE tenant_id=$1 AND id=$2", [tenantA, boxes[0]]);
     const before = (await world.rows<{ t: string }>("SELECT sealed_refresh_token AS t FROM outreach_mailboxes WHERE tenant_id=$1 AND id=$2", [tenantA, boxes[0]]))[0]!.t;
-    expect(await world.mailbox(tenantA, "devin@zerosum-solutions.com", { displayName: "Devin D", dailyLimit: 10 })).toBe(boxes[0]);
+    expect(await world.mailbox(tenantA, "owner-a@zerosum-solutions.com", { displayName: "Owner D", dailyLimit: 10 })).toBe(boxes[0]);
     const after = (await world.rows<{ t: string; status: string; display_name: string; daily_limit: number }>(
       "SELECT sealed_refresh_token AS t, status, display_name, daily_limit FROM outreach_mailboxes WHERE tenant_id=$1 AND id=$2", [tenantA, boxes[0]]))[0]!;
-    expect(after).toMatchObject({ status: "active", display_name: "Devin D", daily_limit: 10 });
+    expect(after).toMatchObject({ status: "active", display_name: "Owner D", daily_limit: 10 });
     expect(after.t).not.toBe(before);
     expect(await world.rows("SELECT 1 FROM outreach_mailboxes WHERE tenant_id=$1", [tenantA])).toHaveLength(2);
   });
@@ -107,20 +107,20 @@ describe("mailboxes (OS-3)", () => {
     expect((await world.rows("SELECT status, sealed_refresh_token FROM outreach_mailboxes WHERE tenant_id=$1 AND id=$2", [tenantA, boxes[1]]))[0])
       .toEqual({ status: "disconnected", sealed_refresh_token: null });
     // A reconnect brings it back.
-    await world.mailbox(tenantA, "devin.wiggins@zerosum-solutions.com");
+    await world.mailbox(tenantA, "owner-b@zerosum-solutions.com");
     expect((await world.rows<{ status: string }>("SELECT status FROM outreach_mailboxes WHERE tenant_id=$1 AND id=$2", [tenantA, boxes[1]]))[0]!.status).toBe("active");
   });
 
   it("clears a pause on reconnect, replays a retried connect, and refuses a token sealed to another mailbox id", async () => {
     await world.rows("UPDATE outreach_mailboxes SET paused_until='9999-12-31T00:00:00Z', pause_reason='history_gap' WHERE tenant_id=$1 AND id=$2", [tenantA, boxes[0]]);
-    await world.mailbox(tenantA, "devin@zerosum-solutions.com");
+    await world.mailbox(tenantA, "owner-a@zerosum-solutions.com");
     expect((await world.rows("SELECT paused_until, pause_reason FROM outreach_mailboxes WHERE tenant_id=$1 AND id=$2", [tenantA, boxes[0]]))[0])
       .toEqual({ paused_until: null, pause_reason: null });
     // The same command twice (a lost answer, then a retry) is one result: the approval reference is derived from the key.
     const sealed = (await world.rows<{ t: string }>("SELECT sealed_refresh_token AS t FROM outreach_mailboxes WHERE tenant_id=$1 AND id=$2", [tenantA, boxes[0]]))[0]!.t;
     const operator = createOutreachOperator(world.deps([tenantA]), tenantA);
     const command = {
-      mailboxId: boxes[0], email: "devin@zerosum-solutions.com", displayName: "Devin", dailyLimit: 20, sealedRefreshToken: sealed,
+      mailboxId: boxes[0], email: "owner-a@zerosum-solutions.com", displayName: "Owner A", dailyLimit: 20, sealedRefreshToken: sealed,
       grantedScopes: ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.metadata"], idempotencyKey: `outreach:mailbox:${boxes[0]}:retry-1`,
     };
     const first = await operator.connectMailbox(command);
@@ -351,7 +351,7 @@ describe("activation (OS-8)", () => {
     expect(approval).toMatchObject({ status: "pending", action_type: OUTREACH_CAMPAIGN_ACTIVATE_ACTION });
     expect(approval.summary).toContain("Spring outreach");
     expect(approval.summary).toContain("4 prospects");
-    expect(approval.summary).toContain("devin@zerosum-solutions.com");
+    expect(approval.summary).toContain("owner-a@zerosum-solutions.com");
     expect(approval.summary).toContain("08:00-10:30");
     expect(approval.summary).toContain("Quick idea for {{company}}");
     expect(approval.payload).toMatchObject({ campaignId: made.id, contentDigest: made.contentDigest, prospectCount: 4 });

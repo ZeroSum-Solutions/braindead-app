@@ -250,7 +250,7 @@ State on 2026-11-22 (ZSB-68). The earlier rows of this table are closed.
 | B01, B02 (ZSB-21, ZSB-24) | Done |
 | B03, B05, B06, B08, B10, B19 (ZSB-41 to ZSB-46) | Done. Follow-ups are ZSB-53 to ZSB-66 |
 | B25 (ZSB-13) | Done |
-| ZSB-17 (PDF retention sweep) | Done: Devin shipped document intake to production with the sweep on. Intake stays parked for new scope (ZSB-47, ZSB-48 wait) |
+| ZSB-17 (PDF retention sweep) | Done: the owner shipped document intake to production with the sweep on. Intake stays parked for new scope (ZSB-47, ZSB-48 wait) |
 | ZSB-69 (B26) | Entitlement agreed in ZSB-81 (2026-11-24): Free has no AI drafting; Solo drafts under a model-cost cap of $1 per day per agent kind and B11; testers get a 14-day Solo grant by single-use, email-bound invite code. Open until `plans.ts`, `plans.md` and the preview tests match: drafting on a trial and a grant, denial on Free, expiry back to Free |
 | ZSB-81 | Done: D-1 to D-8 decided 2026-11-24 |
 | ZSB-70 to ZSB-83 | Filed from `docs/vision.md`. ZSB-82 is the OS1 companion study; ZSB-83 the `companion.md` contract |

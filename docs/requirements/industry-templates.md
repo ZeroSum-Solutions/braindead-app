@@ -1,8 +1,8 @@
 # Industry templates
 
-Status: contract, revision 4 (2026-11-07). Approved by delegation: Devin asked for an autonomous
+Status: contract, revision 4 (2026-11-07). Approved by delegation: the owner asked for an autonomous
 overnight build "suitable for all of the 4 starting industries" (2026-11-07) after naming them on
-2026-11-06; Devin confirms or revises this file on review. Code follows this file; a change to a
+2026-11-06; the owner confirms or revises this file on review. Code follows this file; a change to a
 numbered rule needs a new revision first. Revision 2 applies the spec review by GPT-6.1 Sol and
 Gemini 4 Argon (both returned 7 BLOCK on revision 1); revision 3 applies Grok's advisory review of
 revision 2; revision 4 applies the four-model escalation audit of the branch (see "Changes").
@@ -15,7 +15,7 @@ crafts (commissions), AI and business agencies, gyms and personal trainers (winn
 and booking their first session). One owner action applies a template; it is fast, idempotent
 and runs in one transaction. It leaves the booking page off line; the owner takes it live from
 `/setup` (IT-11) and can create deals from the dashboard. An owner-run script creates a tenant and its first owner, so
-Zero Sum Solutions becomes tenant 1 and Devin picks the agency template on first sign-in.
+Zero Sum Solutions becomes tenant 1 and the owner picks the agency template on first sign-in.
 
 Out of scope: editing a template after it is applied, switching templates, editing resource
 hours or adding closures (later revision), several appointment types per business (needs shared
@@ -27,8 +27,8 @@ data), and any vertical integration beyond the connections catalog (`connections
 
 ## Evidence and decisions
 
-- Devin, 2026-11-06 (`~/Inbox/plans/_unassigned/2026-11/2026-11-06-hub-architecture-decision.md`,
-  "Devin's decisions"): curate the OS to the business to reduce decision fatigue; first goal is
+- the owner, 2026-11-06 (`~/Inbox/plans/_unassigned/2026-11/2026-11-06-hub-architecture-decision.md`,
+  "the owner's decisions"): curate the OS to the business to reduce decision fatigue; first goal is
   making the client money; scale to thousands of businesses, so every per-tenant step must be
   cheap; first verticals jewelry, ceramics and other crafts, AI/business agencies (Zero Sum is
   tenant 1), gyms and personal trainers.

@@ -15,7 +15,7 @@ C-7 (`tier` also `native`), C-13 (a native disconnect deletes the sealed tokens 
 to uninstall with the stored token (`appUninstall`, as today), then marks the row `disconnected`; the uninstall webhook that follows is idempotent), C-14 (the
 sealed tokens and the install ledger are stored; still no orders or customer data).
 
-Revision 3 (2026-11-07, Devin's direction): the managed tier opens on production now, with
+Revision 3 (2026-11-07, the owner's direction): the managed tier opens on production now, with
 Zero Sum Solutions (tenant 1) first, instead of waiting for the two-week preview measurement.
 That measurement keeps running on preview as monitoring only and gates nothing. C-17 is
 rewritten to say what opening on production needs and what was seen on the first production
@@ -49,7 +49,7 @@ role for workers (all workers share one pattern today; Known limits).
 
 ## Evidence and decisions
 
-- Direction (Devin, 2026-11-06): two tiers. Our own verified OAuth apps for core providers on
+- Direction (the owner, 2026-11-06): two tiers. Our own verified OAuth apps for core providers on
   the sealed-token path (Google Calendar is built; Stripe, Twilio and Resend have their own
   contracts). Composio managed auth for the long tail behind one adapter. The Composio Pro
   pilot ($29/month) is approved. Brief and reviews:
@@ -596,7 +596,7 @@ role for workers (all workers share one pattern today; Known limits).
   dedicated allowlist, `connectionsRouteAllowed` (`apps/dashboard/src/lib/server/api-proxy.ts:62,92`),
   not through `AREAS`, and has dedicated handlers for connect, callback, callback status, pending
   `DELETE` and confirm, as `calendar-connect.ts` does.
-- **C-17 Production opening and measurement.** Devin directed on 2026-11-07 that production
+- **C-17 Production opening and measurement.** the owner directed on 2026-11-07 that production
   opens now, Zero Sum first; the preview measurement is monitoring only and gates nothing.
   What opening needed, and where each item stands:
   - deferred verification on for the Composio project, and a callback without `session_uri`
@@ -611,7 +611,7 @@ role for workers (all workers share one pattern today; Known limits).
   - revoke and delete remove the app from the store. **Met:** on preview run 4 and on both
     production runs: the row ended `disconnected` with `revoke_outcome = revoked`, Composio
     held 0 accounts, and the app was gone from the store's installed apps;
-  - Devin approved C-14's retention terms for client data. **Met** 2026-11-07. Both Composio
+  - the owner approved C-14's retention terms for client data. **Met** 2026-11-07. Both Composio
     projects are on the Pro plan with Zero Data Retention on (a second project has no extra fee);
   - a production Composio project, a production key with the same permissions as the preview
     key (Proxy Execute included), a Shopify auth config with `read_orders` only, and the
@@ -638,7 +638,7 @@ role for workers (all workers share one pattern today; Known limits).
     granted.
   - **Other stores.** The production app `ZS Business Connections` is not distributed. Shopify
     installs it today only on stores of the development organization. For any other store,
-    Shopify needs one irreversible choice that Devin makes: Public distribution (App Store
+    Shopify needs one irreversible choice that the owner makes: Public distribution (App Store
     review, protected customer data review, the data protection details, and a one-time
     registration fee) or Custom distribution (an install link per store, or per Plus
     organization, no review, protected data always available, one auth config per app). Until
@@ -647,7 +647,7 @@ role for workers (all workers share one pattern today; Known limits).
 ### Revision 4: the Shopify App Store listing (2026-11-07, Track K)
 
 Goal: clear every Shopify App Store requirement that costs no money, so the listing can go in
-when Devin pays the one-time registration fee. This revision adds a **native** tier (`native`)
+when the owner pays the one-time registration fee. This revision adds a **native** tier (`native`)
 for Shopify beside the `composio` tier, an embedded app page, install-to-tenant binding with no
 operator, and the compliance webhooks. It changes C-1, C-4, C-7, C-13 and C-14 only where
 named. This revision did not submit the listing. **Listing state (updated 2026-11-20):** the
@@ -1056,7 +1056,7 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     so the 240 per 10 minutes per-address budget (C-21) holds about eleven welcome pages
     behind one address.
   - Footer, outside the script's reach: Privacy `https://zerosumsolutions.com/privacy#shopify`,
-    Terms `https://zerosumsolutions.com/terms#shopify` and Support `mailto:devin@zerosumsolutions.com`.
+    Terms `https://zerosumsolutions.com/terms#shopify` and Support `mailto:support@zerosumsolutions.com`.
   - Unchanged: per-shop frame-ancestors (C-20), no cookie, bearer token per call, no token or
     customer data in logs.
   - Deploy order for this change: the API first, then the workers. The API on `main` before

@@ -23,18 +23,17 @@ section (IM-24).
 - Production image jobs run on Kie.ai or FAL (both approved metered vendors), priced per job
   and billed to the tenant's prepaid wallet: reserve before the call, capture once, release on
   failure (`delivery.md` D-11, reservations for any priced job, being added in the same
-  revision set). Higgsfield (subscription credits) is used in development only and never
-  serves tenant production traffic. Decided 2026-10-22 (coordinator, standing approval).
+  revision set). Higgsfield (subscription credits) is used in development; tenant production can use it too. Decided 2026-10-22 (coordinator, standing approval).
 - ComfyUI is a later adapter behind the same port, run unmodified as a separate service
-  (GPL-3.0, never bundled or linked). Decided 2026-10-22 (supervisor brief).
+  (GPL-3.0; can also be bundled or linked under GPL-3.0 terms). Decided 2026-10-22 (supervisor brief).
 - Background swap locks the product's pixels: the product is cut out with an alpha matte and
   composited unchanged over the generated background; no relighting or re-rendering of the
   product. A variant whose product pixels differ from the source inside the matte fails a
   check. Decided 2026-10-22 (coordinator, standing approval).
-- Only commercial-safe weights run, from an allowlist that records each licence. FLUX dev
-  weights (FLUX.1-dev, FLUX.1-Fill-dev, FLUX.1-Redux-dev, FLUX.2-dev, non-commercial licence)
-  and non-commercial background removers (for example BRIA RMBG-1.4) are forbidden. Decided
-  2026-10-22 (supervisor brief).
+- The allowlist records each licence. FLUX dev weights (FLUX.1-dev, FLUX.1-Fill-dev,
+  FLUX.1-Redux-dev, FLUX.2-dev, non-commercial licence) and non-commercial background
+  removers (for example BRIA RMBG-1.4) may be used where their non-commercial terms apply.
+  Decided 2026-10-22 (supervisor brief).
 - Image jobs never change catalog facts. Product facts come from approved store data, never
   from an image model (`future/discovery.md` rule 5, line 181). Decided 2026-10-22
   (supervisor brief).

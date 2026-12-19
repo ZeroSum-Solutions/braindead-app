@@ -1,10 +1,10 @@
 # Dashboard directions (L3 proofs, G3 passed: Direction A)
 
-Owner: studio (agent) · Approver: Devin · Revision 1 · 2026-10-21
+Owner: studio (agent) · Approver: the owner · Revision 1 · 2026-10-21
 
 Two directions for the owner dashboard, proved on Home and Inbox at phone (390×844) and
 desktop (1440×900), on the demo tenant's data. They are static HTML proofs, not app code.
-After Devin picks one, its tokens go into `apps/dashboard/src/styles/theme.css` and the
+After the owner picks one, its tokens go into `apps/dashboard/src/styles/theme.css` and the
 components get rebuilt in the app (L5 onward).
 
 - `a-light-tray/index.html`: Direction A, light tray.
@@ -15,13 +15,13 @@ components get rebuilt in the app (L5 onward).
 
 ## Decision (G3, 2026-10-22)
 
-Devin chose **Direction A, light tray**. A also takes two things from B, already in the
+the owner chose **Direction A, light tray**. A also takes two things from B, already in the
 proof: the named list of people inside the first Needs-you card, and the + button in the
 top bar on phone. A Gemini 4 Argon visual review found 4 BLOCK and 14 WARN items across
 both proofs; all were fixed before the decision. B stays here as a reference for a
 possible dark theme.
 
-## Evidence (Devin's references, 2026-10-21)
+## Evidence (the owner's references, 2026-10-21)
 
 These are the 11 images he shared: the Active agents card, a phone to-do app, a team dashboard, the Sixfold pill
 nav, a conversion-rate card, a composer with attachment chips, banking and savings trays,

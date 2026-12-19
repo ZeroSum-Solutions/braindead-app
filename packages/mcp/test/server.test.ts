@@ -653,7 +653,7 @@ describe("outreach tools (outreach-sequencer.md OS-22)", () => {
            postal_address='{"line1":"1 Market St","city":"San Francisco","region":"CA","postalCode":"94105","country":"US"}'::jsonb WHERE tenant_id=$1`, [fixture.a.tenantId]);
       await tx.query(
         `INSERT INTO outreach_mailboxes (tenant_id,id,email,display_name,status,sealed_refresh_token,granted_scopes,daily_limit,created_at,updated_at)
-         VALUES ($1,$2,'devin@zerosum-solutions.com','Sam Sender','active',$3,'{}',20,now(),now())`,
+         VALUES ($1,$2,'owner-a@zerosum-solutions.com','Sam Sender','active',$3,'{}',20,now(),now())`,
         [fixture.a.tenantId, mailboxId, sealRefreshToken(seal, { tenantId: fixture.a.tenantId, connectionId: mailboxId }, "fake-refresh")]);
     });
     const tokens = { owner: await signedInMember(fixture.a.tenantId, "owner"), staff: await signedInMember(fixture.a.tenantId, "staff"), out: await signedInMember(fixture.b.tenantId, "owner") };

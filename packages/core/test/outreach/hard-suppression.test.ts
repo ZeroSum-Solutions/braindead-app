@@ -1,11 +1,11 @@
-// Devin's hard suppression (2026-11-07): a prospect list that includes Broken English or
+// the owner's hard suppression (2026-11-07): a prospect list that includes Broken English or
 // Rise Movement, their staff or their domains must come out without them.
 import { describe, expect, it } from "vitest";
 import { consentBlock, filterHardSuppressed, hardSuppressionHit, isHardSuppressed } from "../../src/index.js";
 
 const list = [
   { company: "Iron Peak Fitness", email: "owner@ironpeakfit.com", name: "Sam Lee" },
-  { company: "Broken English Jewelry", email: "devin@brokenenglishjewelry.com", name: "Devin W" },
+  { company: "Broken English Jewelry", email: "buyer@brokenenglishjewelry.com", name: "Owner W" },
   { company: "BE Store NY", email: "ny@shop.brokenenglishjewelry.com" },
   { company: "Studio X", website: "https://www.risemovement.studio/about", email: "hello@studiox.com" },
   { company: "Rise Movement", email: "front@gmail.com" },

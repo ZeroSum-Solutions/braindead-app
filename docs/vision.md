@@ -1,6 +1,6 @@
 # Vision: the whole company on one phone
 
-Status: recorded 2026-11-22 (ZSB-68) from Devin's product-planning recording of the same day.
+Status: recorded 2026-11-22 (ZSB-68) from the owner's product-planning recording of the same day.
 Audited against `main` at `adc22ac`, `docs/direction.md`, the B01 to B26 backlog, the requirement
 contracts, the ZSB tracker and the BrainDead Business Plan (ZAB) launch plan, by Claude and,
 independently, by GPT-6.2 Sol. Every code claim below was checked in the code.
@@ -8,7 +8,7 @@ independently, by GPT-6.2 Sol. Every code claim below was checked in the code.
 This file holds the end goal and the verdict on each idea. It does not replace
 `docs/direction.md`: that file still sets the order of work and the trust rules, and a numbered
 rule still lives in `docs/requirements/`. An idea here becomes scope only when it has a contract
-or a ticket. Items marked **D-n** were decisions for Devin; all eight were decided on 2026-11-24 (ZSB-81, section 6).
+or a ticket. Items marked **D-n** were decisions for the owner; all eight were decided on 2026-11-24 (ZSB-81, section 6).
 
 **New to the repo? Read this file first, then `docs/direction.md`, then the contract for your
 ticket.**
@@ -174,14 +174,14 @@ Kept as written before the grill. All nine were resolved in the ZSB-81 grill on 
 6. **Agent count.** "Hundreds of agents" means hundreds of task types under a few seats, not
    hundreds of standing agents. `agents.md` still rules out delegation; B12 revises it first.
 7. **Agent computers.** Parked; the OpenMausBot pilot already failed on approvals (V-30).
-8. **Voice first.** Devin wants talking to the companion to be the main way to work. V-01 said
+8. **Voice first.** the owner wants talking to the companion to be the main way to work. V-01 said
    text first, voice later, and rule 5 keeps approvals on a screen. Voice can do everything except
    approve; the approval is a tap on the card the voice prepared. D-6.
 9. **"Just do it" with undo.** OS1 runs low-stakes actions at once with a 60-second undo. Our
    trust table allows that only for reading, sorting, labelling and drafting. A send, a publish, a
    connection or money never runs on undo alone. D-7.
 
-## 6. Decisions for Devin
+## 6. Decisions for the owner
 
 Run as one grill session (ZSB-81) on 2026-11-24. D-6 to D-8 were added from the OS1 study (ZSB-82). The
 questions below are kept as asked; the answers are under "Decisions taken", and they win where the
@@ -211,7 +211,7 @@ builds the front door.
 
 Terms are defined in `GLOSSARY.md`; hard-to-reverse choices have ADRs in `docs/adr/`.
 
-**Principles (Devin)**
+**Principles (the owner)**
 - **P-1** Build each part whole, once. Friction is a defect. Security is folded into the flow,
   not added as gates. A full rebuild is allowed where the base is wrong.
 - **P-2** Each feature is also a standalone service, marketed while it is built to earn income and
@@ -233,7 +233,7 @@ reply discloses no order details. Today's Shopify query has neither buyer identi
 Faire.
 
 **Connections (Plaud round 1).** Shopify, Etsy, Stripe, Shippo and Klaviyo, each built whole and
-built and tested by 2027-01-05. Etsy and Faire go live only when the provider approves access. Faire is the sixth connection (Devin, 2026-11-24): read-only wholesale orders into
+built and tested by 2027-01-05. Etsy and Faire go live only when the provider approves access. Faire is the sixth connection (the owner, 2026-11-24): read-only wholesale orders into
 the same order-reply job, built and tested by 2027-01-14 against Faire's test setup, live when Faire
 approves access. Pirate Ship is out (no API). QuickBooks stays at Stage 3.
 Etsy and Faire review app access by hand: apply in the first week so review runs during the build.
@@ -250,13 +250,13 @@ Etsy and Faire review app access by hand: apply in the first week so review runs
   ceiling (B11). Tests cover drafting on a Solo trial and on a tester grant, denial on Free, and the
   fall back to Free when a trial or grant ends without a subscription.
 - Testers redeem a single-use, email-bound invite code for a 14-day Solo grant with no card and no
-  operator step. Devin authorises each batch up front. PL-21..24 are revised to fit.
+  operator step. the owner authorises each batch up front. PL-21..24 are revised to fit.
 - Standalone-service prices (site and AEO audit, AEO fix, funnel check, experiment cards, formation
-  research) live in `plans.ts` next to the plans, once Devin approves them from self-serve buyer
+  research) live in `plans.ts` next to the plans, once the owner approves them from self-serve buyer
   evidence and delivery cost; Dec 14 is the review date. Agency packages and quotes stay in ZAB's
   offer brief; the $500 audit credit and fix-sprint figures are pilot guesses (ZAB-112), and a payment
   or deposit decides whether that pilot continues. All five services are built and tested by Jan 14
-  whatever the pilot shows (Q2, Devin, 2026-11-25).
+  whatever the pilot shows (Q2, the owner, 2026-11-25).
 - The existing $10/month Stripe connection add-on stays. New bundles (stacks, single agents) are
   priced after the revenue-share research (ZSB-78).
 - Tiers against a revenue share (about 2%, possibly falling by phase) is research again, raised in
@@ -329,10 +329,10 @@ by Jan 14. Launch checks: recording consent and indicator, consent before sharin
 with a third-party AI (Apple), in-app reporting of AI output (Google Play), and EU AI Act
 first-contact disclosure.
 
-**Dates (Devin, 2026-11-24).** These are Devin's dated targets, not estimates. Everything below is
+**Dates (the owner, 2026-11-24).** These are the owner's dated targets, not estimates. Everything below is
 built and tested by 2027-01-14, including public sign-up. On that day self-serve opens by invitation
 to both cohorts, alongside the agency and canvas soft launch and ZAB's friends-and-family preview
-(Devin, 2026-11-25). ZSB testers redeem single-use codes for the 14-day Solo grant; ZAB's free
+(the owner, 2026-11-25). ZSB testers redeem single-use codes for the 14-day Solo grant; ZAB's free
 testers get portal access only (ZAB-106). The 10 owners of the success measure (5 service, 5
 e-commerce, with real businesses and steady customer messages, plus spares) are recruited before
 Jan 14 and start that day:

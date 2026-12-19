@@ -41,7 +41,7 @@ beforeAll(async () => {
   h = await createApiHarness({ outreach: { tenants: allowed } });
   allowed.push(h.a.tenantId, h.b.tenantId);
   staff = await signedInMember(h.database, h.fixture, h.a.tenantId, "staff");
-  mailboxA = await seedTenant(h, h.a.tenantId, "devin@zerosum-solutions.com");
+  mailboxA = await seedTenant(h, h.a.tenantId, "owner-a@zerosum-solutions.com");
   mailboxB = await seedTenant(h, h.b.tenantId, "other@zerosum-solutions.com");
   unlisted = await createApiHarness({ outreach: { tenants: [] } });
 });
@@ -135,7 +135,7 @@ describe("the owner routes (OS-22)", () => {
     const response = await call(h.app, "GET", "/v1/outreach/mailboxes", { token: h.a.token });
     expect(response.status).toBe(200);
     const list = outreachMailboxListSchema.parse(response.body);
-    expect(list.items.map((item) => item.email)).toEqual(["devin@zerosum-solutions.com"]);
+    expect(list.items.map((item) => item.email)).toEqual(["owner-a@zerosum-solutions.com"]);
     expect(JSON.stringify(response.body)).not.toMatch(/zsg1|sealed|history|lease/);
   });
 

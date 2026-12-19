@@ -153,7 +153,7 @@ describe("one real run with FakeGmail", () => {
   const allowed: string[] = [];
   const clock = { ms: Date.parse("2026-11-09T16:00:00.000Z") }; // Monday 08:00 in Los Angeles
   const fake = new FakeGmail({ now: () => new Date(clock.ms) });
-  const ADDRESS = "devin@zerosum-solutions.com";
+  const ADDRESS = "owner-a@zerosum-solutions.com";
   let mailboxId: string;
   let campaignId: string;
 

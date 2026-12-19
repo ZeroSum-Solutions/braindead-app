@@ -6,7 +6,7 @@ only. No code was ported, so `NOTICE` needs no new entry (see section 4).
 ## 1. What was studied, and where
 
 All cal.diy paths are at commit `54343aa685ae8f33159d2f485ec4a57bad5c574a`, read with
-`git show 54343aa:<path>`. The scheduler is the read-only clone at
+`git show 54343aa:<path>`. The scheduler is the read-only copy at
 `/Users/zero-suminc./.cache/zs-sources/rise-scheduler-64b7fe78` (commit `64b7fe78`). No REA
 evidence ids: the sources are plain repositories, so source reading was enough.
 

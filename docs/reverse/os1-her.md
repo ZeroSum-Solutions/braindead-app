@@ -1,6 +1,6 @@
 # OS1 study: the reference for the business companion
 
-Ticket: ZSB-82. Studied 2026-11-22 for Devin, who named this product "extremely close to what I
+Ticket: ZSB-82. Studied 2026-11-22 for the owner, who named this product "extremely close to what I
 want to build, only directed at creating businesses".
 
 ## 1. What was studied, and from where
@@ -71,7 +71,7 @@ how the product should feel. It is not a production design for many tenants.
 | One companion voice, workers behind it | Chief of Staff seat (`direction.md` §3); one drafting agent; no task record, no command entry | **Keep.** The companion is the Chief of Staff's face. "Hundreds of agents" are the task types behind it |
 | Background runs plus a swarm screen | Agent runs, switches and cost exist (`packages/core/src/agents`) | **Keep.** The swarm view becomes "your team at work": the owner's employee agents, each with a status and a stop |
 | Fixed card catalog, schema-checked | V-05 already says "a fixed set of typed cards, never free HTML" | **Keep, and widen.** Add form cards that ask for missing fields (business name, hours, service list, prices), a connect card and a plan-step card. Every card has a phrase and a tap |
-| Fast judge picks when and which card | Jev is in Devin's tool set; nothing in this repo uses it | **Research (ZSB-75).** Judges only. It never acts and never approves |
+| Fast judge picks when and which card | Jev is in the owner's tool set; nothing in this repo uses it | **Research (ZSB-75).** Judges only. It never acts and never approves |
 | Spoken phrase match, no model | No command entry (`direction.md` §4, gap 3) | **Keep.** Cheapest, most predictable path for navigation and simple commands |
 | Swipe to screens | PWA with six areas at 390x844 (`apps/dashboard`) | **Keep.** Talk is home. Swipe left to canvas and tools: calendar, customers, inbox, site, team (employee agents) |
 | Low-stakes acts at once with undo | Agents may read, sort, label and draft alone (`direction.md` trust table) | **Keep, inside our table.** Undo covers internal reversible changes only. It never covers a send, a publish or money |
@@ -81,7 +81,7 @@ how the product should feel. It is not a production design for many tenants.
 | Memory ledger with real delete | Company facts with who set each (ZSB-43); export and delete (B13, B14) | **Keep.** Facts show their source; "forget that" maps to delete with a receipt |
 | Its own cloud computer, reaches the owner's computer | V-30: parked after the OpenMausBot pilot failed on approvals | **Still deferred.** The business companion works through connections and the action path, not by driving a desktop |
 | Single user, keys on one machine | Multi-tenant, RLS, one action path | **Do not copy.** Every OS1 shortcut that assumes one user is out |
-| Cloned film voice | — | **Drop.** Use a licensed or original voice with rights for commercial use (`docs/licenses.md`) |
+| Copied film voice | — | Use a licensed or original voice with rights for commercial use (`docs/licenses.md`) |
 
 ## 5. What it adds to the vision
 

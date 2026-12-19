@@ -16,8 +16,8 @@ import {
 import { campaignBody, createWorld, DAY, MINUTE, MONDAY_0700_LA, prospect, type World } from "./harness.js";
 
 const SECRET = "outreach-worker-test-secret-0123456789";
-const ADDR = "devin@zerosum-solutions.com";
-const OTHER = "devin.wiggins@zerosum-solutions.com";
+const ADDR = "owner-a@zerosum-solutions.com";
+const OTHER = "owner-b@zerosum-solutions.com";
 /** Monday 08:30 PST: inside the usual 08:00..10:30 window. */
 const OPEN = MONDAY_0700_LA + 90 * MINUTE;
 /** Monday 08:00 PST: the window opens. */
@@ -150,7 +150,7 @@ describe("access and the send switch (OS-1, OS-10)", () => {
   });
 
   it("sends the prospect's researched opener as plain text, and an opener holding {{company}} stays literal (OS-5, OS-7)", async () => {
-    const r = await rig({ count: 0, campaign: { steps: [{ subject: "Quick idea for {{company}}", body: "Hi {{first_name}},\n\n{{opener}}\n\nBest,\nDevin", delayBusinessDays: 0 }] } });
+    const r = await rig({ count: 0, campaign: { steps: [{ subject: "Quick idea for {{company}}", body: "Hi {{first_name}},\n\n{{opener}}\n\nBest,\nthe owner", delayBusinessDays: 0 }] } });
     const opener = "Saw {{company}} opened a second shop on Main St.";
     const imported = (await r.session.importProspects(r.campaignId, { prospects: [prospect(1, { opener: `  ${opener}  ` })] }, randomUUID())).result;
     expect(imported).toMatchObject({ imported: 1, rejected: [] });
@@ -160,7 +160,7 @@ describe("access and the send switch (OS-1, OS-10)", () => {
     await r.run();
     const [message] = r.fake.sent;
     expect(message!.subject).toBe("Quick idea for Acme 1");
-    expect(message!.body).toContain(`Hi Pat1,\n\n${opener}\n\nBest,\nDevin`);
+    expect(message!.body).toContain(`Hi Pat1,\n\n${opener}\n\nBest,\nthe owner`);
   });
 
   it("stops a prospect whose opener went missing after import instead of sending a blank line (OS-14)", async () => {
