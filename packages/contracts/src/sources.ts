@@ -28,4 +28,4 @@ export const observeSourceOutputSchema = actionOutSchema(obj({ record: sourceRec
 export const observeSourceRequestSchema = observeSourceInputSchema.omit({ sourceRecordId: true });
 export const listSourcesQuerySchema = obj({ subjectType: sourceSubjectTypeSchema, subjectId: idSchema });
 export const sourceListSchema = listResponseSchema(sourceRecordSchema);
-export type SourceList = z.infer<typeof sourceListSchema>; export type SourceSubject = z.infer<typeof sourceSubjectSchema>;
+export type SourceSubject = z.infer<typeof sourceSubjectSchema>;

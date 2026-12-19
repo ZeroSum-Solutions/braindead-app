@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import process from "node:process";
 import { createGmailClient, createGoogleClient, createOutreachOperator } from "@zs/core";
 import { assertRuntimeLogin } from "@zs/db";
-import { openScopedDb } from "../delivery/worker-kit.js";
+import { defined, openScopedDb } from "../delivery/worker-kit.js";
 import { redactSecrets } from "../hosted.js";
 import { checkOutreachDatabaseUrl } from "../outreach/config.js";
 import {
@@ -36,7 +36,7 @@ try {
     makeGoogle: (redirectUrl: string) => createGoogleClient({
       config: {
         clientId: s.OUTREACH_GOOGLE_CLIENT_ID ?? "", clientSecret: s.OUTREACH_GOOGLE_CLIENT_SECRET ?? "", redirectUrl,
-        scopes: [...OUTREACH_GMAIL_SCOPES], ...(s.GOOGLE_TOKEN_BASE_URL ? { tokenBaseUrl: s.GOOGLE_TOKEN_BASE_URL } : {}),
+        scopes: [...OUTREACH_GMAIL_SCOPES], ...defined({ tokenBaseUrl: s.GOOGLE_TOKEN_BASE_URL }),
       },
     }),
     checkTenant: async (tenantId: string) => {

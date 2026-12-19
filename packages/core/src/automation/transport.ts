@@ -15,9 +15,7 @@ for (const [net, prefix] of [
   ["fc00::", 7], ["fe80::", 10], ["fec0::", 10], ["ff00::", 8],
 ] as const) blocked.addSubnet(net, prefix, "ipv6");
 const loopback = new BlockList();
-loopback.addSubnet("127.0.0.0", 8, "ipv4");
-loopback.addAddress("::1", "ipv6");
-
+loopback.addSubnet("127.0.0.0", 8, "ipv4"); loopback.addAddress("::1", "ipv6");
 function ipv6Groups(address: string): number[] | null {
   if (isIP(address) !== 6) return null;
   let text = address.toLowerCase().split("%")[0]!;
@@ -27,13 +25,11 @@ function ipv6Groups(address: string): number[] | null {
     text = `${text.slice(0, tail.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
   }
   const [head, rest] = text.includes("::") ? text.split("::") as [string, string] : [text, null];
-  const left = head ? head.split(":") : [];
-  const right = rest ? rest.split(":") : [];
+  const left = head ? head.split(":") : [], right = rest ? rest.split(":") : [];
   const fill = rest === null ? [] : Array<string>(8 - left.length - right.length).fill("0");
   const groups = [...left, ...fill, ...right].map((g) => Number.parseInt(g, 16));
   return groups.length === 8 && groups.every((g) => Number.isInteger(g) && g >= 0 && g <= 0xffff) ? groups : null;
 }
-
 /** Extract IPv4 from `::/96`, `::ffff:0:0/96`, SIIT `::ffff:0:0:0/96`, or 6to4 `2002::/16` (excluding `::` and `::1`). */
 function embeddedIpv4(address: string): string | null {
   const g = ipv6Groups(address);
@@ -45,25 +41,18 @@ function embeddedIpv4(address: string): string | null {
   if (zero(0, 4) && g[4] === 0xffff && g[5] === 0) return v4(g[6]!, g[7]!);
   return g[0] === 0x2002 ? v4(g[1]!, g[2]!) : null;
 }
-
 export interface UrlPolicy { readonly allowLoopback?: boolean }
-
 export function addressRefused(address: string, policy: UrlPolicy = {}): boolean {
-  const v4 = embeddedIpv4(address);
-  const family = v4 ? 4 : isIP(address);
+  const v4 = embeddedIpv4(address), family = v4 ? 4 : isIP(address);
   if (family === 0) return true;
-  const type = family === 4 ? "ipv4" : "ipv6";
-  const value = v4 ?? address;
+  const type = family === 4 ? "ipv4" : "ipv6", value = v4 ?? address;
   return !(policy.allowLoopback && loopback.check(value, type)) && blocked.check(value, type);
 }
-
 const PRIVATE_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
-
 export function webhookUrlProblem(raw: string, policy: UrlPolicy = {}): string | null {
   let url: URL;
   try { url = new URL(raw); } catch { return "not_a_url"; }
-  const host = url.hostname.toLowerCase();
-  const bare = host.startsWith("[") ? host.slice(1, -1) : host.replace(/\.$/, "");
+  const host = url.hostname.toLowerCase(), bare = host.startsWith("[") ? host.slice(1, -1) : host.replace(/\.$/, "");
   const literal = isIP(bare) !== 0;
   const isLoopback = bare === "localhost" || (literal && !addressRefused(bare, { allowLoopback: true }) && addressRefused(bare));
   if (url.username || url.password) return "credentials_in_url";
@@ -72,30 +61,21 @@ export function webhookUrlProblem(raw: string, policy: UrlPolicy = {}): string |
   if (bare === "localhost") return policy.allowLoopback ? null : "private_address";
   return !bare.includes(".") || PRIVATE_SUFFIXES.some((s) => bare.endsWith(s)) ? "private_address" : null;
 }
-
 export interface WebhookPost {
-  readonly url: string;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly body: string;
-  readonly signal: AbortSignal;
+  readonly url: string; readonly headers: Readonly<Record<string, string>>; readonly body: string; readonly signal: AbortSignal;
 }
 export type WebhookResponse = { readonly status: number } | { readonly error: string };
 export interface WebhookTransport { post(request: WebhookPost): Promise<WebhookResponse> }
-type Lookup = (
-  hostname: string, options: { all: true },
-  callback: (error: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void,
-) => void;
-
+type Lookup = (hostname: string, options: { all: true },
+  callback: (error: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void) => void;
 const RESPONSE_LIMIT = 4096;
-
 export function createNodeWebhookTransport(options: UrlPolicy & { readonly lookup?: Lookup } = {}): WebhookTransport {
   const resolve: Lookup = options.lookup ?? ((hostname, opts, cb) => dnsLookup(hostname, opts, cb));
   const guardedLookup = (hostname: string, opts: object, cb: (...args: unknown[]) => void) => {
     resolve(hostname, { all: true }, (error, addresses) => {
       if (error) return cb(error);
-      if (addresses.length === 0 || addresses.some((e) => addressRefused(e.address, options))) {
+      if (addresses.length === 0 || addresses.some((e) => addressRefused(e.address, options)))
         return cb(Object.assign(new Error("Address refused by the webhook URL policy"), { code: "EADDRREFUSED" }));
-      }
       return (opts as { all?: boolean }).all ? cb(null, addresses) : cb(null, addresses[0]!.address, addresses[0]!.family);
     });
   };
@@ -103,14 +83,12 @@ export function createNodeWebhookTransport(options: UrlPolicy & { readonly looku
     post: (input) => new Promise<WebhookResponse>((settle) => {
       const problem = webhookUrlProblem(input.url, options);
       if (problem) return settle({ error: `url_${problem}` });
-      const url = new URL(input.url);
-      const send = url.protocol === "https:" ? httpsRequest : httpRequest;
+      const url = new URL(input.url), send = url.protocol === "https:" ? httpsRequest : httpRequest;
       const literal = isIP(url.hostname.replace(/^\[|\]$/g, "")) !== 0;
       let done = false;
       const finish = (result: WebhookResponse) => { if (!done) { done = true; settle(result); } };
       const req = send(url, {
-        method: "POST",
-        headers: { ...input.headers, "content-length": Buffer.byteLength(input.body).toString() },
+        method: "POST", headers: { ...input.headers, "content-length": Buffer.byteLength(input.body).toString() },
         ...(literal ? {} : { lookup: guardedLookup as never }), // IP literals skip lookup; already checked above.
         signal: input.signal,
       }, (res) => {

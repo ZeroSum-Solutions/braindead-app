@@ -5,7 +5,7 @@ import { bodyLimit } from "hono/body-limit";
 import { apiErrorBody, verifyResendWebhook, type EdgeDependencies, type ResendWebhookSecrets } from "@zs/core";
 import type { AppEnv } from "../app.js";
 import { addressBucket, type ClientIpConfig } from "./client-ip.js";
-import type { Charge, RateLimiter } from "./limiter.js";
+import { createMemoryRateLimiter, DEFAULT_RATE_LIMITS, type Charge, type RateLimiter, type RateLimits } from "./limiter.js";
 import { RateLimited } from "./routes.js";
 
 export const NO_STORE = { "Cache-Control": "no-store" } as const;
@@ -31,6 +31,10 @@ export async function admitLimit(limiter: RateLimiter, edge: EdgeDependencies, c
   const taken = await limiter.take(charges, { signal: c.var.signal, remainingMs: () => c.var.deadline - edge.clock.now().getTime() });
   if (!taken.ok) throw new RateLimited(taken.retryAfterSeconds);
 }
+export const rateLimitsOf = (edge: EdgeDependencies, cfg: { readonly limits?: Partial<RateLimits>; readonly limiter?: RateLimiter }) =>
+  ({ limits: { ...DEFAULT_RATE_LIMITS, ...cfg.limits } as RateLimits, limiter: cfg.limiter ?? createMemoryRateLimiter(edge.clock) });
+export const jsonHandled = (c: Context<AppEnv>, out: { readonly handled: boolean; readonly reason?: string }) =>
+  c.json(out.handled ? { handled: true } : { handled: false, reason: out.reason }, 200);
 export function verifySvixResend(c: Context<AppEnv>, secrets: ResendWebhookSecrets, body: Uint8Array, now: Date) {
   const v = verifyResendWebhook({
     secrets, body, now,

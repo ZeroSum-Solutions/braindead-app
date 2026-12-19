@@ -10,7 +10,7 @@ import { parseOrFail } from "../crm/rows.js";
 import { lockTenantPlan } from "./plan-gate.js";
 import {
   CHECKOUT_LIFETIME_MS, CHECKOUT_RETRY_LIMIT_MS, iso, isOtherProvider, notStripe, one,
-  rememberUrl, runCheckout,
+  prefixCols, rememberUrl, runCheckout, stripeActionResolver,
 } from "./shared.js";
 import type { CheckoutSessionRequest, StripeClient } from "./stripe.js";
 
@@ -31,11 +31,7 @@ export interface TopUpTerms {
 export type TopUpDispatchConfig = { readonly topUp?: TopUpTerms };
 
 export const createTopUpHandler: ActionHandler<TopUpDispatchConfig> = {
-  async resolveTarget(tx, target) {
-    if (target.type !== "wallet_topup") throw new ValidationFailed("Top-ups require a wallet_topup target");
-    const tenantId = await currentTenant(tx);
-    return tenantId && tenantId === target.tenantId ? { tenantId, type: "wallet_topup", id: target.id } : null;
-  },
+  resolveTarget: stripeActionResolver("wallet_topup", "Top-ups require a wallet_topup target", currentTenant),
   async handle({ tx, command, binding, now, config }) {
     const { payload } = parseOrFail(createTopUpCommandSchema, command);
     if (command.target.id !== payload.topupId) throw new ValidationFailed("Target must name the top-up");
@@ -64,7 +60,6 @@ export const getTopUp = async (tx: Transaction, tenantId: string, topupId: strin
   const row = await one<TopUpRow>(tx, `SELECT ${TOPUP_COLS} FROM wallet_topups WHERE tenant_id=$1 AND id=$2`, [tenantId, topupId]);
   return row ? topUpFromRow(row) : null;
 };
-
 export interface TopUpForCheckout {
   readonly topup: TopUp; readonly walletCurrency: string | null; readonly checkout: CheckoutTerms | null;
   readonly checkoutUrl: string | null; readonly billingProvider: string;
@@ -73,17 +68,15 @@ export async function getTopUpForCheckout(tx: Transaction, tenantId: string, top
   const r = await one<TopUpRow & {
     wallet_currency: string | null; checkout_success_url: string | null; checkout_cancel_url: string | null;
     checkout_product_name: string | null; checkout_url: string | null; billing_provider: string | null;
-  }>(tx, `SELECT ${TOPUP_COLS.split(",").map((c) => `t.${c.trim()}`).join(", ")}, w.currency AS wallet_currency,
-    t.checkout_success_url, t.checkout_cancel_url, t.checkout_product_name, t.checkout_url, p.billing_provider
+  }>(tx, `SELECT ${prefixCols("t", TOPUP_COLS)}, w.currency AS wallet_currency, t.checkout_success_url,
+    t.checkout_cancel_url, t.checkout_product_name, t.checkout_url, p.billing_provider
     FROM wallet_topups t LEFT JOIN wallets w ON w.tenant_id=t.tenant_id LEFT JOIN tenant_plans p ON p.tenant_id=t.tenant_id
     WHERE t.tenant_id=$1 AND t.id=$2`, [tenantId, topupId]);
   if (!r) return null;
   const checkout = r.checkout_success_url !== null && r.checkout_cancel_url !== null && r.checkout_product_name !== null
     ? { successUrl: r.checkout_success_url, cancelUrl: r.checkout_cancel_url, productName: r.checkout_product_name } : null;
-  return {
-    topup: topUpFromRow(r), walletCurrency: r.wallet_currency, checkout,
-    checkoutUrl: r.checkout_url, billingProvider: r.billing_provider ?? "stripe",
-  };
+  return { topup: topUpFromRow(r), walletCurrency: r.wallet_currency, checkout,
+    checkoutUrl: r.checkout_url, billingProvider: r.billing_provider ?? "stripe" };
 }
 export const rememberCheckoutUrl = rememberUrl("wallet_topups");
 export const listTopUps = async (tx: Transaction, tenantId: string, limit = 20): Promise<TopUp[]> =>

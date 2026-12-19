@@ -2,14 +2,14 @@
 import * as C from "@zs/contracts";
 import type { Transaction, TransactionOptions } from "@zs/db";
 import { readClock } from "../booking/slots.js";
+import { qFirst } from "../common.js";
 import {
   RESUME_REPLY_ACTION, SEND_REPLY_ACTION, currentEmail, destinationChanged, discardReply, draftReply, openSendApproval,
 } from "../inbox/index.js";
 import type { MemberAccess } from "../members/access.js";
 import { loadReply } from "../reads/inbox.js";
-import { keyedEnvelope, toJson } from "./dispatch-util.js";
+import { approvalReq, keyedEnvelope, parseId, parseInput, parseKey, toJson } from "./dispatch-util.js";
 import { derivedId } from "./ids.js";
-import { parseInput } from "./session.js";
 
 export interface ReplyFlowHost {
   readonly tenantId: string; readonly actorId: string; readonly clock: { now(): Date };
@@ -30,21 +30,16 @@ const SQL_REBOUND = `SELECT a.target_id FROM actions x JOIN approvals a ON a.ten
 const SQL_PREV = `SELECT payload->>'destination' AS destination FROM approvals
   WHERE tenant_id=$1 AND action_type=$2 AND target_type='inbox_reply' AND target_id=$3
   ORDER BY requested_at DESC,id DESC LIMIT 1`;
-
 export function createReplyMethods(host: ReplyFlowHost) {
-  const { tenantId, actorId, clock, run, runApproved, read } = host;
-  const ctx = { dispatch: run };
+  const { tenantId, actorId, clock, run, runApproved, read } = host, ctx = { dispatch: run };
   const env = <T extends "inbox_reply" | "approval">(k: string, t: T, id?: string) => keyedEnvelope(tenantId, k, t, id);
   // Reserved `inbox:` prefix prevents callers from pre-claiming step keys.
   const stepKey = (k: string, step: string) => `inbox:${step}:${derivedId(tenantId, k, step)}`;
   const propose = async (reply: C.ReplyRecord, key: string) => {
     const { id, ...rest } = env(key, "approval");
-    const req = C.requestApprovalRequestSchema.parse({
-      action: { actionType: SEND_REPLY_ACTION, target: { type: "inbox_reply", id: reply.id }, payload: { replyId: reply.id } },
-      summary: `Send the reply "${reply.subject}"`,
-    });
-    const out = await run({ actionType: "approval.request", ...rest, payload: { approvalId: id, ...req } });
-    return parseInput(C.approvalOutputSchema, out, "result").result;
+    const req = approvalReq(SEND_REPLY_ACTION, "inbox_reply", reply.id, { replyId: reply.id }, `Send the reply "${reply.subject}"`);
+    return parseInput(C.approvalOutputSchema,
+      await run({ actionType: "approval.request", ...rest, payload: { approvalId: id, ...req } }), "result").result;
   };
   const revoke = (staleId: string, key: string, note?: string) => {
     const { id: _id, ...rest } = env(key, "approval", staleId);
@@ -52,31 +47,28 @@ export function createReplyMethods(host: ReplyFlowHost) {
   };
   return {
     async draftReply(body: unknown, key: unknown) {
-      const req = parseInput(C.draftReplyRequestSchema, body);
-      const { id, ...rest } = env(parseInput(C.idempotencyKeySchema, key, "Idempotency-Key"), "inbox_reply");
+      const req = parseInput(C.draftReplyRequestSchema, body), { id, ...rest } = env(parseKey(key), "inbox_reply");
       const draft = await draftReply({ actionType: "inbox.reply.draft", ...rest, payload: { replyId: id, ...req } }, ctx);
       await propose(draft.result, stepKey(rest.idempotencyKey, "propose"));
       return draft;
     },
     /** I-6, A-16: approve open proposal (or re-propose on address change -> 409) and run send. */
     async approveReply(replyId: unknown, body: unknown, key: unknown) {
-      const id = parseInput(C.uuidSchema, replyId, "reply ID"), req = parseInput(C.approveReplyRequestSchema, body);
-      const k = parseInput(C.idempotencyKeySchema, key, "Idempotency-Key"), now = new Date(readClock(clock));
-      const copyId = env(stepKey(id, "redraft"), "inbox_reply").id;
+      const id = parseId(replyId, "reply ID"), req = parseInput(C.approveReplyRequestSchema, body);
+      const k = parseKey(key), now = new Date(readClock(clock)), copyId = env(stepKey(id, "redraft"), "inbox_reply").id;
       const st = await read("approve", async (tx) => {
         const reply = await loadReply(tx, tenantId, id);
-        const bound = (await tx.query<{ id: string }>(
-          SQL_BOUND, [tenantId, k, RESUME_REPLY_ACTION, SEND_REPLY_ACTION, id])).rows[0]?.id ?? null;
+        const bound = (await qFirst<{ id: string }>(tx,
+          SQL_BOUND, [tenantId, k, RESUME_REPLY_ACTION, SEND_REPLY_ACTION, id]))?.id ?? null;
         const copy = reply?.status === "failed" && reply.deliveryReason === "destination_changed"
           ? await loadReply(tx, tenantId, copyId) : null;
         const copyOpen = copy ? await openSendApproval(tx, tenantId, copyId, now) : null;
         const current = reply ? await currentEmail(tx, tenantId, reply.contactId) : null;
-        const rebound = (await tx.query<{ target_id: string }>(
-          SQL_REBOUND, [tenantId, stepKey(k, "repropose"), stepKey(k, "rebind"), SEND_REPLY_ACTION],
-        )).rows[0]?.target_id ?? null;
+        const rebound = (await qFirst<{ target_id: string }>(tx,
+          SQL_REBOUND, [tenantId, stepKey(k, "repropose"), stepKey(k, "rebind"), SEND_REPLY_ACTION]))?.target_id ?? null;
         const open = await openSendApproval(tx, tenantId, id, now);
-        const previous = open ? null : (await tx.query<{ destination: string | null }>(
-          SQL_PREV, [tenantId, SEND_REPLY_ACTION, id])).rows[0] ?? null;
+        const previous = open ? null : (await qFirst<{ destination: string | null }>(tx,
+          SQL_PREV, [tenantId, SEND_REPLY_ACTION, id])) ?? null;
         return { reply, open, bound, current, rebound, previous, copy, copyOpen };
       });
       const { reply, open, bound, current, rebound, previous, copy, copyOpen } = st;
@@ -96,19 +88,16 @@ export function createReplyMethods(host: ReplyFlowHost) {
       }
       const retry = bound !== null;
       if (!retry && reply.status === "failed" && reply.deliveryReason === "destination_changed") {
-        if (copy) {
-          if (copyOpen) throw destinationChanged(copyOpen.destination, { replyId: copy.id, approvalId: copyOpen.id });
-          throw await repropose(copy, stepKey(k, "redraft-propose"), { replyId: copy.id });
-        }
+        if (copy) throw copyOpen ? destinationChanged(copyOpen.destination, { replyId: copy.id, approvalId: copyOpen.id })
+          : await repropose(copy, stepKey(k, "redraft-propose"), { replyId: copy.id });
         needsEmail();
         const { id: _c, ...step } = env(stepKey(id, "redraft"), "inbox_reply");
-        const payload = { replyId: copyId, contactId: reply.contactId, subject: reply.subject, body: reply.body };
-        const drafted = await draftReply({ actionType: "inbox.reply.draft", ...step, payload }, ctx);
+        const drafted = await draftReply({ actionType: "inbox.reply.draft", ...step,
+          payload: { replyId: copyId, contactId: reply.contactId, subject: reply.subject, body: reply.body } }, ctx);
         throw await repropose(drafted.result, stepKey(id, "redraft-propose"), { replyId: drafted.result.id });
       }
       if (!retry) {
-        if (reply.status !== "draft")
-          throw new C.Conflict("The reply is no longer a draft", { reason: "not_draft", status: reply.status });
+        if (reply.status !== "draft") throw new C.Conflict("The reply is no longer a draft", { reason: "not_draft", status: reply.status });
         needsEmail();
         if (open?.status === "approved" && open.decidedBy !== actorId)
           throw new C.Conflict("Another owner approved this reply", { reason: "approved_by_other", approvedBy: open.decidedBy });
@@ -123,8 +112,7 @@ export function createReplyMethods(host: ReplyFlowHost) {
       } else if (!retry) {
         if (approvalId === undefined) {
           const created = await propose(reply, stepKey(k, "propose"));
-          const seen = req.destination !== undefined ? req.destination : current;
-          if ((created.send?.destination ?? null) !== seen)
+          if ((created.send?.destination ?? null) !== (req.destination !== undefined ? req.destination : current))
             throw destinationChanged(created.send?.destination ?? null, { approvalId: created.id });
           approvalId = created.id;
         }
@@ -138,13 +126,12 @@ export function createReplyMethods(host: ReplyFlowHost) {
       }
     },
     async discardReply(replyId: unknown, body: unknown, key: unknown) {
-      const id = parseInput(C.uuidSchema, replyId, "reply ID");
+      const id = parseId(replyId, "reply ID");
       parseInput(C.replyStepRequestSchema, body);
-      const { id: _id, ...rest } = env(parseInput(C.idempotencyKeySchema, key, "Idempotency-Key"), "inbox_reply", id);
+      const { id: _id, ...rest } = env(parseKey(key), "inbox_reply", id);
       const discarded = await discardReply({ actionType: "inbox.reply.discard", ...rest, payload: { replyId: id } }, ctx);
-      const now = new Date(readClock(clock));
       const { access, open } = await read("inbox.drafts", async (tx, a) =>
-        ({ access: a, open: await openSendApproval(tx, tenantId, id, now) }));
+        ({ access: a, open: await openSendApproval(tx, tenantId, id, new Date(readClock(clock))) }));
       if (open && (C.roleCan(access.role, "approve") || (open.status === "pending" && open.requestedBy === actorId)))
         await revoke(open.id, stepKey(rest.idempotencyKey, "withdraw"));
       return discarded;

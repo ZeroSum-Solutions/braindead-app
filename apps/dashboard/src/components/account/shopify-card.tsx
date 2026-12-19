@@ -24,18 +24,16 @@ import { useKeys, useManagedConnections, usePendingManagedConnect } from "@/lib/
 import { useCan } from "@/lib/session";
 import { cn, relativeTime } from "@/lib/utils";
 import {
-  ActionDialog, ConfirmGrantPanel, CONN_STATUS, ConnCard, ConnRow, FactList, invalidateAll, LINK_CLS, ReturnBanner,
-  useDisconnectFlow, useIntentMutation, useLeave, useNoticeFocus, Warning, type StatusMeta,
+  ActionButton, ActionDialog, ConfirmGrantPanel, CONN_STATUS, ConnCard, ConnList, ConnRow, FactList, invalidateAll,
+  LINK_CLS, ReturnBanner, ROW_ACTIONS, useDisconnectFlow, useIntentMutation, useLeave, useNoticeFocus, Warning, type StatusMeta,
 } from "./shared";
 import { ShopifyClaim, useNativeShopify, type NativeShopify } from "./shopify-claim";
 
 const STATE: Record<ManagedConnection["status"], StatusMeta> = {
-  ...CONN_STATUS,
-  disconnected: { label: "Disconnected", tone: "neutral", icon: Clock },
+  ...CONN_STATUS, disconnected: { label: "Disconnected", tone: "neutral", icon: Clock },
 };
 const DISCONNECT_BULLETS = [
-  DISCONNECT_WHAT, DISCONNECT_AGENTS,
-  "If Shopify does not confirm, we tell you how to remove the app in your Shopify admin.",
+  DISCONNECT_WHAT, DISCONNECT_AGENTS, "If Shopify does not confirm, we tell you how to remove the app in your Shopify admin.",
 ];
 const RECONNECT_BULLETS = {
   native_install: [RECONNECT_NATIVE_WHAT, DISCONNECT_WHAT, RECONNECT_NATIVE_NEXT, RECONNECT_NATIVE_CONFIRM],
@@ -46,12 +44,11 @@ export function ShopifyCard({ notice, onNotice, waiting, onSettled }: {
   notice: ReturnNotice | null; onNotice: (n: ReturnNotice | null) => void; waiting: boolean; onSettled: () => void;
 }) {
   const canManage = useCan(MANAGE_MANAGED_CONNECTIONS);
-  const connections = useManagedConnections(canManage);
-  const pending = usePendingManagedConnect(canManage);
+  const [connections, pending] = [useManagedConnections(canManage), usePendingManagedConnect(canManage)];
   const { noticeRef, titleRef, finish, clear } = useNoticeFocus(onNotice);
   useStatusPolling(waiting && canManage, onNotice, onSettled);
   const items = connections.data ? currentConnections(connections.data) : [];
-  const hasLive = items.some((item) => item.status !== "disconnected");
+  const hasLive = items.some((i) => i.status !== "disconnected");
   const notSetUp = connections.isError && isApiError(connections.error, "not_found");
   const { state: nativeState, retry: retryNative } = useNativeShopify(canManage);
   const [relink, setRelink] = useState(false);
@@ -79,15 +76,12 @@ export function ShopifyCard({ notice, onNotice, waiting, onSettled }: {
       ) : notSetUp ? (
         <p className="text-sm text-fg-2" data-testid="shopify-not-set-up">Shopify connections are not set up on this server yet.</p>
       ) : connections.isError ? <ErrorNote error={connections.error} retry={() => connections.refetch()} />
-        : connections.isPending ? <LoadingRows rows={1} label="Loading Shopify" />
-        : (
+        : connections.isPending ? <LoadingRows rows={1} label="Loading Shopify" /> : (
           <>
             {items.length > 0 ? (
-              <ul className="-mx-4 divide-y divide-border-soft border-y border-border-soft lg:-mx-6" aria-label="Shopify stores">
-                {items.map((c) => (
-                  <ShopRow key={c.id} connection={c} nativeState={nativeState} onAction={clear} onRelink={setRelink} />
-                ))}
-              </ul>
+              <ConnList label="Shopify stores" border="border-y">
+                {items.map((c) => <ShopRow key={c.id} connection={c} nativeState={nativeState} onAction={clear} onRelink={setRelink} />)}
+              </ConnList>
             ) : null}
             {hasLive ? null : <ShopifyClaim autoStart={relink} onAutoStarted={() => setRelink(false)} />}
             {/* Native tier never asks for a typed shop domain; stores install from the Shopify App Store. */}
@@ -110,9 +104,7 @@ export function ShopifyCard({ notice, onNotice, waiting, onSettled }: {
 
 /** Polls connect status once per `active` edge; reads deps from a ref so rerenders never restart the loop. */
 function useStatusPolling(active: boolean, onNotice: (n: ReturnNotice | null) => void, onSettled: () => void) {
-  const api = useApi();
-  const qc = useQueryClient();
-  const { keys } = useKeys();
+  const [api, qc, { keys }] = [useApi(), useQueryClient(), useKeys()];
   const latest = useRef({ api, qc, keys, onNotice, onSettled });
   latest.current = { api, qc, keys, onNotice, onSettled };
   useEffect(() => {
@@ -133,16 +125,15 @@ function useStatusPolling(active: boolean, onNotice: (n: ReturnNotice | null) =>
 }
 
 function ConfirmShop({ pending, onDone }: { pending: PendingManagedConnection; onDone: (n: ReturnNotice) => void }) {
-  const api = useApi();
-  const { keys } = useKeys();
+  const [api, { keys }] = [useApi(), useKeys()];
   const scopes = connectionToolkit(pending.toolkit)?.providerScopes ?? [];
-  const tokens = pending.tokensWithAccess;
+  const t = pending.tokensWithAccess;
   const rows: [string, string, string][] = [
     ["Store", pending.shopDomain, "shopify-confirm-domain"],
     ["Name", pending.accountLabel, "shopify-confirm-label-value"],
     ["Shopify permissions", scopes.length > 0 ? scopes.join(", ") : "Read only", "shopify-confirm-scopes"],
-    ["Access tokens", tokens === 0 ? "None can read orders yet."
-      : `${tokens} ${tokens === 1 ? "token" : "tokens"} can read this store's orders.`, "shopify-confirm-tokens"],
+    ["Access tokens", t === 0 ? "None can read orders yet." : `${t} ${t === 1 ? "token" : "tokens"} can read this store's orders.`,
+      "shopify-confirm-tokens"],
   ];
   return (
     <ConfirmGrantPanel prefix="shopify" label="Confirm Shopify store"
@@ -161,13 +152,9 @@ function ConfirmShop({ pending, onDone }: { pending: PendingManagedConnection; o
 }
 
 function ConnectForm({ hasStores, onAction }: { hasStores: boolean; onAction: () => void }) {
-  const api = useApi();
-  const { leaving, go } = useLeave();
-  const [value, setValue] = useState("");
-  const [invalid, setInvalid] = useState(false);
+  const [api, { leaving, go }, value, setValue, invalid, setInvalid] = [useApi(), useLeave(), ...useState(""), ...useState(false)];
   const connect = useMutation({
-    mutationFn: (shopDomain: string) => api.startManagedConnect("shopify", shopDomain),
-    onSuccess: ({ authorizeUrl }) => go(authorizeUrl),
+    mutationFn: (shopDomain: string) => api.startManagedConnect("shopify", shopDomain), onSuccess: ({ authorizeUrl }) => go(authorizeUrl),
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -186,10 +173,8 @@ function ConnectForm({ hasStores, onAction }: { hasStores: boolean; onAction: ()
           placeholder="your-store.myshopify.com" value={value} disabled={connecting}
           onChange={(e) => { setValue(e.target.value); setInvalid(false); }}
           aria-invalid={error ? true : undefined} aria-describedby={describedBy} />
-        <Button type="submit" disabled={connecting || value.trim() === ""} aria-busy={connecting}
-          aria-describedby={describedBy} className="sm:shrink-0">
-          <Plug aria-hidden />{connecting ? "Opening Shopify…" : "Connect Shopify"}
-        </Button>
+        <ActionButton type="submit" busy={connecting} disabled={connecting || value.trim() === ""} label="Connect Shopify"
+          busyLabel="Opening Shopify…" icon={<Plug aria-hidden />} aria-describedby={describedBy} className="sm:shrink-0" />
       </div>
       {error ? <p id="shopify-domain-error" role="alert" className="text-sm text-danger" data-testid="shopify-connect-error">{error}</p>
         : <p id="shopify-domain-help" className="text-xs text-meta">{SHOP_DOMAIN_HELP}</p>}
@@ -200,39 +185,32 @@ function ConnectForm({ hasStores, onAction }: { hasStores: boolean; onAction: ()
 function ShopRow({ connection: c, nativeState, onAction, onRelink }: {
   connection: ManagedConnection; nativeState: NativeShopify; onAction: () => void; onRelink: (active: boolean) => void;
 }) {
-  const api = useApi();
-  const { keys } = useKeys();
-  const toast = useToast();
-  const { leaving, go } = useLeave();
+  const [api, { keys }, toast, { leaving, go }] = [useApi(), useKeys(), useToast(), useLeave()];
   const [dialog, setDialog] = useState<"disconnect" | "reconnect" | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const live = c.status === "active" || c.status === "reauthorize";
   const name = c.accountLabel ?? c.accountDomain;
-  const payload = { connectionId: c.id };
-  const path = reconnectPath(c, nativeState);
-
+  const [payload, path] = [{ connectionId: c.id }, reconnectPath(c, nativeState)];
   const { mutation: disconnect, onCloseAutoFocus } = useDisconnectFlow({
     run: (id, opt) => api.disconnectManagedConnection(id, opt), listKey: keys.managedConnections,
     toastText: `Disconnecting ${name}. Agents can no longer read its orders.`, headingRef, onDone: () => setDialog(null),
   });
+  const onErr = (err: unknown) => { if (err instanceof DisconnectPendingError) toast(err.message, "info"); };
   const reconnect = useIntentMutation<void, { authorizeUrl: string }>({
     keyOf: () => payload, run: (_i, opt) => reconnectStore(api, c, opt.idempotencyKey), invalidate: () => [keys.managedConnections],
-    onError: (err) => { if (err instanceof DisconnectPendingError) toast(err.message, "info"); },
-    onSuccess: ({ authorizeUrl }) => { setDialog(null); go(authorizeUrl); },
+    onError: onErr, onSuccess: ({ authorizeUrl }) => { setDialog(null); go(authorizeUrl); },
   });
   const nativeInstall = useIntentMutation<void, void>({
-    keyOf: () => payload,
+    keyOf: () => payload, invalidate: () => [keys.managedConnections],
     run: async (_i, opt) => { onRelink(true); await disconnectForNativeInstall(api, c, opt.idempotencyKey); },
-    invalidate: () => [keys.managedConnections],
-    onError: (err) => { onRelink(false); if (err instanceof DisconnectPendingError) toast(err.message, "info"); },
-    onSuccess: () => setDialog(null),
+    onError: (err) => { onRelink(false); onErr(err); }, onSuccess: () => setDialog(null),
   });
-
   const busy = disconnect.isPending || reconnect.isPending || nativeInstall.isPending;
   const reconnectErr = path === "native_install" ? nativeInstall.error : reconnect.error;
   const canReconnect = c.status === "reauthorize" && (path === "composio" || path === "native_install");
+  const desc = `${name} (${c.accountDomain})`;
   const actions = live ? (
-    <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:flex-nowrap sm:justify-end">
+    <div className={ROW_ACTIONS}>
       {c.status === "reauthorize" && path === "reopen" ? (
         <p className="max-w-xs text-xs text-meta" data-testid="shopify-reopen-note">
           To reconnect, open ZS Business Connections in your Shopify admin.
@@ -248,7 +226,6 @@ function ShopRow({ connection: c, nativeState, onAction, onRelink }: {
       </Button>
     </div>
   ) : null;
-
   return (
     <ConnRow rowId={`shopify-${c.id}`} testId="shopify-row" headingRef={headingRef}
       name={name} status={STATE[c.status]} statusTestId="shopify-status" actions={actions}>
@@ -261,14 +238,12 @@ function ShopRow({ connection: c, nativeState, onAction, onRelink }: {
       ) : null}
       {c.revokeFailed ? <Warning testId="shopify-warning">{REVOKE_FAILED_MESSAGE}</Warning> : null}
       <ActionDialog open={live && dialog === "disconnect"} onOpenChange={(o) => setDialog(o ? "disconnect" : null)}
-        title={DISCONNECT_TITLE} description={`${name} (${c.accountDomain}) stops syncing with Zero Sum.`}
-        bullets={DISCONNECT_BULLETS} listTestId="shopify-disconnect-copy"
-        error={disconnect.isError ? <ErrorNote error={disconnect.error} /> : null}
-        cancelLabel="Keep connected" confirmLabel="Disconnect" busyLabel="Disconnecting…" confirmVariant="danger"
+        title={DISCONNECT_TITLE} description={`${desc} stops syncing with Zero Sum.`} bullets={DISCONNECT_BULLETS}
+        listTestId="shopify-disconnect-copy" error={disconnect.isError ? <ErrorNote error={disconnect.error} /> : null}
         busy={disconnect.isPending} onConfirm={() => { onAction(); disconnect.mutate(c.id); }} onCloseAutoFocus={onCloseAutoFocus} />
       <ActionDialog open={canReconnect && dialog === "reconnect"} onOpenChange={(o) => setDialog(o ? "reconnect" : null)}
-        title={RECONNECT_TITLE} description={`${name} (${c.accountDomain})`}
-        bullets={RECONNECT_BULLETS[path === "native_install" ? "native_install" : "composio"]} listTestId="shopify-reconnect-copy"
+        title={RECONNECT_TITLE} description={desc} listTestId="shopify-reconnect-copy"
+        bullets={RECONNECT_BULLETS[path === "native_install" ? "native_install" : "composio"]}
         error={reconnectErr ? (
           <p role="alert" className="text-sm text-danger" data-testid="shopify-reconnect-error">{connectErrorMessage(reconnectErr)}</p>
         ) : null}

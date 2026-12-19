@@ -51,7 +51,7 @@ export const planFeatureBlock = (reason: FollowUpStopReason | null): PlanFeature
 const BLOCK_REASONS: Readonly<Record<PlanFeatureBlock, PlanFeatureOffReason>> = Object.freeze({
   global_killed: "paused", disabled: "disabled", tenant_killed: "stopped", quiet_hours: "quiet_hours", cost_cap: "no_budget",
 });
-export interface PlanFeatureInputs {
+interface PlanFeatureInputs {
   readonly readOnly: boolean; readonly running: boolean; readonly blockedBy: PlanFeatureBlock | null;
   readonly approved: boolean; readonly equipped: boolean;
 }
@@ -70,7 +70,7 @@ export const planFeatureRunners = (kind: PlanFeatureKind, channel: "email" | "sm
 };
 
 type FlagLimit = { [K in keyof PlanLimits]: PlanLimits[K] extends boolean ? K : never }[keyof PlanLimits];
-export interface PlanFeatureDefinition { readonly kind: PlanFeatureKind; readonly label: string; readonly limit: FlagLimit | null }
+interface PlanFeatureDefinition { readonly kind: PlanFeatureKind; readonly label: string; readonly limit: FlagLimit | null }
 export const PLAN_FEATURES: readonly PlanFeatureDefinition[] = Object.freeze([
   { kind: "appointment_reminder", label: "Appointment reminders", limit: null },
   { kind: "review_request", label: "Review requests", limit: null },
@@ -100,7 +100,7 @@ export const MAX_EXTRA_CONNECTIONS = 20;
 export const PLAN_ADDON_LOOKUP_KEY = "hub_connection_month";
 export const planLookupKey = (plan: HubPlan, interval: PlanInterval, founding: boolean) =>
   `hub_${plan}${founding ? "_founding" : ""}_${interval}`;
-export interface PlanPrice { readonly plan: HubPlan; readonly interval: PlanInterval; readonly founding: boolean }
+interface PlanPrice { readonly plan: HubPlan; readonly interval: PlanInterval; readonly founding: boolean }
 export const PLAN_LOOKUP_KEYS: Readonly<Record<string, PlanPrice>> = Object.freeze(Object.fromEntries(
   (Object.values(PLAN_CATALOG) as PlanCatalogEntry[]).flatMap((e) => (["month", "year"] as const).flatMap((interval) => [
     [planLookupKey(e.plan, interval, false), { plan: e.plan, interval, founding: false }] as const,

@@ -36,9 +36,8 @@ export const templateHandlers: Readonly<Record<string, ActionHandler>> = Object.
       const cur = tpl?.current_revision ?? 0;
       if (cur !== p.expectedRevision || cur !== (seen?.current_revision ?? 0)) throw templateStale(cur);
       const now = clock();
-      if (grants.length) await tx.query(
-        `UPDATE approvals SET status='revoked', revoked_by=$3, revoked_at=$4, revoke_note='superseded'
-          WHERE tenant_id=$1 AND id = ANY($2::uuid[])`, [tid, grants, binding.actorId, now]);
+      if (grants.length) await tx.query(`UPDATE approvals SET status='revoked', revoked_by=$3, revoked_at=$4, revoke_note='superseded'
+        WHERE tenant_id=$1 AND id = ANY($2::uuid[])`, [tid, grants, binding.actorId, now]);
       const rev = cur + 1;
       if (!tpl && (await tx.query("INSERT INTO message_templates (tenant_id, id, agent_kind, current_revision, created_at)" +
         " VALUES ($1,$2,$3,1,$4) ON CONFLICT DO NOTHING", [tid, p.templateId, kind, now])).rowCount === 0)
@@ -47,11 +46,9 @@ export const templateHandlers: Readonly<Record<string, ActionHandler>> = Object.
         variables, timing_hours, content_digest, created_by, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
       [tid, p.revisionId, p.templateId, rev, d.channel, d.purpose, d.subject, d.body,
         d.variables, d.timingHours, digest, binding.actorId, now]);
-      if (tpl) await tx.query("UPDATE message_templates SET current_revision=$3 WHERE tenant_id=$1 AND id=$2",
-        [tid, p.templateId, rev]);
-      return { result: await loadTemplateState(tx, tid, kind, now),
-        event: { type: "template.revision.created",
-          payload: { templateId: p.templateId, revisionId: p.revisionId, revision: rev, agentKind: kind, contentDigest: digest } } };
+      if (tpl) await tx.query("UPDATE message_templates SET current_revision=$3 WHERE tenant_id=$1 AND id=$2", [tid, p.templateId, rev]);
+      return { result: await loadTemplateState(tx, tid, kind, now), event: { type: "template.revision.created",
+        payload: { templateId: p.templateId, revisionId: p.revisionId, revision: rev, agentKind: kind, contentDigest: digest } } };
     },
     mapError: (err) => isUnique(err, "message_template_revisions_pkey")
       ? new Conflict("The revision ID is already in use", { reason: "id_in_use" }) : undefined,
@@ -65,8 +62,7 @@ export const templateHandlers: Readonly<Record<string, ActionHandler>> = Object.
     async handle({ tx, command, binding, clock }) {
       const tid = binding.tenantId;
       await requireMember(tx, tid, binding.actorId, "agents");
-      const { payload: p } = parseOrFail(templateStandingGrantCommandSchema, command);
-      const approvalId = command.approvalReference.id;
+      const { payload: p } = parseOrFail(templateStandingGrantCommandSchema, command), approvalId = command.approvalReference.id;
       const tpl = await qOne<{ id: string; agent_kind: string; current_revision: number }>(tx,
         "SELECT id, agent_kind, current_revision FROM message_templates WHERE tenant_id=$1 AND id=$2 FOR SHARE", [tid, p.templateId]);
       const rev = await loadRevision(tx, tid, command.target.id, "update");

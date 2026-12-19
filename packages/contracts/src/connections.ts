@@ -51,7 +51,6 @@ export const connectConnectionCommandSchema = cmdSchema(CONNECTION_CONNECT_ACTIO
 export const disconnectConnectionInputSchema = obj({ connectionId: idSchema });
 export const disconnectConnectionCommandSchema = cmdSchema(CONNECTION_DISCONNECT_ACTION, "connection", disconnectConnectionInputSchema);
 export const connectionStatusSchema = z.enum(["active", "reauthorize", "disconnecting", "disconnected"]);
-export type ConnectionStatus = z.infer<typeof connectionStatusSchema>;
 export const connectionReauthorizeReasonSchema = z.enum(["provider_status", "auth_error"]);
 export const connectionTierSchema = z.enum(["native", "composio"]);
 export type ConnectionTier = z.infer<typeof connectionTierSchema>;
@@ -78,8 +77,8 @@ export const shopifyListOrdersInputSchema = obj({
   return span > 0 && span <= SHOPIFY_MAX_RANGE_MS;
 }, "createdBefore must be after createdAfter, within 92 days");
 export const shopifyGetOrderInputSchema = obj({ orderId: z.string().regex(/^[0-9]{1,20}$/) });
-export interface ConnectionToolInfo { readonly name: string; readonly description: string; readonly inputSchema: z.ZodType }
-export interface ConnectionToolkitInfo {
+interface ConnectionToolInfo { readonly name: string; readonly description: string; readonly inputSchema: z.ZodType }
+interface ConnectionToolkitInfo {
   readonly toolkit: string; readonly displayName: string;
   readonly providerScopes: readonly string[]; readonly tools: readonly ConnectionToolInfo[];
 }
@@ -87,15 +86,11 @@ export interface ConnectionToolkitInfo {
 export const CONNECTION_TOOLKITS: readonly ConnectionToolkitInfo[] = Object.freeze([Object.freeze({
   toolkit: SHOPIFY_TOOLKIT, displayName: "Shopify", providerScopes: Object.freeze(["read_orders"]),
   tools: Object.freeze([
-    Object.freeze({
-      name: SHOPIFY_LIST_ORDERS_TOOL, inputSchema: shopifyListOrdersInputSchema,
+    Object.freeze({ name: SHOPIFY_LIST_ORDERS_TOOL, inputSchema: shopifyListOrdersInputSchema,
       description: "List up to 50 orders from the connected Shopify store, newest first, "
-        + "within a date range of at most 92 days. Read only.",
-    }),
-    Object.freeze({
-      name: SHOPIFY_GET_ORDER_TOOL, inputSchema: shopifyGetOrderInputSchema,
-      description: "Read one order from the connected Shopify store by its numeric ID. Read only.",
-    }),
+        + "within a date range of at most 92 days. Read only." }),
+    Object.freeze({ name: SHOPIFY_GET_ORDER_TOOL, inputSchema: shopifyGetOrderInputSchema,
+      description: "Read one order from the connected Shopify store by its numeric ID. Read only." }),
   ]),
 })]);
 export const connectionToolkit = (toolkit: string) => CONNECTION_TOOLKITS.find((e) => e.toolkit === toolkit);

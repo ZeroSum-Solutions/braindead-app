@@ -1,13 +1,13 @@
 // M5 billing worker runner (stripe.md S-8; plans.md PL-18).
 import { createBillingWorker, type BillingWorker, type ShopifySyncSummary, type StripeSubscriptionReader } from "@zs/core";
 import type { Pool } from "pg";
-import { serviceOf } from "../delivery/worker-kit.js";
+import { defined, serviceOf } from "../delivery/worker-kit.js";
 
 export interface BillingRunSummary {
   readonly passes: number; readonly claimed: number; readonly outcomes: Record<string, number>;
   readonly budgetSpent: boolean; readonly shopify?: ShopifySyncSummary | null;
 }
-export interface ShopifyPass { runOnce(options: { readonly deadline?: Date }): Promise<ShopifySyncSummary> }
+interface ShopifyPass { runOnce(options: { readonly deadline?: Date }): Promise<ShopifySyncSummary> }
 
 export const createBillingWorkerFromPool = (deps: {
   readonly pool: Pool; readonly clock: { now(): Date }; readonly generateId: () => string;
@@ -15,9 +15,8 @@ export const createBillingWorkerFromPool = (deps: {
   readonly subscriptions?: StripeSubscriptionReader; readonly planGraceDays?: number;
 }): BillingWorker => createBillingWorker({
   service: serviceOf(deps.pool), clock: deps.clock, generateId: deps.generateId,
-  ...(deps.report ? { report: deps.report } : {}),
-  ...(deps.subscriptions ? { subscriptions: deps.subscriptions } : {}),
-  ...(deps.planGraceDays === undefined ? {} : { config: { planGraceDays: deps.planGraceDays } }),
+  ...defined({ report: deps.report, subscriptions: deps.subscriptions,
+    config: deps.planGraceDays === undefined ? undefined : { planGraceDays: deps.planGraceDays } }),
 });
 
 export function createBillingRunner(input: {

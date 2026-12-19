@@ -19,7 +19,7 @@ import {
   BROWSER_SETTINGS_ACTION, BROWSER_TARGET_SAVE_ACTION,
 } from "./handlers.js";
 import { browserStatus, getArtifactKey, getBrowserRunDetail, listBrowserRuns } from "./rows.js";
-import type { BrowserArtifactStore } from "./store.js";
+import type { BrowserArtifactStore } from "./profile.js";
 
 export interface BrowserSessionOptions { readonly config: BrowserConfig; readonly artifacts: BrowserArtifactStore }
 

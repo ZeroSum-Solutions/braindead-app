@@ -37,7 +37,9 @@ export const BROWSER_REFUSED_WORDS: Record<string, string> = {
 export const stopSentence = (run: Pick<BrowserRun, "status" | "stopReason">) =>
   run.status === "stopped" && run.stopReason ? `Stopped because ${BROWSER_STOP_WORDS[run.stopReason]}.` : null;
 
-const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+];
 export const monthLabel = (month: string) => {
   const [year, number] = month.split("-");
   return `${MONTH_NAMES[Number(number) - 1] ?? month} ${year}`;

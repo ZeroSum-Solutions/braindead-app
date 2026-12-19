@@ -16,14 +16,12 @@ export interface VerifiedRelease {
   readonly entry: string; readonly digest: string; readonly files: readonly SiteFile[];
   readonly bytes: ReadonlyMap<string, Uint8Array>;
 }
+export const sha256Hex = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 export async function verifyCompiledSite(compiled: CompiledSite): Promise<VerifiedRelease> {
-  const bytes = new Map<string, Uint8Array>();
-  const files: SiteFile[] = [];
+  const bytes = new Map<string, Uint8Array>(), files: SiteFile[] = [];
   for (const f of compiled.files) {
-    const copy = new Uint8Array(f.bytes);
-    const digest = sha256(copy);
+    const copy = new Uint8Array(f.bytes), digest = sha256Hex(copy);
     if (f.sha256 !== undefined && f.sha256 !== digest) throw new Error(`Compiler reported a wrong SHA-256 for ${f.path}`);
     bytes.set(f.path, copy);
     files.push({ path: f.path, mediaType: f.mediaType, sha256: digest, bytes: copy.byteLength });
@@ -37,7 +35,6 @@ export async function verifyCompiledSite(compiled: CompiledSite): Promise<Verifi
   if (compiled.digest !== undefined && compiled.digest !== digest) throw new Error("Compiler reported a wrong release digest");
   return { entry: entry.data, digest, files: parsed.data, bytes };
 }
-
 const ESC: Readonly<Record<string, string>> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ESC[c]!);
 const encoder = new TextEncoder();
@@ -66,4 +63,24 @@ export const plainSiteCompiler: SiteCompiler = {
       ],
     };
   },
+};
+// hub-access.md H-17: dispatches site compilation by top-level `kind` (untagged -> publisher).
+export const SITE_KINDS = Object.freeze(["plain", "linkpage"] as const);
+export interface SiteKindCompilers { readonly plain?: SiteCompiler; readonly publisher?: SiteCompiler; readonly linkpage?: SiteCompiler }
+const refuseKind = (msg: string, detail: string) => validationError(msg, [{ path: ["spec", "kind"], message: detail }]);
+export const createKindSiteCompiler = (compilers: SiteKindCompilers): SiteCompiler => {
+  const known = SITE_KINDS.join(", ");
+  return {
+    async compile(spec: SiteSpec, ctx) {
+      const kind = Object.hasOwn(spec, "kind") ? spec.kind : undefined;
+      if (kind === undefined) {
+        if (!compilers.publisher) throw refuseKind("Invalid site spec", `Required: one of ${known}`);
+        return compilers.publisher.compile(spec, ctx);
+      }
+      if (kind !== "plain" && kind !== "linkpage") throw refuseKind("Unknown site kind", `Must be one of ${known}`);
+      const compiler = compilers[kind];
+      if (!compiler) throw refuseKind("Invalid site spec", `The ${kind} site kind is not available`);
+      return compiler.compile(spec, ctx);
+    },
+  };
 };

@@ -106,24 +106,23 @@ export async function sendDataApiRequest(doFetch: typeof fetch, req: { url: stri
 
 type Caller = "anon" | "authenticated";
 export async function runDataApiProbes(opts: DataApiProbeOptions) {
-  const callers: [Caller, string][] = [["anon", opts.anonKey], ["authenticated", opts.userToken]];
-  const failures: string[] = [];
+  const callers: [Caller, string][] = [["anon", opts.anonKey], ["authenticated", opts.userToken]], failures: string[] = [];
   const check = async (req: { url: string; init: RequestInit }, evalFn: (r: DataApiReply) => { ok: boolean; reason: string }, label: string) => {
     const reply = await sendDataApiRequest(opts.fetch, req).catch((): DataApiReply => ({ status: 0, rows: null, code: null }));
-    const { ok, reason } = evalFn(reply);
-    const desc = describeReply(reply, reason);
+    const { ok, reason } = evalFn(reply), desc = describeReply(reply, reason);
     if (!ok) failures.push(label.replace("%s", desc));
     return desc;
   };
-  const control = {} as Record<Caller, string>;
-  const actionRpc = {} as Record<Caller, string>;
+  const denial = (op: DataApiOperation | "rpc") => (r: DataApiReply) => {
+    const v = evaluateDataApiReply(op, r);
+    return { ok: v.denied, reason: v.reason };
+  };
+  const control = {} as Record<Caller, string>, actionRpc = {} as Record<Caller, string>;
   for (const [c, b] of callers) {
     control[c] = await check(controlRequest(b, opts, opts.generateId), (r) => {
       const v = evaluateControlReply(r); return { ok: v.accepted, reason: v.reason };
     }, `${c} control: the Data API did not accept the token (%s)`);
-    actionRpc[c] = await check(actionRpcRequest(b, opts, opts.generateId), (r) => {
-      const v = evaluateDataApiReply("rpc", r); return { ok: v.denied, reason: v.reason };
-    }, `${c} rpc public.record_action_and_event (%s)`);
+    actionRpc[c] = await check(actionRpcRequest(b, opts, opts.generateId), denial("rpc"), `${c} rpc public.record_action_and_event (%s)`);
   }
   const tables: Record<string, Record<Caller, Record<DataApiOperation, string>>> = {};
   for (const table of opts.tables) {
@@ -131,9 +130,7 @@ export async function runDataApiProbes(opts: DataApiProbeOptions) {
     for (const [c, b] of callers) {
       const res = {} as Record<DataApiOperation, string>;
       for (const op of DATA_API_OPERATIONS)
-        res[op] = await check(dataApiRequest(table, op, b, opts), (r) => {
-          const v = evaluateDataApiReply(op, r); return { ok: v.denied, reason: v.reason };
-        }, `${c} ${op} ${tableKey(table)} (%s)`);
+        res[op] = await check(dataApiRequest(table, op, b, opts), denial(op), `${c} ${op} ${tableKey(table)} (%s)`);
       row[c] = res;
     }
     tables[tableKey(table)] = row;

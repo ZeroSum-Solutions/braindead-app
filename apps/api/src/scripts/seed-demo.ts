@@ -5,18 +5,17 @@ import { Pool } from "pg";
 import { bookingPageSnippets, signBookingKey } from "@zs/core";
 import { migrate } from "@zs/db";
 import { installAuthStub, startAuthSession, upsertAuthUser } from "@zs/db/local-auth";
-import { assertLocalDatabaseUrl, jwtSecretSchema } from "../config.js";
+import { jwtSecretSchema } from "../config.js";
 import { signDevToken } from "../dev-token.js";
 import { seedDemo } from "../seed/demo.js";
 import { formatSeedReport, runtimeTargetFor } from "../seed/report.js";
 import { ensureRuntimeLogin } from "../seed/runtime-login.js";
-import { sysClock } from "./cli-kit.js";
+import { localPool, sysClock } from "./cli-kit.js";
 
-const adminTarget = assertLocalDatabaseUrl(process.env.DATABASE_URL ?? "");
+const { target: adminTarget, pool: admin } = localPool(2);
 const secret = jwtSecretSchema.safeParse(process.env.JWT_SECRET ?? "");
 if (!secret.success) throw new Error(`Set JWT_SECRET to the value the API uses: ${secret.error.issues[0]?.message}`);
 const runtimeTarget = runtimeTargetFor(adminTarget, process.env.RUNTIME_DATABASE_URL);
-const admin = new Pool({ connectionString: adminTarget.connectionString, max: 2 });
 const runtime = new Pool({ connectionString: runtimeTarget.connectionString, max: 2 });
 try {
   await migrate(admin);

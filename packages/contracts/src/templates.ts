@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   actionOutSchema, cmdSchema, idCmdSchema, idSchema, instantSchema, intRange, nonnegInt,
-  obj, oneLinePgText, posInt, postgresText, revInt, sha256Schema, ValidationFailed,
+  obj, oneLinePgText, posInt, postgresText, revInt, sha256Schema, targetCmd, ValidationFailed,
 } from "./primitives.js";
 import { approvalStandingSchema } from "./approvals.js";
 import { agentKindSchema, followUpRunSchema, followUpStopReasonSchema, type AgentKind } from "./agents.js";
@@ -54,10 +54,10 @@ export const renderTemplate = (text: string, values: Readonly<Record<string, str
 const worstCaseValues = (kind: TemplatedKind): Record<string, string> =>
   Object.fromEntries(TEMPLATE_VARIABLES[kind].map((n) => [n, "W".repeat(TEMPLATE_VALUE_LIMITS[n]!)]));
 
-export interface TemplateDraft {
+interface TemplateDraft {
   readonly channel: DeliveryChannel; readonly subject: string | null; readonly body: string; readonly timingHours: number;
 }
-export interface CheckedTemplate extends TemplateDraft {
+interface CheckedTemplate extends TemplateDraft {
   readonly agentKind: TemplatedKind; readonly purpose: DeliveryPurpose; readonly variables: readonly string[];
 }
 const subjectSchema = oneLinePgText(1, TEMPLATE_SUBJECT_MAX, "Subject must be one line");
@@ -133,9 +133,9 @@ export const queueMessageInputSchema = obj({
   templateRevisionId: idSchema, standingApprovalId: idSchema, values: z.record(z.string(), z.string().max(500)),
   destination: z.lazy(() => sendDestinationSchema).optional(),
 });
-const queueCmd = <A extends string>(a: A) => idCmdSchema(a, "agent_decision", queueMessageInputSchema, "decisionId");
-export const reminderQueueCommandSchema = queueCmd(REMINDER_QUEUE_ACTION);
-export const reviewQueueCommandSchema = queueCmd(REVIEW_QUEUE_ACTION);
+const queueCmd = targetCmd("agent_decision", "decisionId");
+export const reminderQueueCommandSchema = queueCmd(REMINDER_QUEUE_ACTION, queueMessageInputSchema);
+export const reviewQueueCommandSchema = queueCmd(REVIEW_QUEUE_ACTION, queueMessageInputSchema);
 export const kindDecisionSchema = obj({
   id: idSchema, runId: idSchema, agentKind: agentKindSchema,
   subjectType: z.enum(["booking", "intake_item", "document", "call"]), subjectId: idSchema,

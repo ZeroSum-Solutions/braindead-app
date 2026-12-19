@@ -6,8 +6,11 @@ import type { AuthAdmin } from "./provision-owner.js";
 const ERROR_CODE = /^[a-z0-9_]{1,64}$/;
 const refuse: (reason: string) => never = refuser("run");
 
-export function assertServiceKey(value: string | undefined, projectRef: string): string {
+function assertValidProjectRef(projectRef: string) {
   if (!PROJECT_REF.test(projectRef)) refuse("ZS_TARGET_REF must be a Supabase project ref");
+}
+export function assertServiceKey(value: string | undefined, projectRef: string): string {
+  assertValidProjectRef(projectRef);
   const key = value?.trim() ?? "";
   if (!key) refuse("SUPABASE_SERVICE_ROLE_KEY is required");
   if (/^sb_secret_[A-Za-z0-9_-]{16,}$/.test(key)) return key;
@@ -64,9 +67,8 @@ function tenantClaimOf(user: AdminUser, operation: string): string | null {
 }
 
 export function createSupabaseAuthAdmin(options: SupabaseAuthAdminOptions): SupabaseAuthAdmin {
-  if (!PROJECT_REF.test(options.projectRef)) refuse("ZS_TARGET_REF must be a Supabase project ref");
-  const root = `https://${options.projectRef}.supabase.co/auth/v1/admin`;
-  const base = `${root}/users`;
+  assertValidProjectRef(options.projectRef);
+  const root = `https://${options.projectRef}.supabase.co/auth/v1/admin`, base = `${root}/users`;
   const [doFetch, perPage, maxPages] = [options.fetch ?? fetch, options.perPage ?? 200, options.maxPages ?? 100];
   const failure = (op: string, reply: { status: number; body: unknown }) => {
     const rec = (reply.body ?? {}) as { error_code?: unknown; code?: unknown };
@@ -74,26 +76,20 @@ export function createSupabaseAuthAdmin(options: SupabaseAuthAdminOptions): Supa
     return new AuthAdminError(op, `HTTP ${reply.status}${code ? ` (${code})` : ""}`);
   };
   const call = async (op: string, url: string, init: { method?: string; body?: unknown; statuses?: number[] } = {}) => {
-    let reply: { status: number; body: unknown };
-    try {
-      reply = await jsonFetch(doFetch, url, {
-        ...init, headers: { apikey: options.serviceKey, Authorization: `Bearer ${options.serviceKey}` }, timeoutMs: options.timeoutMs,
-      });
-    } catch { throw new AuthAdminError(op, "no answer from Supabase Auth"); }
+    const reply = await jsonFetch(doFetch, url, {
+      ...init, headers: { apikey: options.serviceKey, Authorization: `Bearer ${options.serviceKey}` }, timeoutMs: options.timeoutMs,
+    }).catch(() => { throw new AuthAdminError(op, "no answer from Supabase Auth"); });
     if (init.statuses && !init.statuses.includes(reply.status)) throw failure(op, reply);
     return reply;
   };
   const parseUser = (op: string, body: unknown) => {
     const parsed = userSchema.safeParse(body);
-    if (!parsed.success) throw new AuthAdminError(op, "the reply is not a user");
-    return parsed.data;
+    return parsed.success ? parsed.data : (() => { throw new AuthAdminError(op, "the reply is not a user"); })();
   };
   const userUrl = (userId: string) => `${base}/${encodeURIComponent(z.uuid().parse(userId))}`;
-
   return {
     async findUser(email) {
-      const wanted = email.trim().toLowerCase();
-      const matches: AdminUser[] = [];
+      const wanted = email.trim().toLowerCase(), matches: AdminUser[] = [];
       for (let page = 1; ; page += 1) {
         if (page > maxPages) throw new AuthAdminError("find user", `more than ${maxPages} pages of users; refusing to guess`);
         const reply = await call("find user", `${base}?page=${page}&per_page=${perPage}&filter=${encodeURIComponent(wanted)}`, { statuses: [200] });
@@ -128,7 +124,7 @@ export function createSupabaseAuthAdmin(options: SupabaseAuthAdminOptions): Supa
       if (target.protocol !== "https:") return null;
       const reply = await call("generate link", `${root}/generate_link`, { method: "POST", body: { type: "magiclink", email: input.email } });
       const hashed = reply.status === 200 ? (reply.body as { hashed_token?: unknown } | null)?.hashed_token : null;
-      if (typeof hashed !== "string" || hashed.length === 0 || hashed.length > 512) return null;
+      if (typeof hashed !== "string" || !hashed.length || hashed.length > 512) return null;
       target.search = ""; target.hash = "";
       target.searchParams.set("token_hash", hashed); target.searchParams.set("type", "magiclink"); target.searchParams.set("next", "/");
       return target.toString();

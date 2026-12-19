@@ -1,250 +1,184 @@
-import type {
-  ActionLogEntry, AgentKindStatus, ApplyTemplateResponse, ApprovalRecord, ApproveApprovalResponse,
-  ApproveTemplateRequest, BillingPlan, BillingPortalResponse, BookingContactResult, BookingOutcome,
-  BookingPageChanges, BookingPagePublished, BookingPageSummary, BookingPageUpdated, BookingRecord,
-  BookingSummary, BrowserRun, BrowserRunDetail, BrowserStatus, BrowserTarget, BusinessProfile,
-  CalendarConnection, CancelBookingResult, Connection, ContactEnrichment, ContactRecord,
-  CreateBookingRequest, CreateDealRequest, CreateTemplateRevisionRequest, DealRecord, DealSummary,
-  DealValue, EnrichmentProposal, EnrichmentRequestRecord, FollowUpRun, FollowUpRunDetail,
-  FollowUpStatus, GenerateVariantRequest, HomeResults, ImageVariant, IntakeApplyRequest,
-  IntakeItemRecord, IntakeJob, IntakeJobDetail, IntakeStatus, KillFollowUpRequest, KindDecision,
-  LeadSource, MediaAsset, MoveDealStageRequest, PendingConnection, PendingGoogleConnect,
-  PipelineSummary, ReplyRecord, RequestBrowserRunRequest, ResourceSummary, SaveBrowserTargetRequest,
-  SetBookingOutcomeResult, SetDealDetailsRequest, SetupRead, SitePreview, SiteRecord,
-  SiteReleaseDetail, SiteReleaseRecord, SiteReleaseResponse, SiteSpec, SiteSyncResponse,
-  SlotsResponse, StageOutcome, StartPlanCheckoutRequest, StartPlanCheckoutResponse,
-  SuggestTemplateRequest, TemplateState, TemplateSuggestion, TemplatedKind, ThreadDetail,
-  ThreadSummary, TranscriptionDetail, TranscriptionSummary, UpdateAgentKindSettingsRequest,
-  UpdateBrowserSettingsRequest, UpdateBusinessProfileRequest, UpdateFollowUpSettingsRequest,
-  UpsertContactRequest, WalletSummary, WeekStart,
-} from "@zs/contracts";
+import type * as C from "@zs/contracts";
 
 export type {
-  AgentKindStatus, ApprovalRecord, ApproveApprovalResponse, BookingContactResult, BookingOutcome,
-  BookingPageChanges, BookingPageSummary, BookingPageUpdated, BookingRecord, BusinessProfile,
-  CalendarConnection, CalendarConnectionStatus, CancelBookingResult, ConsentEvidence, ContactEnrichment,
-  ContactRecord, DealRecord, DealSummary, DealValue, EmailEntry, EnrichmentProposal,
-  EnrichmentRequestRecord, FollowUpDecision, FollowUpRun, FollowUpRunDetail, FollowUpSettings,
-  FollowUpSkipReason, FollowUpStatus, FollowUpStopReason, GenerateVariantRequest, HomeResults,
-  ImageVariant, IntakeApplyRequest, IntakeItemRecord, IntakeJob, IntakeJobDetail, IntakeStatus,
-  LeadSource, MediaAsset, PendingGoogleConnect, PipelineSummary, ReplyEntry, ReplyRecord, ReplyStatus,
-  RequestEntry, ResourceSummary, SetBookingOutcomeResult, SitePreview, SiteRecord, SiteReleaseDetail,
-  SiteReleaseRecord, SiteReleaseResponse, SiteSpec, SiteSyncResponse, SlotsResponse, StageOutcome,
-  TemplateState, TemplateSuggestion, TemplatedKind, ThreadDetail, ThreadEntry, ThreadSummary,
-  UpdateFollowUpSettingsRequest, WalletSummary, WeekStart,
-  Connection as ManagedConnection, ConnectionStatus as ManagedConnectionStatus,
-  PendingConnection as PendingManagedConnection,
+  AgentKindStatus, BookingOutcome, BookingPageChanges, BookingPageSummary, BookingRecord, BusinessProfile,
+  CalendarConnection, CancelBookingResult, ConsentEvidence, ContactRecord, DealRecord, DealSummary, DealValue,
+  EmailEntry, EnrichmentProposal, FollowUpRun, FollowUpRunDetail, FollowUpStatus, HomeResults, ImageVariant,
+  IntakeItemRecord, IntakeStatus, LeadSource, PipelineSummary, ReplyRecord, ReplyStatus, RequestEntry,
+  ResourceSummary, SitePreview, SiteRecord, SiteReleaseRecord, SiteReleaseResponse, SiteSpec, SlotsResponse,
+  TemplateState, TemplatedKind, ThreadDetail, ThreadSummary, UpdateFollowUpSettingsRequest, WalletSummary,
+  Connection as ManagedConnection, PendingConnection as PendingManagedConnection,
 } from "@zs/contracts";
 
 /** Caller-owned Idempotency-Key (see `useIntentKey`); reused across retries of the same write. */
-export interface WriteOptions { idempotencyKey: string } export interface ReadOptions { signal?: AbortSignal }
+export interface WriteOptions { idempotencyKey: string }
+export interface ReadOptions { signal?: AbortSignal }
 export interface ListResult<T> { items: T[]; incomplete: boolean; loaded: number }
-export interface Page<T> { items: T[]; nextCursor: string | null } export interface CursorQuery { cursor?: string; limit?: number }
+export interface Page<T> { items: T[]; nextCursor: string | null }
+export interface CursorQuery { cursor?: string; limit?: number }
 export const completeList = <T>(items: T[]): ListResult<T> => ({ items, incomplete: false, loaded: items.length });
 
-export type BookingView = BookingRecord & {
-  title?: string | null; contactName?: string | null; source?: BookingSummary["source"];
-  intakeItemId?: string | null; customer?: BookingSummary["customer"]; outcome?: BookingSummary["outcome"];
+export type BookingView = C.BookingRecord & {
+  title?: string | null; contactName?: string | null; source?: C.BookingSummary["source"];
+  intakeItemId?: string | null; customer?: C.BookingSummary["customer"]; outcome?: C.BookingSummary["outcome"];
 };
-export type BookingDetailView = BookingView & { customerRevision: number };
-export interface BookingContactLink { bookingId: string; contactId: string; expectedRevision: number }
-export type BookingContactUnlink = Omit<BookingContactLink, "contactId">;
 export const bookingCustomerName = (b: BookingView): string | null => b.customer?.name ?? b.contactName ?? null;
 export interface SlotQuery { resourceId: string; from: string; to: string; zone?: string }
-export interface BookingCancel { bookingId: string; reason?: string | null; notifyCustomer?: boolean }
-export interface BookingOutcomeInput { bookingId: string; outcome: BookingOutcome }
 export interface ContactListQuery extends CursorQuery { search?: string; ids?: readonly string[] }
 export interface DealListQuery { contactId?: string; pipelineId?: string }
 export interface BookingListQuery {
   resourceId?: string; from?: string; to?: string; contactId?: string;
   status?: "confirmed" | "cancelled" | "all"; limit?: number;
 }
-export type NewBooking = CreateBookingRequest; export type NewDeal = CreateDealRequest;
+export type NewDeal = C.CreateDealRequest;
 export interface NewContact { displayName: string | null; email: string | null; phone: string | null }
-export interface ContactWriteResult { contact: ContactRecord; created: boolean }
-export type StageMove = MoveDealStageRequest & { dealId: string };
-export interface NewStage { pipelineId: string; name: string; outcome?: StageOutcome }
-export interface StageRename { stageId: string; name: string } export interface StageRestore { stageId: string }
-export interface StageOrder { pipelineId: string; stageIds: string[] }
-export interface StageArchive { stageId: string; moveDealsTo: string | null }
-export type DealDetailsChange = Omit<SetDealDetailsRequest, "value"> & { dealId: string; value: DealValue | null };
-export interface IntakeLink { itemId: string; contactId: string }
-export type ThreadListQuery = CursorQuery; export type FollowUpRunQuery = CursorQuery;
+export interface ContactWriteResult { contact: C.ContactRecord; created: boolean }
+export type DealDetailsChange = Omit<C.SetDealDetailsRequest, "value"> & { dealId: string; value: C.DealValue | null };
 export interface NewReply { contactId: string; subject: string | null; body: string }
-export interface HomeResultsQuery { zone: string; weekStart: WeekStart }
-export type KindRunDetail = FollowUpRun & { decisions: KindDecision[] };
+export interface HomeResultsQuery { zone: string; weekStart: C.WeekStart }
+export type KindRunDetail = C.FollowUpRun & { decisions: C.KindDecision[] };
 /** `factsUnavailable` marks missing/unrecognized company facts (BP-16..BP-19) so saves never wipe them. */
-export type BusinessProfileView = BusinessProfile & { factsUnavailable?: true };
+export type BusinessProfileView = C.BusinessProfile & { factsUnavailable?: true };
 export type EnrichmentDecision = "approve" | "reject";
-export interface SitePublish { siteId: string; spec: SiteSpec; expectedCurrentReleaseId: string | null }
-export type ReleaseActivation = Omit<SitePublish, "spec"> & { releaseId: string };
 export interface ManagedConnectOutcome { connection: "connected" | "confirm" | "pending" | "error"; reason?: string | undefined }
 export interface CancelManagedConnectResult { cancelled: boolean; revokeFailed: boolean }
-export interface VariantDecision { variantId: string; sha256: string }
 
-export const RUN_PAGE_SIZE = 20; export const THREAD_PAGE_SIZE = 30; export const ACTION_PAGE_SIZE = 30;
-export const CONTACT_PAGE_SIZE = 50; export const CONTACT_IDS_PER_CALL = 100;
+export const RUN_PAGE_SIZE = 20, THREAD_PAGE_SIZE = 30, ACTION_PAGE_SIZE = 30;
+export const CONTACT_PAGE_SIZE = 50, CONTACT_IDS_PER_CALL = 100;
 
-export interface BookingApi {
-  listResources(options?: ReadOptions): Promise<ResourceSummary[]>;
-  getSlots(query: SlotQuery, options?: ReadOptions): Promise<SlotsResponse>;
-  listBookings(query?: BookingListQuery, options?: ReadOptions): Promise<ListResult<BookingView>>;
-  createBooking(input: NewBooking, options: WriteOptions): Promise<BookingRecord>;
-  getBooking(id: string, options?: ReadOptions): Promise<BookingDetailView>;
-  linkBookingContact(input: BookingContactLink, options: WriteOptions): Promise<BookingContactResult>;
-  unlinkBookingContact(input: BookingContactUnlink, options: WriteOptions): Promise<BookingContactResult>;
-  cancelBooking(input: BookingCancel, options: WriteOptions): Promise<CancelBookingResult>;
-  setBookingOutcome(input: BookingOutcomeInput, options: WriteOptions): Promise<SetBookingOutcomeResult>;
-}
-export interface CrmApi {
-  listPipelines(options?: ReadOptions): Promise<PipelineSummary[]>;
-  createStage(input: NewStage, options: WriteOptions): Promise<PipelineSummary>;
-  renameStage(input: StageRename, options: WriteOptions): Promise<PipelineSummary>;
-  reorderStages(input: StageOrder, options: WriteOptions): Promise<PipelineSummary>;
-  archiveStage(input: StageArchive, options: WriteOptions): Promise<PipelineSummary>;
-  restoreStage(input: StageRestore, options: WriteOptions): Promise<PipelineSummary>;
-  listContacts(query?: ContactListQuery, options?: ReadOptions): Promise<Page<ContactRecord>>;
-  getContact(id: string, options?: ReadOptions): Promise<ContactRecord>;
-  createOrFindContact(input: NewContact, options: WriteOptions): Promise<ContactWriteResult>;
-  listDeals(query?: DealListQuery, options?: ReadOptions): Promise<ListResult<DealSummary>>;
-  moveDealStage(input: StageMove, options: WriteOptions): Promise<DealRecord>;
-  setDealDetails(input: DealDetailsChange, options: WriteOptions): Promise<DealSummary>;
-  createDeal(input: NewDeal, options: WriteOptions): Promise<DealRecord>;
-}
-export interface IntakeApi {
-  listIntakeItems(query?: { status?: IntakeStatus }, options?: ReadOptions): Promise<ListResult<IntakeItemRecord>>;
-  linkIntakeItem(input: IntakeLink, options: WriteOptions): Promise<IntakeItemRecord>;
-  rejectIntakeItem(itemId: string, options: WriteOptions): Promise<IntakeItemRecord>;
-  listBookingPages(): Promise<BookingPageSummary[]>;
-}
-export interface InboxApi {
-  listThreads(query?: ThreadListQuery, options?: ReadOptions): Promise<Page<ThreadSummary>>;
-  getThread(id: string, options?: ReadOptions): Promise<ThreadDetail>;
-  draftReply(input: NewReply, options: WriteOptions): Promise<ReplyRecord>;
-  approveReply(replyId: string, options: WriteOptions, destination?: string | null): Promise<ReplyRecord>;
-  discardReply(replyId: string, options: WriteOptions): Promise<ReplyRecord>;
-}
-export interface HomeApi { getResults(query: HomeResultsQuery, options?: ReadOptions): Promise<HomeResults> }
-export interface FollowUpApi {
-  getFollowUpStatus(options?: ReadOptions): Promise<FollowUpStatus>;
-  updateFollowUpSettings(input: UpdateFollowUpSettingsRequest, options: WriteOptions): Promise<FollowUpStatus>;
-  killFollowUp(input: KillFollowUpRequest, options: WriteOptions): Promise<FollowUpStatus>;
-  resumeFollowUp(options: WriteOptions): Promise<FollowUpStatus>;
-  startFollowUpRun(options: WriteOptions): Promise<FollowUpRunDetail>;
-  listFollowUpRuns(query?: FollowUpRunQuery, options?: ReadOptions): Promise<Page<FollowUpRun>>;
-  getFollowUpRun(id: string, options?: ReadOptions): Promise<FollowUpRunDetail>;
-}
-export interface TemplatedKindsApi {
-  getAgentKindStatus(kind: TemplatedKind, options?: ReadOptions): Promise<AgentKindStatus>;
-  updateAgentKindSettings(kind: TemplatedKind, input: UpdateAgentKindSettingsRequest, options: WriteOptions): Promise<AgentKindStatus>;
-  getTemplate(kind: TemplatedKind, options?: ReadOptions): Promise<TemplateState>;
-  createTemplateRevision(kind: TemplatedKind, input: CreateTemplateRevisionRequest, options: WriteOptions): Promise<TemplateState>;
-  approveTemplate(kind: TemplatedKind, input: ApproveTemplateRequest, options: WriteOptions): Promise<ApproveApprovalResponse>;
-  suggestTemplate(kind: TemplatedKind, input: SuggestTemplateRequest, options: WriteOptions): Promise<TemplateSuggestion>;
-  startKindRun(kind: TemplatedKind, options: WriteOptions): Promise<KindRunDetail>;
-}
-export interface AgentsApi extends FollowUpApi, TemplatedKindsApi {}
-export interface BrowserApi {
-  getBrowserStatus(options?: ReadOptions): Promise<BrowserStatus>;
-  updateBrowserSettings(input: UpdateBrowserSettingsRequest, options: WriteOptions): Promise<BrowserStatus>;
-  killBrowser(input: { note?: string }, options: WriteOptions): Promise<BrowserStatus>;
-  resumeBrowser(options: WriteOptions): Promise<BrowserStatus>;
-  saveBrowserTarget(input: SaveBrowserTargetRequest, options: WriteOptions): Promise<BrowserTarget>;
-  requestBrowserRun(input: Pick<RequestBrowserRunRequest, "targetId" | "month">, options: WriteOptions): Promise<BrowserRun>;
-  listBrowserRuns(options?: ReadOptions): Promise<BrowserRun[]>;
-  getBrowserRun(id: string, options?: ReadOptions): Promise<BrowserRunDetail>;
-}
-export interface BusinessApi {
-  getBusiness(options?: ReadOptions): Promise<BusinessProfileView>;
-  updateBusiness(input: UpdateBusinessProfileRequest, options: WriteOptions): Promise<BusinessProfileView>;
-}
-export interface EnrichmentApi {
-  getContactEnrichment(contactId: string, options?: ReadOptions): Promise<ContactEnrichment>;
-  requestEnrichment(contactId: string, options: WriteOptions): Promise<EnrichmentRequestRecord>;
-  listEnrichmentProposals(options?: ReadOptions): Promise<EnrichmentProposal[]>;
-  decideEnrichmentProposal(approvalId: string, decision: EnrichmentDecision, options: WriteOptions): Promise<void>;
-}
-export interface SitesApi {
-  listSites(options?: ReadOptions): Promise<SiteRecord[]>;
-  createSite(name: string, options: WriteOptions): Promise<SiteRecord>;
-  listSiteReleases(siteId: string, options?: ReadOptions): Promise<SiteReleaseRecord[]>;
-  getSiteRelease(siteId: string, releaseId: string, options?: ReadOptions): Promise<SiteReleaseDetail>;
-  previewSite(siteId: string, spec: SiteSpec): Promise<SitePreview>;
-  publishSite(input: SitePublish, options: WriteOptions): Promise<SiteReleaseResponse>;
-  activateSiteRelease(input: ReleaseActivation, options: WriteOptions): Promise<SiteReleaseResponse>;
-  syncSite(siteId: string): Promise<SiteSyncResponse>;
-}
-export interface CalendarSyncApi {
-  listCalendarConnections(options?: ReadOptions): Promise<CalendarConnection[]>;
-  startGoogleConnect(resourceId: string, options: WriteOptions): Promise<{ authorizeUrl: string }>;
-  getPendingGoogleConnect(options?: ReadOptions): Promise<PendingGoogleConnect | null>;
-  confirmGoogleConnect(grantId: string): Promise<CalendarConnection>;
+export interface ZsApi {
+  listResources(o?: ReadOptions): Promise<C.ResourceSummary[]>;
+  getSlots(q: SlotQuery, o?: ReadOptions): Promise<C.SlotsResponse>;
+  listBookings(q?: BookingListQuery, o?: ReadOptions): Promise<ListResult<BookingView>>;
+  createBooking(i: C.CreateBookingRequest, o: WriteOptions): Promise<C.BookingRecord>;
+  getBooking(id: string, o?: ReadOptions): Promise<BookingView & { customerRevision: number }>;
+  linkBookingContact(
+    i: { bookingId: string; contactId: string; expectedRevision: number }, o: WriteOptions,
+  ): Promise<C.BookingContactResult>;
+  unlinkBookingContact(i: { bookingId: string; expectedRevision: number }, o: WriteOptions): Promise<C.BookingContactResult>;
+  cancelBooking(
+    i: { bookingId: string; reason?: string | null; notifyCustomer?: boolean }, o: WriteOptions,
+  ): Promise<C.CancelBookingResult>;
+  setBookingOutcome(i: { bookingId: string; outcome: C.BookingOutcome }, o: WriteOptions): Promise<C.SetBookingOutcomeResult>;
+  listPipelines(o?: ReadOptions): Promise<C.PipelineSummary[]>;
+  createStage(i: { pipelineId: string; name: string; outcome?: C.StageOutcome }, o: WriteOptions): Promise<C.PipelineSummary>;
+  renameStage(i: { stageId: string; name: string }, o: WriteOptions): Promise<C.PipelineSummary>;
+  reorderStages(i: { pipelineId: string; stageIds: string[] }, o: WriteOptions): Promise<C.PipelineSummary>;
+  archiveStage(i: { stageId: string; moveDealsTo: string | null }, o: WriteOptions): Promise<C.PipelineSummary>;
+  restoreStage(i: { stageId: string }, o: WriteOptions): Promise<C.PipelineSummary>;
+  listContacts(q?: ContactListQuery, o?: ReadOptions): Promise<Page<C.ContactRecord>>;
+  getContact(id: string, o?: ReadOptions): Promise<C.ContactRecord>;
+  createOrFindContact(i: NewContact, o: WriteOptions): Promise<ContactWriteResult>;
+  listDeals(q?: DealListQuery, o?: ReadOptions): Promise<ListResult<C.DealSummary>>;
+  moveDealStage(i: C.MoveDealStageRequest & { dealId: string }, o: WriteOptions): Promise<C.DealRecord>;
+  setDealDetails(i: DealDetailsChange, o: WriteOptions): Promise<C.DealSummary>;
+  createDeal(i: C.CreateDealRequest, o: WriteOptions): Promise<C.DealRecord>;
+  listIntakeItems(q?: { status?: C.IntakeStatus }, o?: ReadOptions): Promise<ListResult<C.IntakeItemRecord>>;
+  linkIntakeItem(i: { itemId: string; contactId: string }, o: WriteOptions): Promise<C.IntakeItemRecord>;
+  rejectIntakeItem(itemId: string, o: WriteOptions): Promise<C.IntakeItemRecord>;
+  listBookingPages(): Promise<C.BookingPageSummary[]>;
+  listThreads(q?: CursorQuery, o?: ReadOptions): Promise<Page<C.ThreadSummary>>;
+  getThread(id: string, o?: ReadOptions): Promise<C.ThreadDetail>;
+  draftReply(i: NewReply, o: WriteOptions): Promise<C.ReplyRecord>;
+  approveReply(replyId: string, o: WriteOptions, destination?: string | null): Promise<C.ReplyRecord>;
+  discardReply(replyId: string, o: WriteOptions): Promise<C.ReplyRecord>;
+  getResults(q: HomeResultsQuery, o?: ReadOptions): Promise<C.HomeResults>;
+  getFollowUpStatus(o?: ReadOptions): Promise<C.FollowUpStatus>;
+  updateFollowUpSettings(i: C.UpdateFollowUpSettingsRequest, o: WriteOptions): Promise<C.FollowUpStatus>;
+  killFollowUp(i: C.KillFollowUpRequest, o: WriteOptions): Promise<C.FollowUpStatus>;
+  resumeFollowUp(o: WriteOptions): Promise<C.FollowUpStatus>;
+  startFollowUpRun(o: WriteOptions): Promise<C.FollowUpRunDetail>;
+  listFollowUpRuns(q?: CursorQuery, o?: ReadOptions): Promise<Page<C.FollowUpRun>>;
+  getFollowUpRun(id: string, o?: ReadOptions): Promise<C.FollowUpRunDetail>;
+  getAgentKindStatus(k: C.TemplatedKind, o?: ReadOptions): Promise<C.AgentKindStatus>;
+  updateAgentKindSettings(k: C.TemplatedKind, i: C.UpdateAgentKindSettingsRequest, o: WriteOptions): Promise<C.AgentKindStatus>;
+  getTemplate(k: C.TemplatedKind, o?: ReadOptions): Promise<C.TemplateState>;
+  createTemplateRevision(k: C.TemplatedKind, i: C.CreateTemplateRevisionRequest, o: WriteOptions): Promise<C.TemplateState>;
+  approveTemplate(k: C.TemplatedKind, i: C.ApproveTemplateRequest, o: WriteOptions): Promise<C.ApproveApprovalResponse>;
+  suggestTemplate(k: C.TemplatedKind, i: C.SuggestTemplateRequest, o: WriteOptions): Promise<C.TemplateSuggestion>;
+  startKindRun(k: C.TemplatedKind, o: WriteOptions): Promise<KindRunDetail>;
+  getBrowserStatus(o?: ReadOptions): Promise<C.BrowserStatus>;
+  updateBrowserSettings(i: C.UpdateBrowserSettingsRequest, o: WriteOptions): Promise<C.BrowserStatus>;
+  killBrowser(i: { note?: string }, o: WriteOptions): Promise<C.BrowserStatus>;
+  resumeBrowser(o: WriteOptions): Promise<C.BrowserStatus>;
+  saveBrowserTarget(i: C.SaveBrowserTargetRequest, o: WriteOptions): Promise<C.BrowserTarget>;
+  requestBrowserRun(i: Pick<C.RequestBrowserRunRequest, "targetId" | "month">, o: WriteOptions): Promise<C.BrowserRun>;
+  listBrowserRuns(o?: ReadOptions): Promise<C.BrowserRun[]>;
+  getBrowserRun(id: string, o?: ReadOptions): Promise<C.BrowserRunDetail>;
+  getBusiness(o?: ReadOptions): Promise<BusinessProfileView>;
+  updateBusiness(i: C.UpdateBusinessProfileRequest, o: WriteOptions): Promise<BusinessProfileView>;
+  getContactEnrichment(contactId: string, o?: ReadOptions): Promise<C.ContactEnrichment>;
+  requestEnrichment(contactId: string, o: WriteOptions): Promise<C.EnrichmentRequestRecord>;
+  listEnrichmentProposals(o?: ReadOptions): Promise<C.EnrichmentProposal[]>;
+  decideEnrichmentProposal(approvalId: string, d: EnrichmentDecision, o: WriteOptions): Promise<void>;
+  listSites(o?: ReadOptions): Promise<C.SiteRecord[]>;
+  createSite(name: string, o: WriteOptions): Promise<C.SiteRecord>;
+  listSiteReleases(siteId: string, o?: ReadOptions): Promise<C.SiteReleaseRecord[]>;
+  getSiteRelease(siteId: string, releaseId: string, o?: ReadOptions): Promise<C.SiteReleaseDetail>;
+  previewSite(siteId: string, spec: C.SiteSpec): Promise<C.SitePreview>;
+  publishSite(
+    i: { siteId: string; spec: C.SiteSpec; expectedCurrentReleaseId: string | null }, o: WriteOptions,
+  ): Promise<C.SiteReleaseResponse>;
+  activateSiteRelease(
+    i: { siteId: string; releaseId: string; expectedCurrentReleaseId: string | null }, o: WriteOptions,
+  ): Promise<C.SiteReleaseResponse>;
+  syncSite(siteId: string): Promise<C.SiteSyncResponse>;
+  listCalendarConnections(o?: ReadOptions): Promise<C.CalendarConnection[]>;
+  startGoogleConnect(resourceId: string, o: WriteOptions): Promise<{ authorizeUrl: string }>;
+  getPendingGoogleConnect(o?: ReadOptions): Promise<C.PendingGoogleConnect | null>;
+  confirmGoogleConnect(grantId: string): Promise<C.CalendarConnection>;
   discardGoogleConnect(): Promise<void>;
-  disconnectCalendar(connectionId: string, options: WriteOptions): Promise<CalendarConnection>;
-}
-export interface ManagedConnectionsApi {
-  listManagedConnections(options?: ReadOptions): Promise<Connection[]>;
+  disconnectCalendar(connectionId: string, o: WriteOptions): Promise<C.CalendarConnection>;
+  listManagedConnections(o?: ReadOptions): Promise<C.Connection[]>;
   startManagedConnect(toolkit: string, shopDomain: string): Promise<{ authorizeUrl: string }>;
-  getPendingManagedConnect(options?: ReadOptions): Promise<PendingConnection | null>;
-  confirmManagedConnect(grantId: string): Promise<Connection>;
+  getPendingManagedConnect(o?: ReadOptions): Promise<C.PendingConnection | null>;
+  confirmManagedConnect(grantId: string): Promise<C.Connection>;
   cancelManagedConnect(): Promise<CancelManagedConnectResult>;
-  checkManagedConnectStatus(options?: ReadOptions): Promise<ManagedConnectOutcome>;
-  disconnectManagedConnection(connectionId: string, options: WriteOptions): Promise<Connection>;
-}
-export interface TranscriptionApi {
-  listTranscriptions(options?: ReadOptions): Promise<TranscriptionSummary[]>;
-  getTranscription(id: string, options?: ReadOptions): Promise<TranscriptionDetail>;
-}
-export interface MediaApi {
-  listMediaAssets(options?: ReadOptions): Promise<MediaAsset[]>;
-  uploadMediaAsset(file: Blob, options: WriteOptions): Promise<MediaAsset>;
-  getMediaAssetContent(assetId: string, options?: ReadOptions): Promise<Blob>;
-  listImageVariants(options?: ReadOptions): Promise<ImageVariant[]>;
-  getImageVariant(variantId: string, options?: ReadOptions): Promise<ImageVariant>;
-  getImageVariantContent(variantId: string, options?: ReadOptions): Promise<Blob>;
-  generateImageVariant(input: GenerateVariantRequest, options: WriteOptions): Promise<ImageVariant>;
-  requestVariantApproval(input: VariantDecision, options: WriteOptions): Promise<ApprovalRecord>;
-  rejectImageVariant(input: VariantDecision, options: WriteOptions): Promise<ImageVariant>;
-}
-export interface ActionLogApi {
-  listActions(query?: { cursor?: string | undefined; limit?: number | undefined }, options?: ReadOptions): Promise<Page<ActionLogEntry>>;
-  getAction(id: string, options?: ReadOptions): Promise<ActionLogEntry>;
-}
-export interface ApprovalsApi { approveApproval(approvalId: string, options: WriteOptions): Promise<ApproveApprovalResponse> }
-export interface DocumentIntakeApi {
-  listIntakeJobs(options?: ReadOptions): Promise<IntakeJob[]>;
-  getIntakeJob(id: string, options?: ReadOptions): Promise<IntakeJobDetail>;
-  proposeIntakeApply(id: string, input: IntakeApplyRequest, options: WriteOptions): Promise<{ approvalId: string }>;
-  approveIntakeApply(approvalId: string, options: WriteOptions): Promise<void>;
-  discardIntakeJob(id: string, options: WriteOptions): Promise<void>;
-}
-export interface SetupApi {
-  getSetup(options?: ReadOptions): Promise<SetupRead>;
-  applyTemplate(input: { templateId: string; timeZone: string }): Promise<ApplyTemplateResponse>;
-  setBookingPagePublished(pageId: string, published: boolean, options: WriteOptions): Promise<BookingPagePublished>;
-  updateBookingPage(pageId: string, changes: BookingPageChanges, options: WriteOptions): Promise<BookingPageUpdated>;
-}
-export interface BillingApi {
-  getBillingPlan(options?: ReadOptions): Promise<BillingPlan>;
-  getWallet(options?: ReadOptions): Promise<WalletSummary>;
-  startPlanCheckout(input: StartPlanCheckoutRequest, options: WriteOptions): Promise<StartPlanCheckoutResponse>;
-  openBillingPortal(): Promise<BillingPortalResponse>;
+  checkManagedConnectStatus(o?: ReadOptions): Promise<ManagedConnectOutcome>;
+  disconnectManagedConnection(connectionId: string, o: WriteOptions): Promise<C.Connection>;
+  listTranscriptions(o?: ReadOptions): Promise<C.TranscriptionSummary[]>;
+  getTranscription(id: string, o?: ReadOptions): Promise<C.TranscriptionDetail>;
+  listMediaAssets(o?: ReadOptions): Promise<C.MediaAsset[]>;
+  uploadMediaAsset(file: Blob, o: WriteOptions): Promise<C.MediaAsset>;
+  getMediaAssetContent(assetId: string, o?: ReadOptions): Promise<Blob>;
+  listImageVariants(o?: ReadOptions): Promise<C.ImageVariant[]>;
+  getImageVariant(variantId: string, o?: ReadOptions): Promise<C.ImageVariant>;
+  getImageVariantContent(variantId: string, o?: ReadOptions): Promise<Blob>;
+  generateImageVariant(i: C.GenerateVariantRequest, o: WriteOptions): Promise<C.ImageVariant>;
+  requestVariantApproval(i: { variantId: string; sha256: string }, o: WriteOptions): Promise<C.ApprovalRecord>;
+  rejectImageVariant(i: { variantId: string; sha256: string }, o: WriteOptions): Promise<C.ImageVariant>;
+  listActions(q?: { cursor?: string | undefined; limit?: number | undefined }, o?: ReadOptions): Promise<Page<C.ActionLogEntry>>;
+  getAction(id: string, o?: ReadOptions): Promise<C.ActionLogEntry>;
+  approveApproval(approvalId: string, o: WriteOptions): Promise<C.ApproveApprovalResponse>;
+  listIntakeJobs(o?: ReadOptions): Promise<C.IntakeJob[]>;
+  getIntakeJob(id: string, o?: ReadOptions): Promise<C.IntakeJobDetail>;
+  proposeIntakeApply(id: string, i: C.IntakeApplyRequest, o: WriteOptions): Promise<{ approvalId: string }>;
+  approveIntakeApply(approvalId: string, o: WriteOptions): Promise<void>;
+  discardIntakeJob(id: string, o: WriteOptions): Promise<void>;
+  getSetup(o?: ReadOptions): Promise<C.SetupRead>;
+  applyTemplate(i: { templateId: string; timeZone: string }): Promise<C.ApplyTemplateResponse>;
+  setBookingPagePublished(pageId: string, published: boolean, o: WriteOptions): Promise<C.BookingPagePublished>;
+  updateBookingPage(pageId: string, changes: C.BookingPageChanges, o: WriteOptions): Promise<C.BookingPageUpdated>;
+  getBillingPlan(o?: ReadOptions): Promise<C.BillingPlan>;
+  getWallet(o?: ReadOptions): Promise<C.WalletSummary>;
+  startPlanCheckout(i: C.StartPlanCheckoutRequest, o: WriteOptions): Promise<C.StartPlanCheckoutResponse>;
+  openBillingPortal(): Promise<C.BillingPortalResponse>;
 }
 
-export type ZsApi = ActionLogApi & BillingApi & BookingApi & CrmApi & IntakeApi & InboxApi & HomeApi & AgentsApi & BrowserApi
-  & BusinessApi & EnrichmentApi & SitesApi & CalendarSyncApi & ManagedConnectionsApi & TranscriptionApi
-  & DocumentIntakeApi & MediaApi & ApprovalsApi & SetupApi;
+export type EnrichmentApi = Pick<
+  ZsApi, "getContactEnrichment" | "requestEnrichment" | "listEnrichmentProposals" | "decideEnrichmentProposal"
+>;
 
 /** Strip formatting people type into phone fields; the API expects E.164. */
 export const normalizePhone = (phone: string): string => phone.replace(/[\s().-]/g, "");
-export const toUpsertContactRequest = (input: NewContact): UpsertContactRequest => ({
+export const toUpsertContactRequest = (input: NewContact): C.UpsertContactRequest => ({
   displayName: input.displayName, email: input.email,
   phone: input.phone === null ? null : normalizePhone(input.phone),
   mode: "interactive", consent: { email: null, sms: null },
 });
-export const matchesSearch = (c: ContactRecord, search: string | undefined): boolean => {
+export const matchesSearch = (c: C.ContactRecord, search: string | undefined): boolean => {
   const needle = search?.trim().toLowerCase() ?? "";
   return !needle || [c.displayName, c.email, c.phone].some((f) => f?.toLowerCase().includes(needle));
 };
-export const byContactName = (a: ContactRecord, b: ContactRecord) =>
+export const byContactName = (a: C.ContactRecord, b: C.ContactRecord) =>
   (a.displayName ?? a.email ?? a.phone ?? "").localeCompare(b.displayName ?? b.email ?? b.phone ?? "");

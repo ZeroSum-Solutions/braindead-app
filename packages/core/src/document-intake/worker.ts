@@ -5,22 +5,16 @@ import { DoclingLimitError, type DoclingPort } from "./port.js";
 
 export const INTAKE_PARSE_TIMEOUT_MS = 90_000;
 export interface IntakeWorkerApi {
-  claim(): Promise<ClaimedIntakeJob | null>;
-  file(jobId: string, leaseToken: string): Promise<Uint8Array>;
+  claim(): Promise<ClaimedIntakeJob | null>; file(jobId: string, leaseToken: string): Promise<Uint8Array>;
   result(jobId: string, leaseToken: string, body: unknown): Promise<IntakeWorkerOutcome>;
-  fail(
-    jobId: string, leaseToken: string,
-    body: { reason: "too_many_pages" | "timeout" | "invalid_result" | "worker_error" },
-  ): Promise<IntakeWorkerOutcome>;
+  fail(jobId: string, leaseToken: string,
+    body: { reason: "too_many_pages" | "timeout" | "invalid_result" | "worker_error" }): Promise<IntakeWorkerOutcome>;
 }
 export interface IntakeWorkerRun { readonly job: ClaimedIntakeJob; readonly outcome: IntakeWorkerOutcome | null }
 class ParseTimeout extends Error {}
-
-export async function runDocumentIntakeWorker(
-  { api, port, timeoutMs = INTAKE_PARSE_TIMEOUT_MS }: {
-    readonly api: IntakeWorkerApi; readonly port: DoclingPort; readonly timeoutMs?: number;
-  },
-): Promise<IntakeWorkerRun | null> {
+export async function runDocumentIntakeWorker({ api, port, timeoutMs = INTAKE_PARSE_TIMEOUT_MS }: {
+  readonly api: IntakeWorkerApi; readonly port: DoclingPort; readonly timeoutMs?: number;
+}): Promise<IntakeWorkerRun | null> {
   const job = await api.claim();
   if (!job) return null;
   const fail = async (reason: "too_many_pages" | "timeout" | "worker_error"): Promise<IntakeWorkerRun> => {

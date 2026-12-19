@@ -1,7 +1,7 @@
 // Connections worker env (connections.md C-2, C-3, C-7, C-9, C-21..C-24). Never reads process.env.
 import { parseSealKeys, type ShopifySealKeys } from "@zs/core";
 import { z } from "zod";
-import { formatIssues, secureUrlVariable, signingSecretVariable } from "../calendar/google-env.js";
+import { formatIssues, optPair, secureUrlVariable, signingSecretVariable } from "../calendar/google-env.js";
 import { assertPinnedTls, caCertSchema, nonEmpty, parseCronSecret, pickNonEmpty } from "../delivery/worker-kit.js";
 import { assertServiceKey } from "../supabase-auth-admin.js";
 
@@ -9,7 +9,6 @@ const REQ = "is required when any CONNECTIONS_ variable is set", SREQ = "is requ
 const sealKey = (n: string) => z.string({ error: SREQ }).regex(/^[A-Za-z0-9+/]{43}=$/, `${n} must be 32 bytes of base64`);
 const keyId = (error?: string) =>
   z.string(error ? { error } : undefined).regex(/^[A-Za-z0-9_-]{1,32}$/, "must be 1 to 32 letters, digits, - or _");
-const optPair = <T>(cur: T, prev?: T) => ({ current: cur, ...(prev === undefined ? {} : { previous: prev }) });
 
 const schema = z.object({
   COMPOSIO_API_KEY: z.string({ error: REQ }).min(1, REQ).max(512),
@@ -41,7 +40,7 @@ const SWITCHES = [
   "CONNECTIONS_DATABASE_URL", "CONNECTIONS_SHOPIFY_AUTH_CONFIG_ID", "CONNECTIONS_CALLBACK_URL",
 ] as const;
 
-export interface ShopifyNativeRuntimeEnv {
+interface ShopifyNativeRuntimeEnv {
   readonly clientId: string; readonly secrets: { readonly current: string; readonly previous?: string };
   readonly sealKeys: ShopifySealKeys; readonly apiVersion: string; readonly graceDays: number;
   readonly projectRef: string; readonly serviceKey: string; readonly signInUrl: string;
@@ -53,7 +52,7 @@ export interface ConnectionsWorkerRuntimeEnv {
   readonly authConfigIds: Readonly<Record<string, string>>; readonly callbackUrl: string;
   readonly shopify: ShopifyNativeRuntimeEnv | null;
 }
-export interface ConnectionsEnv { readonly worker: ConnectionsWorkerRuntimeEnv | null; readonly cronSecret: string | null }
+interface ConnectionsEnv { readonly worker: ConnectionsWorkerRuntimeEnv | null; readonly cronSecret: string | null }
 
 export function parseShopifyNativeEnv(vars: Readonly<Record<string, string | undefined>>): ShopifyNativeRuntimeEnv | null {
   if (!NATIVE_SWITCHES.some((n) => nonEmpty(vars, n))) return null;

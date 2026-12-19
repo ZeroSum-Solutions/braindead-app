@@ -12,10 +12,8 @@ const TRACK =
 const THUMB = "block size-5 rounded-pill bg-control-thumb shadow-raised transition-quick data-[state=checked]:translate-x-5";
 
 /** 44px hit area around a 24px track. */
-export function Switch({ className, ...props }: ComponentProps<typeof SwitchPrimitive.Root>) {
-  return (
-    <SwitchPrimitive.Root className={cn(ROOT, className)} {...props}>
-      <span className={TRACK}><SwitchPrimitive.Thumb className={THUMB} /></span>
-    </SwitchPrimitive.Root>
-  );
-}
+export const Switch = ({ className, ...props }: ComponentProps<typeof SwitchPrimitive.Root>) => (
+  <SwitchPrimitive.Root className={cn(ROOT, className)} {...props}>
+    <span className={TRACK}><SwitchPrimitive.Thumb className={THUMB} /></span>
+  </SwitchPrimitive.Root>
+);

@@ -4,6 +4,7 @@ import {
   type SiteHostPointer, type SiteObjectStore, type SiteReleaseManifest,
 } from "@zs/contracts";
 import type { ScopedDatabase, Transaction } from "@zs/db";
+import { qAll, qFirst, tryJson } from "../common.js";
 import { parseHost, type DetachedHost } from "./hosts.js";
 import { forEachLimited, STORE_CONCURRENCY } from "./limit.js";
 import { loadReleaseFiles } from "./reads.js";
@@ -11,8 +12,7 @@ import { loadReleaseFiles } from "./reads.js";
 const JSON_TYPE = "application/json";
 const encodeJson = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 export interface SiteEdgeState {
-  readonly tenantId: string;
-  readonly siteId: string;
+  readonly tenantId: string; readonly siteId: string;
   readonly hosts: readonly { readonly host: string; readonly assignment: number }[];
   readonly live: {
     readonly releaseId: string; readonly version: number; readonly entry: string;
@@ -20,23 +20,19 @@ export interface SiteEdgeState {
   } | null;
 }
 export interface ProjectOptions { readonly verifiedBlobs?: ReadonlySet<string> }
-
 export async function loadSiteEdgeState(tx: Transaction, tenantId: string, siteId: string): Promise<SiteEdgeState> {
-  const hosts = (await tx.query<{ host: string; assignment: string }>(
+  const hosts = (await qAll<{ host: string; assignment: string }>(tx,
     "SELECT host, assignment FROM site_hosts WHERE tenant_id=$1 AND site_id=$2 ORDER BY host", [tenantId, siteId],
-  )).rows.map((r) => ({ host: r.host, assignment: Number(r.assignment) }));
-  const ptr = (await tx.query<{ release_id: string; version: string; entry: string; digest: string }>(
+  )).map((r) => ({ host: r.host, assignment: Number(r.assignment) }));
+  const ptr = await qFirst<{ release_id: string; version: string; entry: string; digest: string }>(tx,
     `SELECT p.release_id, p.version, r.entry, r.digest FROM site_pointers p
        JOIN site_releases r ON r.tenant_id=p.tenant_id AND r.id=p.release_id
-      WHERE p.tenant_id=$1 AND p.site_id=$2`, [tenantId, siteId])).rows[0];
+      WHERE p.tenant_id=$1 AND p.site_id=$2`, [tenantId, siteId]);
   if (!ptr) return { tenantId, siteId, hosts, live: null };
   const files = await loadReleaseFiles(tx, tenantId, ptr.release_id);
-  return {
-    tenantId, siteId, hosts,
-    live: { releaseId: ptr.release_id, version: Number(ptr.version), entry: ptr.entry, digest: ptr.digest, files },
-  };
+  return { tenantId, siteId, hosts, live: { releaseId: ptr.release_id, version: Number(ptr.version),
+    entry: ptr.entry, digest: ptr.digest, files } };
 }
-
 async function ensureManifest(store: SiteObjectStore, m: SiteReleaseManifest, verified: ReadonlySet<string>) {
   const key = siteObjectKeys.manifest(m.tenantId, m.releaseId);
   if (await store.head(key)) return;
@@ -48,17 +44,14 @@ async function ensureManifest(store: SiteObjectStore, m: SiteReleaseManifest, ve
   const written = await store.put(key, encodeJson(m), { contentType: JSON_TYPE, onlyIf: { absent: true } });
   if (!written && !(await store.head(key))) throw new Error("The release manifest is missing from the store");
 }
-
 const parsePointer = (body: Uint8Array): SiteHostPointer | null => {
-  try {
-    const p = siteHostPointerSchema.safeParse(JSON.parse(new TextDecoder().decode(body)));
-    return p.success ? p.data : null;
-  } catch { return null; }
+  const raw = tryJson(new TextDecoder().decode(body));
+  const p = raw.ok ? siteHostPointerSchema.safeParse(raw.value) : null;
+  return p?.success ? p.data : null;
 };
 const supersedes = (cur: SiteHostPointer, next: SiteHostPointer) =>
   cur.assignment !== next.assignment ? cur.assignment > next.assignment
     : "retired" in cur || (!("retired" in next) && cur.version >= next.version);
-
 async function advancePointer(store: SiteObjectStore, wanted: SiteHostPointer): Promise<"current" | "lost" | "busy"> {
   const key = siteObjectKeys.host(wanted.host);
   for (let i = 0; i < 5; i += 1) {
@@ -71,7 +64,6 @@ async function advancePointer(store: SiteObjectStore, wanted: SiteHostPointer): 
   }
   return "busy";
 }
-
 export async function projectSiteEdge(store: SiteObjectStore, s: SiteEdgeState, opts: ProjectOptions = {}): Promise<SiteEdgeStatus> {
   if (!s.live) return "synced";
   const { live } = s;

@@ -10,6 +10,10 @@ const shopifyOf = (deps: EdgeDependencies) => {
   if (!deps.connections?.shopify) throw new NotFound();
   return { shopify: deps.connections.shopify, limiter: deps.connections.limiter };
 };
+const EMBEDDED_LIMITS = {
+  open: ["shopify-embedded", 240, 10 * MINUTE], orders: ["shopify-embedded", 240, 10 * MINUTE],
+  createHub: ["shopify-create-hub", 20, HOUR], redeemClaim: ["shopify-redeem", 30, HOUR], signIn: ["shopify-sign-in", 20, HOUR],
+} as const;
 
 export function createShopifyClaimsSession(deps: EdgeDependencies, principal: Principal) {
   const tenantId = uuidSchema.parse(principal.tenantId), actorId = uuidSchema.parse(principal.actorId);
@@ -41,10 +45,9 @@ export function createShopifyClaimsSession(deps: EdgeDependencies, principal: Pr
       const out = await tryConnector(shopify.claimConfirm({ tenantId, claimId: claimIdOf(claimId), memberId }, signal));
       if (out.outcome === "confirmed") return { connectionId: out.connectionId };
       if (out.outcome === "not_found") throw new NotFound();
-      if (out.outcome === "billing_conflict") {
-        throw new Conflict("This business's billing cannot take the store", { reason: "billing_conflict", detail: out.reason });
-      }
-      throw new Conflict("The claim cannot be confirmed", { reason: out.outcome });
+      const billing = out.outcome === "billing_conflict";
+      throw new Conflict(billing ? "This business's billing cannot take the store" : "The claim cannot be confirmed",
+        billing ? { reason: "billing_conflict", detail: out.reason } : { reason: out.outcome });
     },
   };
 }
@@ -52,19 +55,18 @@ export function createShopifyClaimsSession(deps: EdgeDependencies, principal: Pr
 /** Embedded app calls; `address` is the canonical caller network address. */
 export function createShopifyEmbedded(deps: EdgeDependencies, address: string) {
   const { shopify, limiter } = shopifyOf(deps);
-  const limited = async <T>(
-    prefix: string, limit: number, windowMs: number, signal: AbortSignal | undefined, call: () => Promise<T>,
-  ): Promise<T> => {
-    await chargeLimiter(limiter, [{ key: `${prefix}:${address}`, rule: { limit, windowMs } }], signal);
+  const limited = async <T>(op: keyof typeof EMBEDDED_LIMITS, s: AbortSignal | undefined, call: () => Promise<T>): Promise<T> => {
+    const [prefix, limit, windowMs] = EMBEDDED_LIMITS[op];
+    await chargeLimiter(limiter, [{ key: `${prefix}:${address}`, rule: { limit, windowMs } }], s);
     return tryConnector(call());
   };
+  const bind = <K extends Exclude<keyof typeof EMBEDDED_LIMITS, "redeemClaim">>(op: K) => (idToken: string, s?: AbortSignal) =>
+    limited(op, s, () => (shopify[op] as (r: { idToken: string }, sig?: AbortSignal) => Promise<Awaited<ReturnType<ShopifyPort[K]>>>)(
+      { idToken }, s));
   return {
-    open: (idToken: string, s?: AbortSignal) => limited("shopify-embedded", 240, 10 * MINUTE, s, () => shopify.open({ idToken }, s)),
-    orders: (idToken: string, s?: AbortSignal) => limited("shopify-embedded", 240, 10 * MINUTE, s, () => shopify.orders({ idToken }, s)),
-    createHub: (idToken: string, s?: AbortSignal) => limited("shopify-create-hub", 20, HOUR, s, () => shopify.createHub({ idToken }, s)),
+    open: bind("open"), orders: bind("orders"), createHub: bind("createHub"), signIn: bind("signIn"),
     redeemClaim: (idToken: string, code: string, s?: AbortSignal) =>
-      limited("shopify-redeem", 30, HOUR, s, () => shopify.redeemClaim({ idToken, code }, s)),
-    signIn: (idToken: string, s?: AbortSignal) => limited("shopify-sign-in", 20, HOUR, s, () => shopify.signIn({ idToken }, s)),
+      limited("redeemClaim", s, () => shopify.redeemClaim({ idToken, code }, s)),
   };
 }
 export type { ShopifyPort };

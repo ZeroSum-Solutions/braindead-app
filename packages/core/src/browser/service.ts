@@ -8,13 +8,14 @@ import type { Transaction } from "@zs/db";
 import { readGlobalKilled } from "../agents/controls.js";
 import { priceUsage } from "../agents/cost.js";
 import { qOne, qRows } from "../agents/shared.js";
+import { advisoryLock } from "../automation/worker-loop.js";
 import { derivedId } from "../edge/ids.js";
 import { DEFAULT_JOB_REGISTRY, captureReservation, heldReservationForJob, releaseReservation, reserveForJob } from "../wallet/index.js";
 import type { BrowserConfig, BrowserCredentialResolver } from "./config.js";
 import { eventLocation } from "./policy.js";
-import { artifactKey } from "./profile.js";
+import { artifactKey, profilePath, type BrowserArtifactStore, type BrowserRunner } from "./profile.js";
+import { createSecretRedactor } from "./redact.js";
 import { RUN_COLUMNS, dayFigures, getBrowserRun, loadSettings, mapRun, type RunRow } from "./rows.js";
-import type { BrowserArtifactStore } from "./store.js";
 
 export interface BrowserRunnerServiceDeps {
   readonly service: <T>(work: (tx: Transaction) => Promise<T>) => Promise<T>;
@@ -68,10 +69,9 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
     tx: Transaction, r: RunRow, out: { status: "completed" } | { status: "stopped"; reason: BrowserStopReason }, at: Date,
   ): Promise<RunRow> {
     if (r.status === "queued" || r.status === "running") await abandonInflight(tx, r, at);
-    const closed = await qOne<RunRow>(tx,
-      `UPDATE browser_runs SET status=$3, stop_reason=$4, finished_at=$5, steps_inflight=0, reserved_cost_micros=0
-        WHERE tenant_id=$1 AND id=$2 AND status IN ('queued','running') RETURNING ${RUN_COLUMNS}`,
-      [r.tenant_id, r.id, out.status, out.status === "stopped" ? out.reason : null, at]);
+    const closed = await qOne<RunRow>(tx, `UPDATE browser_runs SET status=$3, stop_reason=$4, finished_at=$5, steps_inflight=0,
+      reserved_cost_micros=0 WHERE tenant_id=$1 AND id=$2 AND status IN ('queued','running') RETURNING ${RUN_COLUMNS}`,
+    [r.tenant_id, r.id, out.status, out.status === "stopped" ? out.reason : null, at]);
     if (!closed) return r;
     const held = await heldReservationForJob(tx, r.tenant_id, "browser_run", r.id);
     if (held) {
@@ -92,9 +92,8 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
     return { reason: !t?.enabled || !t.attested_by ? ("disabled" as const) : null, settings };
   }
   async function admissionReason(tx: Transaction, r: RunRow): Promise<BrowserStopReason | null> {
-    await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))", [`browser-day:${r.tenant_id}`]);
-    const at = now();
-    const { reason, settings } = await switchReason(tx, r);
+    await advisoryLock(tx, `browser-day:${r.tenant_id}`);
+    const at = now(), { reason, settings } = await switchReason(tx, r);
     if (reason) return reason;
     if (pastDeadline(r, at)) return "deadline";
     if (r.steps + r.steps_inflight + 1 > r.max_steps) return "step_cap";
@@ -102,21 +101,18 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
     return (await overDayCost(tx, r.tenant_id, at, reserve, settings!.max_cost_micros_per_day)) ? "cost_cap" : null;
   }
   async function leasedRun(tx: Transaction, lease: Lease, requireOpen: boolean) {
-    const row = await qOne<RunRow>(tx, `SELECT ${RUN_COLUMNS} FROM browser_runs WHERE id=$1 FOR UPDATE`, [lease.runId]);
-    const at = now();
+    const row = await qOne<RunRow>(tx, `SELECT ${RUN_COLUMNS} FROM browser_runs WHERE id=$1 FOR UPDATE`, [lease.runId]), at = now();
     if (!row?.lease_hash || !row.lease_until || !sameHash(sha256(lease.token), row.lease_hash)) throw new TenantDenied();
     if (requireOpen) { if (row.status !== "running") throw new TenantDenied(); assertAlive(row, at); }
     return { row, at };
   }
   const claimOne = () => deps.service(async (tx): Promise<BrowserClaim | "closed" | null> => {
     let at = now();
-    const r = await qOne<RunRow>(tx,
-      `SELECT ${RUN_COLUMNS} FROM browser_runs WHERE status='queued' OR (status='running' AND lease_until < $1)
-        ORDER BY requested_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [at]);
+    const r = await qOne<RunRow>(tx, `SELECT ${RUN_COLUMNS} FROM browser_runs WHERE status='queued'
+      OR (status='running' AND lease_until < $1) ORDER BY requested_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [at]);
     if (!r) return null;
     await abandonInflight(tx, r, at);
-    const reason = await admissionReason(tx, r);
-    at = now();
+    const reason = await admissionReason(tx, r); at = now();
     const stop = async (why: BrowserStopReason) => (await closeRun(tx, r, { status: "stopped", reason: why }, at), "closed" as const);
     if (reason) return stop(reason);
     const held = (await heldReservationForJob(tx, r.tenant_id, "browser_run", r.id)) ?? await reserveForJob(tx, {
@@ -127,18 +123,16 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
     const t = await qOne<{ allowed_origins: string[]; allowed_paths: string[]; asset_paths: string[];
       sign_in_path: string | null; secret_ref: string | null }>(tx,
       `SELECT t.allowed_origins, t.allowed_paths, t.asset_paths, t.sign_in_path, c.secret_ref FROM browser_targets t
-         LEFT JOIN browser_credentials c ON c.tenant_id=t.tenant_id AND c.target_id=t.id
-        WHERE t.tenant_id=$1 AND t.id=$2`, [r.tenant_id, r.target_id]);
+         LEFT JOIN browser_credentials c ON c.tenant_id=t.tenant_id AND c.target_id=t.id WHERE t.tenant_id=$1 AND t.id=$2`,
+      [r.tenant_id, r.target_id]);
     if (!t?.sign_in_path) return stop("disabled");
     const creds = t.secret_ref ? await deps.credentials.resolve(tx,
       { tenantId: r.tenant_id, targetId: r.target_id, secretRef: t.secret_ref }).catch(() => null) : null;
     if (!creds) return stop("needs_owner");
-    const token = deps.newToken();
-    const leaseUntil = new Date(at.getTime() + config.leaseMs);
-    const started = r.started_at ?? at;
-    const u = (await qOne<RunRow>(tx,
-      `UPDATE browser_runs SET status='running', started_at=$3, attempt=attempt+1, lease_hash=$4, lease_until=$5
-        WHERE tenant_id=$1 AND id=$2 RETURNING ${RUN_COLUMNS}`, [r.tenant_id, r.id, started, sha256(token), leaseUntil]))!;
+    const token = deps.newToken(), leaseUntil = new Date(at.getTime() + config.leaseMs), started = r.started_at ?? at;
+    const u = (await qOne<RunRow>(tx, `UPDATE browser_runs SET status='running', started_at=$3, attempt=attempt+1,
+      lease_hash=$4, lease_until=$5 WHERE tenant_id=$1 AND id=$2 RETURNING ${RUN_COLUMNS}`,
+    [r.tenant_id, r.id, started, sha256(token), leaseUntil]))!;
     return { runId: u.id, tenantId: u.tenant_id, targetId: u.target_id, taskKind: u.task_kind, month: u.params.month ?? "",
       attempt: u.attempt, leaseToken: token, leaseUntil: leaseUntil.toISOString(), maxSteps: u.max_steps, stepsDone: u.steps,
       deadlineAt: new Date(started.getTime() + u.deadline_ms).toISOString(),
@@ -205,9 +199,8 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
       return { seq, stop: reason };
     }),
     async putArtifact(lease: Lease, input: { kind: "invoice_pdf" | "screenshot"; name: string; bytes: Uint8Array }) {
-      const pdf = input.kind === "invoice_pdf";
-      if (input.bytes.byteLength < 1 || input.bytes.byteLength > (pdf ? BROWSER_LIMITS.maxPdfBytes : BROWSER_LIMITS.maxScreenshotBytes))
-        throw new ValidationFailed("The file is empty or too large");
+      const pdf = input.kind === "invoice_pdf", max = pdf ? BROWSER_LIMITS.maxPdfBytes : BROWSER_LIMITS.maxScreenshotBytes;
+      if (input.bytes.byteLength < 1 || input.bytes.byteLength > max) throw new ValidationFailed("The file is empty or too large");
       if (!startsWith(input.bytes, pdf ? [0x25, 0x50, 0x44, 0x46, 0x2d] : [0x89, 0x50, 0x4e, 0x47]))
         throw new ValidationFailed(pdf ? "Only PDF files are kept" : "Only PNG screenshots are kept");
       const digest = sha256(input.bytes);
@@ -225,8 +218,7 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
         await tx.query("INSERT INTO browser_run_artifacts (tenant_id, id, run_id, kind, name, storage_key, bytes, sha256, created_at)" +
           " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         [row.tenant_id, id, row.id, input.kind, safeArtifactName(input.name), key, input.bytes.byteLength, digest, at]);
-        await deps.artifacts.put(key, input.bytes, pdf ? "application/pdf" : "image/png");
-        return { id, duplicate: false };
+        return await deps.artifacts.put(key, input.bytes, pdf ? "application/pdf" : "image/png"), { id, duplicate: false };
       });
     },
     finish: (lease: Lease, input: BrowserFinishInput) => deps.service(async (tx): Promise<BrowserRun> => {
@@ -242,10 +234,9 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
     }),
     closeStalledRuns: (limit = 100) => deps.service(async (tx) => {
       const at = now();
-      const rows = await qRows<RunRow>(tx,
-        `SELECT ${RUN_COLUMNS} FROM browser_runs
-          WHERE status='running' AND started_at + make_interval(secs => (deadline_ms + $2) / 1000.0) < $1
-          ORDER BY started_at, id LIMIT $3 FOR UPDATE SKIP LOCKED`, [at, config.stallGraceMs, limit]);
+      const rows = await qRows<RunRow>(tx, `SELECT ${RUN_COLUMNS} FROM browser_runs WHERE status='running'
+        AND started_at + make_interval(secs => (deadline_ms + $2) / 1000.0) < $1 ORDER BY started_at, id LIMIT $3 FOR UPDATE SKIP LOCKED`,
+      [at, config.stallGraceMs, limit]);
       for (const r of rows) await closeRun(tx, r, { status: "stopped", reason: "stalled" }, at);
       return rows.length;
     }),
@@ -253,3 +244,27 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
   };
 }
 export type BrowserRunnerService = ReturnType<typeof createBrowserRunnerService>;
+export interface BrowserJobDeps {
+  readonly service: BrowserRunnerService; readonly runner: BrowserRunner;
+  readonly browserRoot: string; readonly signal?: AbortSignal;
+}
+/** BT-7: claim one browser job, run it through hooks with final secret redaction (BT-8), and finish. */
+export async function runBrowserJob(deps: BrowserJobDeps): Promise<{ claim: BrowserClaim; run: BrowserRun } | null> {
+  const claim = await deps.service.claim();
+  if (!claim) return null;
+  const lease = { runId: claim.runId, token: claim.leaseToken }, redact = createSecretRedactor(claim.credentials);
+  let finish: BrowserFinishInput;
+  try {
+    const out = await deps.runner.plan({
+      claim, profileDir: profilePath(deps.browserRoot, claim.tenantId, claim.targetId),
+      hooks: {
+        beforeStep: async () => (await deps.service.control(lease)).stop,
+        recordStep: (input) => deps.service.appendEvent(lease, input.url === undefined ? input : { ...input, url: redact.url(input.url) }),
+        saveArtifact: (input) => deps.service.putArtifact(lease, { ...input, name: redact.text(input.name) }),
+      },
+    }, deps.signal);
+    finish = out.outcome === "read_done" ? { outcome: "read_done" }
+      : { outcome: "stopped", reason: out.outcome === "stopped" ? out.reason : "runner_error" };
+  } catch { finish = { outcome: "stopped", reason: "runner_error" }; }
+  return { claim, run: await deps.service.finish(lease, finish) };
+}

@@ -10,8 +10,7 @@ import { derivedId } from "../edge/ids.js";
 import { directDispatch, parseInput, type Authorize, type EdgeDependencies } from "../edge/session.js";
 import { CREATE_PROPOSAL_ACTION, proposalRecord } from "./handlers.js";
 import { verifyAutomationToken, type AutomationKeySecrets } from "./keys.js";
-import { guardToken, INVALID_TOKEN } from "./guard.js";
-import { automationActorId, loadToken, tokenActive } from "./records.js";
+import { automationActorId, guardToken, INVALID_TOKEN, loadToken, tokenActive } from "./records.js";
 import { actionCommand, clockNow } from "./worker-loop.js";
 
 /** Verified token principal; never built from a request body. */
@@ -43,19 +42,13 @@ const buildProposedAction = (
   if (action === "deal.move_stage") return { target: { type: "deal", id: String(input.dealId) }, payload: { ...input } };
   if (action === "contact.upsert") {
     const id = minted("contact");
-    return {
-      target: { type: "contact", id },
-      payload: {
-        contactId: id, displayName: input.displayName ?? null, email: input.email ?? null, phone: input.phone ?? null,
-        mode: "interactive", consent: { email: null, sms: null },
-      },
-    };
+    return { target: { type: "contact", id }, payload: { contactId: id, displayName: input.displayName ?? null,
+      email: input.email ?? null, phone: input.phone ?? null, mode: "interactive", consent: { email: null, sms: null } } };
   }
   const [type, idKey] = action === "deal.create" ? ["deal", "dealId"] : ["booking", "bookingId"];
   const id = minted(type);
   return { target: { type, id }, payload: { ...input, [idKey]: id } };
 };
-
 export function createAutomationInbound(deps: EdgeDependencies, config: { readonly keySecrets: AutomationKeySecrets }) {
   // W-9, H-5: pure CPU tag check before any DB access.
   const verifyTag = (header: string | undefined): { readonly tenantId: string; readonly tokenId: string } => {
@@ -67,41 +60,30 @@ export function createAutomationInbound(deps: EdgeDependencies, config: { readon
   const principalFor = async (ref: { readonly tenantId: string; readonly tokenId: string }): Promise<AutomationPrincipal> => {
     const row = await deps.db.tenant(ref.tenantId, (tx) => loadToken(tx, ref.tenantId, ref.tokenId));
     if (!row || !tokenActive(row, clockNow(deps.clock))) throw new Unauthenticated(INVALID_TOKEN);
-    return {
-      tenantId: ref.tenantId, tokenId: ref.tokenId, actorId: automationActorId(ref.tenantId, ref.tokenId),
-      name: row.name, scopes: [...row.scopes], expiresAt: row.expires_at,
-    };
+    return { tenantId: ref.tenantId, tokenId: ref.tokenId, actorId: automationActorId(ref.tenantId, ref.tokenId),
+      name: row.name, scopes: [...row.scopes], expiresAt: row.expires_at };
   };
-
   return {
-    verifyTag,
-    principalFor,
-    authenticate: async (header: string | undefined) => principalFor(verifyTag(header)),
+    verifyTag, principalFor, authenticate: async (header: string | undefined) => principalFor(verifyTag(header)),
     async whoAmI(principal: AutomationPrincipal): Promise<AutomationWhoAmI> {
       const { row } = await deps.db.tenant(principal.tenantId, (tx) =>
         guardToken(tx, deps.clock, principal.tenantId, principal.tokenId, "share"));
-      return parseInput(automationWhoAmISchema, {
-        tokenId: row.id, tenantId: row.tenant_id, name: row.name, scopes: [...row.scopes],
-        siteIds: [...row.site_ids], expiresAt: row.expires_at?.toISOString() ?? null,
-      }, "result");
+      return parseInput(automationWhoAmISchema, { tokenId: row.id, tenantId: row.tenant_id, name: row.name,
+        scopes: [...row.scopes], siteIds: [...row.site_ids], expiresAt: row.expires_at?.toISOString() ?? null }, "result");
     },
     async propose(principal: AutomationPrincipal, body: unknown, rawKey: unknown): Promise<ProposalRecord> {
-      const request = parseInput(proposalRequestSchema, body);
-      const flowKey = parseInput(idempotencyKeySchema, rawKey, "Idempotency-Key");
-      const { tenantId, tokenId, actorId } = principal;
-      const { actionType, scope } = PROPOSAL_ACTIONS[request.action];
+      const req = parseInput(proposalRequestSchema, body), flowKey = parseInput(idempotencyKeySchema, rawKey, "Idempotency-Key");
+      const { tenantId, tokenId, actorId } = principal, { actionType, scope } = PROPOSAL_ACTIONS[req.action];
       if (!principal.scopes.includes(scope)) throw new TenantDenied(); // Fast pre-check; locked row inside tx decides.
-      const key = `activepieces:${derivedId(tenantId, tokenId, flowKey)}`;
-      const input = request.input as Record<string, JsonValue>;
+      const key = `activepieces:${derivedId(tenantId, tokenId, flowKey)}`, input = req.input as Record<string, JsonValue>;
       const proposalId = derivedId(tenantId, key, "approval-record");
-      const action = buildProposedAction(request.action, input, (type) => derivedId(tenantId, key, type));
-      const output = await directDispatch(deps, tenantId, actorId, proposalAuthorize(deps.clock, tokenId, scope))(
+      const action = buildProposedAction(req.action, input, (type) => derivedId(tenantId, key, type));
+      const out = await directDispatch(deps, tenantId, actorId, proposalAuthorize(deps.clock, tokenId, scope))(
         actionCommand(tenantId, CREATE_PROPOSAL_ACTION, "approval", proposalId, key, {
           proposalId, tokenId, action: { actionType, ...action },
-          summary: request.summary ?? describe(request.action, input, principal.name),
-          expiresInMinutes: request.expiresInMinutes,
+          summary: req.summary ?? describe(req.action, input, principal.name), expiresInMinutes: req.expiresInMinutes,
         }));
-      return parseInput(proposalRecordSchema, output.result, "result");
+      return parseInput(proposalRecordSchema, out.result, "result");
     },
     /** W-13: own-proposal visibility only, under H-3 token guard. */
     async getProposal(principal: AutomationPrincipal, proposalId: unknown): Promise<ProposalRecord> {

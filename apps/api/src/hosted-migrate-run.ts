@@ -1,8 +1,8 @@
 import type { Pool } from "pg";
 import type { MigrationRecord } from "@zs/db";
 import { currentTables, readLedger, type BackupFacts, type LedgerEntry } from "./hosted-backup.js";
-import { describeError, refuser } from "./hosted.js";
-import { runWithReceipt } from "./script-utils.js";
+import { describeError, refuser, sameJson } from "./hosted.js";
+import { qOne, runWithReceipt } from "./script-utils.js";
 
 export type MigratePhase = "login-check" | "dry-run" | "backup-check" | "apply" | "ledger-check";
 export type HostedMigrateMode = { mode: "dry-run" } | { mode: "apply"; backupPath: string; receiptPath: string };
@@ -20,13 +20,12 @@ const names = (rows: readonly { name: string }[]) => rows.map((row) => row.name)
 const ALLOWED_ROLES = new Set(["zs_dispatcher", "zs_function_owner", "zs_rate_limiter"]);
 
 async function checkLogin(pool: HostedMigrateDeps["pool"]): Promise<Login> {
-  const login = (await pool.query<Login>(
+  const login = await qOne<Login>(pool,
     `SELECT session_user::text, r.rolsuper, r.rolbypassrls, r.rolcreaterole,
             coalesce((SELECT array_agg(g.rolname::text ORDER BY g.rolname) FROM pg_auth_members m
               JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid), '{}') AS member_of,
             current_setting('server_version') AS server_version
-       FROM pg_roles r WHERE r.rolname = session_user`,
-  )).rows[0];
+       FROM pg_roles r WHERE r.rolname = session_user`);
   if (!login || login.session_user !== "zs_migrator" || login.rolsuper || login.rolbypassrls)
     refuse("the migrator login must be zs_migrator without superuser or BYPASSRLS");
   if (login.member_of.some((role) => !ALLOWED_ROLES.has(role))) refuse("zs_migrator belongs to an unexpected role");
@@ -41,9 +40,7 @@ export async function runHostedMigrate(mode: HostedMigrateMode, deps: HostedMigr
     return pending;
   };
   if (mode.mode === "dry-run") {
-    const login = await checkLogin(deps.pool);
-    const before = await readLedger(deps.pool);
-    const pending = await runDry(before);
+    const login = await checkLogin(deps.pool), before = await readLedger(deps.pool), pending = await runDry(before);
     deps.log(JSON.stringify({ mode: "dry-run", startedAt, target: deps.target, login, before: names(before), pending, result: "rolled back" }, null, 2));
     return;
   }
@@ -54,17 +51,12 @@ export async function runHostedMigrate(mode: HostedMigrateMode, deps: HostedMigr
     run: async ({ receipt, setPhase }) => {
       receipt.login = await checkLogin(deps.pool);
       before = await readLedger(deps.pool);
-      receipt.kind = before.length === 0 ? "fresh-install" : "upgrade";
-      receipt.before = names(before);
-      setPhase("dry-run");
-      pending = await runDry(before);
-      receipt.pending = pending;
-      receipt.dryRun = { result: "rolled back", migrations: names(pending) };
+      receipt.kind = before.length === 0 ? "fresh-install" : "upgrade"; receipt.before = names(before);
+      setPhase("dry-run"); pending = await runDry(before);
+      receipt.pending = pending; receipt.dryRun = { result: "rolled back", migrations: names(pending) };
       setPhase("backup-check");
       receipt.backup = { file: mode.backupPath, ...(await deps.checkBackup(mode.backupPath, before, await currentTables(deps.pool))) };
-      setPhase("apply");
-      receipt.applied = names(await deps.migrate({ expect: pending }));
-      setPhase("ledger-check");
+      setPhase("apply"); receipt.applied = names(await deps.migrate({ expect: pending })); setPhase("ledger-check");
     },
     finalize: async ({ receipt, phase, failure }) => {
       let committed: boolean | "unknown" = false, nextPhase = phase, nextFailure = failure;
@@ -73,8 +65,7 @@ export async function runHostedMigrate(mode: HostedMigrateMode, deps: HostedMigr
         try {
           const after = names(await readLedger(deps.pool));
           receipt.after = after;
-          const eq = (list: string[]) => JSON.stringify(after) === JSON.stringify(list);
-          committed = eq(names(before)) ? false : eq(expected) ? true : "unknown";
+          committed = sameJson(after, names(before)) ? false : sameJson(after, expected) ? true : "unknown";
         } catch (error) {
           receipt.after = `unreadable: ${describeError(error)}`;
           committed = failure ? "unknown" : true;

@@ -54,7 +54,8 @@ export function createOpsAlertMailer(deps: {
         ]),
       ].join("\n");
       const res = await doFetch(mail.endpoint, {
-        method: "POST",
+        method: "POST", redirect: "manual",
+        signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(4_000, options?.timeoutMs ?? 4_000)))),
         headers: {
           Authorization: `Bearer ${mail.apiKey}`, "Content-Type": "application/json", "User-Agent": "zs-business-cron-alerts",
           "Idempotency-Key": `${unrec ? `cron-alert:unrecorded:${env}:${proj}` : "cron-alert"}:${msg.job}:${msg.openedAt}`,
@@ -63,7 +64,6 @@ export function createOpsAlertMailer(deps: {
           from: mail.from, to: [mail.to], text,
           subject: `[ZS Hub ${env}] Cron job "${msg.job}" ${unrec ? "failed to start (not recorded)" : "is failing"}`,
         }),
-        redirect: "manual", signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(4_000, options?.timeoutMs ?? 4_000)))),
       });
       await res.body?.cancel().catch(() => undefined);
       if (res.status < 200 || res.status >= 300) { report(`Cron alert email for ${msg.job} refused: HTTP ${res.status}`); return false; }

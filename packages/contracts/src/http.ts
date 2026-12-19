@@ -22,7 +22,6 @@ export const idempotencyKeySchema = z
 
 /** P1-2: attach idempotencyKey without dropping strictness or refinements on ZodObject schemas. */
 export const withIdempotencyKey = <T extends z.ZodObject>(schema: T) => schema.safeExtend({ idempotencyKey: idempotencyKeySchema });
-export const keyedToolSchema = <Shape extends z.ZodRawShape>(shape: Shape) => obj({ idempotencyKey: idempotencyKeySchema, ...shape });
 export const accessTokenClaimsSchema = z.object({ sub: idSchema, session_id: idSchema, app_metadata: z.object({ tenant_id: idSchema }) });
 export const createBookingRequestSchema = obj({ resourceId: idSchema, startsAt: bookingInstantSchema });
 export type CreateBookingRequest = z.infer<typeof createBookingRequestSchema>;
@@ -34,7 +33,6 @@ export const upsertContactRequestSchema = obj({
 }).refine((v) => v.email !== null || v.phone !== null, "At least one identity is required");
 export type UpsertContactRequest = z.input<typeof upsertContactRequestSchema>;
 export const upsertContactKeyedSchema = withIdempotencyKey(upsertContactRequestSchema);
-export type UpsertContactKeyed = z.input<typeof upsertContactKeyedSchema>;
 
 const deal = createDealInputSchema.shape;
 export const createDealRequestSchema = obj({

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  actionOutSchema, emptyObjectSchema, idCmdSchema, idSchema, instantSchema, intRange, nonnegInt,
-  obj, pageQuerySchema, pageSchema, postgresText, revInt, tenantCmdSchema, ValidationFailed,
+  actionOutSchema, emptyObjectSchema, idSchema, instantSchema, intRange, nonnegInt,
+  obj, pageQuerySchema, pageSchema, postgresText, revInt, targetCmd, tenantCmd, ValidationFailed,
 } from "./primitives.js";
 import { bookingTimeZoneSchema } from "./booking.js";
 import { companyFactsPromptSchema } from "./company-facts.js";
@@ -87,11 +87,8 @@ export const listFollowUpRunsQuerySchema = pageQuerySchema;
 export const followUpRunPageSchema = pageSchema(followUpRunSchema);
 export type FollowUpRunPage = z.infer<typeof followUpRunPageSchema>;
 
-const settingsCmd = <A extends string, P extends z.ZodType>(a: A, p: P) => tenantCmdSchema(a, "agent_settings", p);
-const runCmd = <A extends string, P extends z.ZodType & z.ZodObject<{ runId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, "agent_run", p, "runId");
-const followupCmd = <A extends string, P extends z.ZodType & z.ZodObject<{ followupId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, "agent_followup", p, "followupId");
+const settingsCmd = tenantCmd("agent_settings");
+const runCmd = targetCmd("agent_run", "runId"), followupCmd = targetCmd("agent_followup", "followupId");
 
 export const updateFollowUpSettingsCommandSchema = settingsCmd("agent.settings.update", updateFollowUpSettingsRequestSchema);
 export const killFollowUpCommandSchema = settingsCmd("agent.kill", killFollowUpRequestSchema);
@@ -118,8 +115,8 @@ export const agentKindSettingsSchema = obj({
 });
 export type AgentKindSettings = z.infer<typeof agentKindSettingsSchema>;
 export const defaultAgentKindSettings = (kind: AgentKind): AgentKindSettings => ({
-  enabled: false, quietStartMinute: 21 * 60, quietEndMinute: 8 * 60, timeZone: "UTC",
-  maxCostMicrosPerDay: DEFAULT_MAX_COST_MICROS_PER_DAY,
+  enabled: false, quietStartMinute: DEFAULT_FOLLOW_UP_SETTINGS.quietStartMinute, quietEndMinute: DEFAULT_FOLLOW_UP_SETTINGS.quietEndMinute,
+  timeZone: "UTC", maxCostMicrosPerDay: DEFAULT_MAX_COST_MICROS_PER_DAY,
   config: agentKindConfigSchemas[kind].parse({}) as AgentKindSettings["config"],
 });
 export function parseAgentKindConfig(kind: AgentKind, config: Record<string, unknown>): AgentKindSettings["config"] {

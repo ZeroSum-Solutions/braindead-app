@@ -5,7 +5,7 @@ import type { BusinessHours, BusinessPolicy, Weekday } from "./business.js";
 const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const satisfies readonly Weekday[];
 /** BP-21: prompt placeholder for unset facts (never guess). */
 export const NOT_KNOWN = "not known" as const;
-export interface FactProvenance { readonly setBy: string | null; readonly setAt: string | null }
+interface FactProvenance { readonly setBy: string | null; readonly setAt: string | null }
 export type Fact<T> = ({ readonly status: "known"; readonly value: T } & FactProvenance) | { readonly status: "not_known" };
 export interface CompanyFacts {
   readonly name: Fact<string>; readonly description: Fact<string>; readonly services: Fact<readonly string[]>;

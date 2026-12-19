@@ -2,17 +2,15 @@
 export interface RateLimit { readonly limit: number; readonly windowMs: number }
 export interface RateLimits { readonly addressWrites: RateLimit; readonly addressReads: RateLimit; readonly tenantWrites: RateLimit }
 export const DEFAULT_RATE_LIMITS: RateLimits = {
-  addressWrites: { limit: 10, windowMs: 10 * 60_000 },
-  addressReads: { limit: 300, windowMs: 10 * 60_000 },
+  addressWrites: { limit: 10, windowMs: 10 * 60_000 }, addressReads: { limit: 300, windowMs: 10 * 60_000 },
   tenantWrites: { limit: 200, windowMs: 60 * 60_000 },
 };
 export interface Charge { readonly key: string; readonly rule: RateLimit }
-export type TakeResult = { readonly ok: true } | { readonly ok: false; readonly retryAfterSeconds: number };
+type TakeResult = { readonly ok: true } | { readonly ok: false; readonly retryAfterSeconds: number };
 export interface TakeOptions { readonly signal?: AbortSignal; readonly remainingMs?: () => number }
 export interface ChargeReceipt { readonly id: string }
 export type TakeReceiptResult =
-  | { readonly ok: true; readonly receipt: ChargeReceipt }
-  | { readonly ok: false; readonly retryAfterSeconds: number };
+  | { readonly ok: true; readonly receipt: ChargeReceipt } | { readonly ok: false; readonly retryAfterSeconds: number };
 export interface RateLimiter {
   take(charges: readonly Charge[], options?: TakeOptions): Promise<TakeResult>;
   takeWithReceipt?(charges: readonly Charge[], options?: TakeOptions): Promise<TakeReceiptResult>;

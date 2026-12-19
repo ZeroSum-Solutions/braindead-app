@@ -4,23 +4,22 @@ import {
   type ActionCommand, type ActionResult, type AgentKind, type JsonValue, type Target,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
+import { isUniqueErr } from "../automation/worker-loop.js";
 import { DAY_MS, isoDate, offsetAt } from "../booking/time-zone.js";
-import { pgCode, pgConstraint, tenantVisible } from "../crm/rows.js";
+import { qFirst } from "../common.js";
+import { tenantVisible } from "../crm/rows.js";
 import { derivedId } from "../edge/ids.js";
 import { abortable, type TextModelResult } from "./model.js";
 
 export { DAY_MS };
+export { qAll as qRows, qFirst as qOne } from "../common.js";
+export { isUniqueErr as isUnique } from "../automation/worker-loop.js";
 export const HOUR_MS = 3_600_000;
 export const iso = (v: Date | null) => v?.toISOString() ?? null;
 export const staleRevision = (currentRevision: number, msg = "The agent settings changed") =>
   new Conflict(msg, { reason: "stale_revision", currentRevision });
-export const isUnique = (err: unknown, c: string) => pgCode(err) === "23505" && pgConstraint(err) === c;
-export const qRows = async <T extends object>(tx: Transaction, sql: string, p: readonly unknown[] = []) =>
-  (await tx.query<T>(sql, [...p])).rows;
-export const qOne = async <T extends object>(tx: Transaction, sql: string, p: readonly unknown[] = []) =>
-  (await qRows<T>(tx, sql, p))[0];
 export const countSince = async (tx: Transaction, sql: string, p: readonly unknown[]) =>
-  Number((await qOne<{ n: string }>(tx, sql, p))!.n);
+  Number((await qFirst<{ n: string }>(tx, sql, p))!.n);
 
 const checkType = (t: Target, type: Target["type"], err?: string) => {
   if (t.type === type) return true;
@@ -51,11 +50,11 @@ export const resolveNewDecision = (tx: Transaction, t: Target, type: "agent_foll
 export async function requireOpenRun(
   tx: Transaction, tid: string, runId: string, agent: AgentKind, table: "agent_followups" | "agent_decisions",
 ) {
-  const r = await qOne<{ status: string; max_decisions: number; agent: string }>(tx,
+  const r = await qFirst<{ status: string; max_decisions: number; agent: string }>(tx,
     "SELECT status, max_decisions, agent FROM agent_runs WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [tid, runId]);
   if (!r || r.agent !== agent) throw new TenantDenied();
   if (r.status !== "running") throw new Conflict("The run is closed", { reason: "run_closed" });
-  const n = (await qOne<{ n: number }>(tx, `SELECT count(*)::int AS n FROM ${table} WHERE tenant_id=$1 AND run_id=$2`,
+  const n = (await qFirst<{ n: number }>(tx, `SELECT count(*)::int AS n FROM ${table} WHERE tenant_id=$1 AND run_id=$2`,
     [tid, runId]))!.n;
   if (n >= r.max_decisions) throw new Conflict("The run has decided its limit", { reason: "run_limit" });
 }
@@ -63,16 +62,14 @@ export const recordSkip = async <T>(
   tx: Transaction, sql: string, p: readonly unknown[], load: (tx: Transaction) => Promise<T>,
   type: string, payload: Record<string, JsonValue>,
 ) => (await tx.query(sql, [...p]), { result: (await load(tx))!, event: { type, payload } });
-
 export const agentCommand = (
-  tenantId: string, actionType: string, key: string, type: Target["type"], id: string, payload: Record<string, unknown>,
+  tid: string, actionType: string, key: string, type: Target["type"], id: string, payload: Record<string, unknown>,
 ): ActionCommand => ({
   actionType, idempotencyKey: key, payload: payload as ActionCommand["payload"],
-  target: { tenantId, type, id }, approvalReference: { tenantId, id: derivedId(tenantId, key, "approval") },
+  target: { tenantId: tid, type, id }, approvalReference: { tenantId: tid, id: derivedId(tid, key, "approval") },
 });
 export const validUsage = ({ usage: u }: TextModelResult) =>
   Number.isInteger(u.inputTokens) && u.inputTokens >= 0 && Number.isInteger(u.outputTokens) && u.outputTokens >= 0;
-
 export async function warnCost(
   dispatch: (c: ActionCommand) => Promise<ActionResult>, tid: string, kind: AgentKind,
   actionType: string, getZone: () => Promise<string>, at: Date, onError: (e: unknown) => void,
@@ -83,7 +80,6 @@ export async function warnCost(
       { agentKind: kind, localDate }));
   } catch (e) { onError(e); }
 }
-
 export interface Timers { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(h: unknown): void }
 export async function callWithTimeout<T>(
   work: (signal: AbortSignal) => Promise<T>, timeoutMs: number, timeoutError: () => Error,
@@ -91,8 +87,7 @@ export async function callWithTimeout<T>(
 ): Promise<T> {
   const ctrl = new AbortController();
   const deadline = timers.setTimeout(() => ctrl.abort(timeoutError()), timeoutMs);
-  let handle: unknown;
-  let polling = (poll?.intervalMs ?? 0) > 0;
+  let handle: unknown, polling = (poll?.intervalMs ?? 0) > 0;
   const watch = () => {
     handle = timers.setTimeout(() => poll!.check()
       .then((s) => { if (s) ctrl.abort(new Error(`Agent stopped: ${s}`)); }).catch(() => undefined)
@@ -102,7 +97,20 @@ export async function callWithTimeout<T>(
   try { return await abortable(work(ctrl.signal), ctrl.signal); }
   finally { polling = false; timers.clearTimeout(deadline); timers.clearTimeout(handle); }
 }
-
+export const toggleKill = async (
+  tx: Transaction, table: string, where: string, keyVals: readonly unknown[],
+  kill: boolean, alreadyKilled: boolean, now: Date, actorId: string, note: string | null, touchUpdated = false,
+) => {
+  const upd = touchUpdated ? `, updated_at=$${keyVals.length + 1}` : "";
+  if (kill && !alreadyKilled) {
+    const k = keyVals.length;
+    await tx.query(`UPDATE ${table} SET killed_at=$${k + 1}, killed_by=$${k + 2}, kill_note=$${k + 3}${upd} WHERE ${where}`,
+      [...keyVals, now, actorId, note]);
+  } else if (!kill && alreadyKilled) {
+    await tx.query(`UPDATE ${table} SET killed_at=NULL, killed_by=NULL, kill_note=NULL${upd} WHERE ${where}`,
+      touchUpdated ? [...keyVals, now] : [...keyVals]);
+  }
+};
 /** Shared resumable run loop for follow-up and templated agent kinds (G-6, G-7, G-16). */
 export async function runAgentLoop<C, S extends string, D extends { status: string; decisions: { reason: string | null }[] }>(o: {
   read: <T>(work: (tx: Transaction) => Promise<T>) => Promise<T>;
@@ -117,7 +125,7 @@ export async function runAgentLoop<C, S extends string, D extends { status: stri
   let started = await o.read(o.loadDetail);
   if (!started) { await o.beforeStart?.(); await o.start(); started = (await o.read(o.loadDetail))!; }
   if (started.status !== "running") return started;
-  const max = (await o.read((tx) => qOne<{ max_decisions: number }>(tx,
+  const max = (await o.read((tx) => qFirst<{ max_decisions: number }>(tx,
     "SELECT max_decisions FROM agent_runs WHERE tenant_id=$1 AND id=$2", [o.tenantId, o.runId])))!.max_decisions;
   let stop: S | null = started.decisions.map((d) => d.reason).find((r): r is S => r !== null && o.isStop(r)) ?? null;
   let failure: { error: unknown } | null = null;
@@ -135,11 +143,11 @@ export async function runAgentLoop<C, S extends string, D extends { status: stri
         const done = r === "id_in_use" ? await o.decidedElsewhere(c).catch(() => null) : null;
         if (done) { if (done.stop) { stop = done.stop; break; } continue; }
       }
-      o.onError(c, error);
-      failure ??= { error };
+      o.onError(c, error); failure ??= { error };
     }
   }
   if (failure && !stop) throw failure.error;
   await o.finish(stop);
   return (await o.read(o.loadDetail))!;
 }
+export { isUniqueErr };

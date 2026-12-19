@@ -5,8 +5,7 @@ import { isDefinitive } from "./intent-key";
 export interface ReturnNotice { tone: "success" | "info" | "error"; message: string }
 
 export const MANAGE_CALENDARS: Permission = "publish";
-export const CONFIRM_EXPIRED_MESSAGE = "That connection request expired. Connect again.";
-export const CANCELLED_MESSAGE = "Nothing was connected.";
+export const CONFIRM_EXPIRED_MESSAGE = "That connection request expired. Connect again.", CANCELLED_MESSAGE = "Nothing was connected.";
 export const CONNECTED_MESSAGE = "Google Calendar connected. Busy times start blocking slots after the first sync.";
 export const GRANT_CHANGED_MESSAGE =
   "Another Google account is now waiting here. Nothing was connected. Check the account below before you connect.";
@@ -46,9 +45,9 @@ export function buildConfirmErrorNotice(
   if (!isDefinitive(error)) return null;
   const message = isGrantChanged(error) ? opts.grantChanged
     : isApiError(error, "not_found") ? CONFIRM_EXPIRED_MESSAGE
-    : isApiError(error, "conflict") ? (opts.alreadyConnected && error.reason === "already_connected" ? opts.alreadyConnected : opts.conflict)
-    : isApiError(error, "forbidden") ? opts.forbidden
-    : isApiError(error) ? error.message : opts.fallback;
+    : isApiError(error, "conflict")
+      ? (opts.alreadyConnected && error.reason === "already_connected" ? opts.alreadyConnected : opts.conflict)
+    : isApiError(error, "forbidden") ? opts.forbidden : isApiError(error) ? error.message : opts.fallback;
   return { tone: "error", message };
 }
 export function buildConnectErrorMessage(
@@ -97,13 +96,12 @@ export const syncErrorMessage = (code: string) => Object.hasOwn(SYNC_ERRORS, cod
   ? SYNC_ERRORS[code]!
   : "The last sync did not finish. It tries again by itself; busy times from before still apply.";
 
-export function disconnectingStatus(lastError: string | null): { message: string; stuck: boolean } {
-  if (lastError === null) return { message: "Removing its busy times. Events already added stay in Google.", stuck: false };
-  return {
+export const disconnectingStatus = (lastError: string | null): { message: string; stuck: boolean } =>
+  lastError === null ? { message: "Removing its busy times. Events already added stay in Google.", stuck: false }
+  : {
     stuck: true,
     message: lastError === "token_unreadable"
       ? "We could not read the saved Google access, so we cannot confirm it has ended. " +
         "Its busy times still block slots until we fix this on our side. It tries again by itself."
       : "Google has not confirmed the disconnect yet, so its busy times still block slots. It tries again by itself.",
   };
-}

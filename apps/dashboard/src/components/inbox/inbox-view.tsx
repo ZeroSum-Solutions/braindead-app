@@ -12,7 +12,9 @@ import { Tray, TrayHeader, TrayTitle } from "@/components/ui/card";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { EmptyState, ErrorNote, LoadingRows, PageHeader } from "@/components/ui/states";
 import { useToast } from "@/components/ui/toast";
-import { BackLink, LINK_CLS, NoticeStrip, PickPlaceholder, SplitPane, useIntentMutation, When } from "@/components/account/shared";
+import {
+  ActionButton, BackLink, LINK_CLS, NoticeStrip, PickPlaceholder, SplitPane, useIntentMutation, When,
+} from "@/components/account/shared";
 import { useNowMinute } from "@/components/home/home-model";
 import {
   isApiError, type EmailEntry, type NewReply, type ReplyRecord, type ReplyStatus,
@@ -32,7 +34,6 @@ const CHANNEL_LABELS: Record<RequestEntry["channel"], string> = { booking_page: 
 const STEP_OUTCOME: Partial<Record<ReplyStatus, string>> = {
   approved: "It is queued for delivery.", sent: "It was sent.", failed: "Its delivery failed.",
 };
-
 export const REPLY_STATUS: Record<
   Exclude<ReplyStatus, "discarded">,
   { label: string; tone: "neutral" | "info" | "success" | "danger"; icon?: ReactNode }
@@ -42,7 +43,6 @@ export const REPLY_STATUS: Record<
   sent: { label: "Sent", tone: "success", icon: <Check aria-hidden /> },
   failed: { label: "Failed", tone: "danger" },
 };
-
 export function actorName(actor: ReplyRecord["draftedBy"] | null, agentId: string | null = null, viewerId: string | null = null): string {
   if (actor && viewerId !== null && actor.userId === viewerId) return "you";
   if (actor?.email) return actor.email;
@@ -69,24 +69,25 @@ const IncomingBubble = ({ dataAttrs, head, footer, children }: {
     <p className="mt-1.5 text-xs font-semibold break-words text-meta">{footer}</p>
   </li>
 );
-
-const ThreadBadges = ({ thread }: { thread: ThreadSummary }) => {
-  const edge = "shadow-[inset_0_0_0_1px_var(--border)]";
-  return (
-    <>
-      {thread.kind === "visitor" ? <Solid><Badge className={edge}><Globe aria-hidden />Website visitor</Badge></Solid> : null}
-      {thread.kind === "sender" ? <Solid><Badge className={edge}><Envelope aria-hidden />Email sender</Badge></Solid> : null}
-      {thread.needsReply ? <Solid><Badge tone="info">Needs reply</Badge></Solid> : null}
-      {thread.needsReview ? <Solid><Badge tone="warn">Needs review</Badge></Solid> : null}
-      {thread.drafts > 0 ? <Solid><Badge tone="accent">{thread.drafts === 1 ? "1 draft" : `${thread.drafts} drafts`}</Badge></Solid> : null}
-    </>
-  );
-};
+const EDGE = "shadow-[inset_0_0_0_1px_var(--border)]";
+const ThreadBadges = ({ thread: t }: { thread: ThreadSummary }) => (
+  <>
+    {([
+      t.kind === "visitor" && { cls: EDGE, node: <><Globe aria-hidden />Website visitor</> },
+      t.kind === "sender" && { cls: EDGE, node: <><Envelope aria-hidden />Email sender</> },
+      t.needsReply && { tone: "info" as const, node: "Needs reply" },
+      t.needsReview && { tone: "warn" as const, node: "Needs review" },
+      t.drafts > 0 && { tone: "accent" as const, node: `${t.drafts} draft${t.drafts === 1 ? "" : "s"}` },
+    ] as const).map((b, i) => (b ? (
+      <Solid key={i}>
+        <Badge {...("tone" in b ? { tone: b.tone } : {})} {...("cls" in b ? { className: b.cls } : {})}>{b.node}</Badge>
+      </Solid>
+    ) : null))}
+  </>
+);
 
 function ThreadRows({ selectedId }: { selectedId: string | null }) {
-  const threads = useThreads();
-  const zone = useDisplayZone();
-  const now = useNowMinute();
+  const [threads, zone, now] = [useThreads(), useDisplayZone(), useNowMinute()];
   if (threads.isPending) return <div className="card p-4"><LoadingRows rows={6} label="Loading conversations" /></div>;
   if (threads.isError && !threads.isFetchNextPageError) {
     return <div className="card p-4"><ErrorNote error={threads.error} retry={() => threads.refetch()} /></div>;
@@ -104,11 +105,11 @@ function ThreadRows({ selectedId }: { selectedId: string | null }) {
       <ul aria-label="Conversations" className="grid grid-cols-1 gap-1.5">
         {items.map((t) => {
           const active = t.id === selectedId;
-          const rowCls = cn("relative flex gap-3 rounded-lg p-3.5 transition-quick",
-            active ? "bg-accent-tint shadow-card" : "bg-surface shadow-card hover:shadow-card-hover");
           return (
             <li key={t.id} data-thread-id={t.id}>
-              <Link href={`/inbox/${t.id}`} aria-current={active ? "true" : undefined} className={rowCls}>
+              <Link href={`/inbox/${t.id}`} aria-current={active ? "true" : undefined} className={cn(
+                "relative flex gap-3 rounded-lg p-3.5 transition-quick shadow-card",
+                active ? "bg-accent-tint" : "bg-surface hover:shadow-card-hover")}>
                 <Avatar name={t.name} />
                 <span className="min-w-0 flex-1">
                   <span className="flex items-baseline justify-between gap-2">
@@ -134,8 +135,8 @@ function ThreadRows({ selectedId }: { selectedId: string | null }) {
         <div className="mt-2"><ErrorNote error={threads.error} retry={() => threads.fetchNextPage()} /></div>
       ) : null}
       {threads.hasNextPage ? (
-        <Button variant="secondary" className="mt-2 w-full" disabled={threads.isFetchingNextPage}
-          aria-busy={threads.isFetchingNextPage} onClick={() => threads.fetchNextPage()}>Show more conversations</Button>
+        <ActionButton variant="secondary" className="mt-2 w-full" busy={threads.isFetchingNextPage}
+          label="Show more conversations" busyLabel="Show more conversations" onClick={() => threads.fetchNextPage()} />
       ) : null}
     </div>
   );
@@ -145,8 +146,7 @@ function RequestBubble({ entry, zone, resources, now }: {
   entry: RequestEntry; zone: string; resources: ResourceSummary[] | undefined; now: number;
 }) {
   const res = entry.booking ? resources?.find((i) => i.id === entry.booking!.resourceId) : undefined;
-  const bZone = res?.timeZone ?? zone;
-  const past = entry.booking ? Date.parse(entry.booking.startsAt) < now : false;
+  const [bZone, past] = [res?.timeZone ?? zone, entry.booking ? Date.parse(entry.booking.startsAt) < now : false];
   const cardCls = "mt-3 flex min-h-11 items-center gap-3 rounded-md bg-surface px-3 py-2.5 " +
     "shadow-[inset_0_0_0_1px_var(--border)] transition-quick hover:shadow-[inset_0_0_0_1px_var(--accent)]";
   return (
@@ -192,11 +192,17 @@ const EmailBubble = ({ entry, zone }: { entry: EmailEntry; zone: string }) => (
   </IncomingBubble>
 );
 
-export function ReplyBubble({ reply, zone, agentId = null, viewerId = null, children }: {
+function ReplyBubble({ reply, zone, agentId = null, viewerId = null, children }: {
   reply: ReplyRecord; zone: string; agentId?: string | null; viewerId?: string | null; children?: ReactNode;
 }) {
   const status = reply.status === "discarded" ? null : REPLY_STATUS[reply.status];
   const byAgent = agentId !== null && reply.draftedBy.userId === agentId;
+  const meta: ReactNode[] = [
+    <>Drafted by {actorName(reply.draftedBy, agentId, viewerId)}, <When at={reply.createdAt} zone={zone} /></>,
+    reply.approvedAt && <>Approved by {actorName(reply.approvedBy, agentId, viewerId)}, <When at={reply.approvedAt} zone={zone} /></>,
+    reply.settledAt && <>{reply.status === "failed" ? "Delivery failed" : "Delivered"} <When at={reply.settledAt} zone={zone} /></>,
+    reply.deliveryReason === "destination_changed" && "Not sent: the customer's address changed after approval.",
+  ].filter(Boolean);
   return (
     <li className="flex flex-col items-end outline-none" tabIndex={-1}
       data-entry="reply" data-reply-id={reply.id} data-status={reply.status}>
@@ -205,32 +211,19 @@ export function ReplyBubble({ reply, zone, agentId = null, viewerId = null, chil
           <p className="min-w-0 text-xs font-bold break-words text-fg-2"><span className="sr-only">Subject: </span>{reply.subject}</p>
           {byAgent ? <Solid><Badge data-testid="agent-draft"><Robot aria-hidden />Follow-up agent</Badge></Solid> : null}
           <span aria-live="polite">
-            {status ? (
-              <Solid><Badge tone={status.tone} data-testid="reply-status">{status.icon}{status.label}</Badge></Solid>
-            ) : null}
+            {status ? <Solid><Badge tone={status.tone} data-testid="reply-status">{status.icon}{status.label}</Badge></Solid> : null}
           </span>
         </div>
         <p className="break-words whitespace-pre-wrap">{reply.body}</p>
       </div>
       <p className="mt-1.5 text-right text-xs font-semibold text-meta">
-        Drafted by {actorName(reply.draftedBy, agentId, viewerId)}, <When at={reply.createdAt} zone={zone} />
-        {reply.approvedAt ? (
-          <><br />Approved by {actorName(reply.approvedBy, agentId, viewerId)}, <When at={reply.approvedAt} zone={zone} /></>
-        ) : null}
-        {reply.settledAt ? (
-          <><br />{reply.status === "failed" ? "Delivery failed" : "Delivered"} <When at={reply.settledAt} zone={zone} /></>
-        ) : null}
-        {reply.deliveryReason === "destination_changed" ? (
-          <><br />Not sent: the customer&apos;s address changed after approval.</>
-        ) : null}
-      </p>
-      {children}
+        {meta.map((line, i) => <span key={i}>{i > 0 ? <br /> : null}{line}</span>)}
+      </p>{children}
     </li>
   );
 }
 
 type Step = { kind: "approve" | "discard"; replyId: string };
-
 export function stepNotice(
   error: unknown, thread: Pick<ThreadDetail, "entries"> | undefined, replyId: string,
   agentId: string | null, viewerId: string | null = null,
@@ -238,21 +231,19 @@ export function stepNotice(
   const message = isApiError(error) ? error.message : "Something went wrong. Try again.";
   if (!isApiError(error, "conflict")) return { tone: "danger", message };
   if (error.reason === "not_draft" && thread) {
-    const status = error.details.status;
     const reply = thread.entries.find((e) => e.type === "reply" && e.reply.id === replyId);
     if (!reply) {
-      if (status === "discarded") return { tone: "info", message: "Someone discarded this draft first." };
-      const outcome = typeof status === "string" ? STEP_OUTCOME[status as ReplyStatus] : undefined;
+      const s = error.details.status;
+      if (s === "discarded") return { tone: "info", message: "Someone discarded this draft first." };
+      const outcome = typeof s === "string" ? STEP_OUTCOME[s as ReplyStatus] : undefined;
       if (outcome) return { tone: "info", message: `Someone already approved this draft. ${outcome}` };
     } else if (reply.type === "reply" && reply.reply.status !== "draft") {
       const by = actorName(reply.reply.approvedBy, agentId, viewerId);
       return { tone: "info", message: `Already approved by ${by}. ${STEP_OUTCOME[reply.reply.status] ?? STEP_OUTCOME.approved}` };
     }
   }
-  if (error.reason === "not_draft" || error.reason === "approved_by_other" || error.reason === "destination_changed") {
-    return { tone: "danger", message: `${message} The thread was reloaded.` };
-  }
-  return { tone: "danger", message };
+  const stale = error.reason === "not_draft" || error.reason === "approved_by_other" || error.reason === "destination_changed";
+  return { tone: "danger", message: stale ? `${message} The thread was reloaded.` : message };
 }
 
 export function focusAfterStep(
@@ -268,17 +259,10 @@ export function focusAfterStep(
 }
 
 function ThreadEntries({ thread, zone }: { thread: ThreadDetail; zone: string }) {
-  const api = useApi();
-  const { keys } = useKeys();
-  const toast = useToast();
-  const resources = useResources();
-  const canApprove = useCan(APPROVE_REPLIES);
-  const canDraft = useCan("inbox.drafts");
-  const agentId = useAgentActorId();
-  const { session } = useSession();
+  const [api, { keys }, toast, resources] = [useApi(), useKeys(), useToast(), useResources()];
+  const [canApprove, canDraft, agentId, { session }] = [useCan(APPROVE_REPLIES), useCan("inbox.drafts"), useAgentActorId(), useSession()];
   const viewerId = session.status === "signed_in" ? session.userId : null;
-  const now = useNowMinute() ?? Date.now();
-  const messages = useRef<HTMLOListElement>(null);
+  const [now, messages] = [useNowMinute() ?? Date.now(), useRef<HTMLOListElement>(null)];
   const [landing, setLanding] = useState<Step | null>(null);
 
   const step = useIntentMutation<Step, ReplyRecord>({
@@ -312,9 +296,7 @@ function ThreadEntries({ thread, zone }: { thread: ThreadDetail; zone: string })
       <ol ref={messages} tabIndex={-1} aria-label="Messages" className="flex-1 space-y-5 px-1 py-1 outline-none lg:px-2">
         {thread.entries.map((entry) => entry.type === "request" ? (
           <RequestBubble key={`r-${entry.id}`} entry={entry} zone={zone} resources={resources.data} now={now} />
-        ) : entry.type === "email" ? (
-          <EmailBubble key={`e-${entry.id}`} entry={entry} zone={zone} />
-        ) : (
+        ) : entry.type === "email" ? <EmailBubble key={`e-${entry.id}`} entry={entry} zone={zone} /> : (
           <ReplyBubble key={`m-${entry.reply.id}`} reply={entry.reply} zone={zone} agentId={agentId} viewerId={viewerId}>
             {entry.reply.status === "draft" ? (
               <DraftActions reply={entry.reply} canApprove={canApprove} canDiscard={canDraft} noEmailRecord={noEmailRecord}
@@ -334,7 +316,6 @@ function ThreadEntries({ thread, zone }: { thread: ThreadDetail; zone: string })
 const ActionCol = ({ children }: { children: ReactNode }) => (
   <div className="mt-2 flex max-w-[85%] flex-col items-end gap-2">{children}</div>
 );
-
 export function DraftActions({ reply, canApprove, canDiscard, noEmailRecord = null, busy, onStep }: {
   reply: ReplyRecord; canApprove: boolean; canDiscard: boolean; noEmailRecord?: string | null; busy: boolean;
   onStep: (kind: "approve" | "discard") => void;
@@ -346,51 +327,40 @@ export function DraftActions({ reply, canApprove, canDiscard, noEmailRecord = nu
       <div id={note} className="text-right text-xs text-muted">
         {!canApprove ? <p>Waiting for an owner to approve it before it is queued to send.</p>
           : noEmail ? (
-            <>
-              <p>Add an email address to the customer record to approve it.</p>
-              <Link href={noEmailRecord} className={`-mb-2 ${LINK_CLS}`}>Open customer record</Link>
-            </>
+            <><p>Add an email address to the customer record to approve it.</p>
+              <Link href={noEmailRecord!} className={`-mb-2 ${LINK_CLS}`}>Open customer record</Link></>
           ) : <p>Approving queues it for delivery by email.</p>}
       </div>
       <div className="flex flex-wrap justify-end gap-2">
         {canDiscard ? (
-          <Button variant="secondary" disabled={busy} aria-busy={busy} onClick={() => onStep("discard")}>Discard</Button>
+          <ActionButton variant="secondary" busy={busy} label="Discard" busyLabel="Discard" onClick={() => onStep("discard")} />
         ) : null}
         {canApprove ? (
-          <Button disabled={busy || noEmail} aria-busy={busy} aria-describedby={note} onClick={() => onStep("approve")}>
-            <PaperPlaneTilt aria-hidden />Approve and queue
-          </Button>
+          <ActionButton busy={busy} disabled={busy || noEmail} label="Approve and queue" busyLabel="Approve and queue"
+            icon={<PaperPlaneTilt aria-hidden />} aria-describedby={note} onClick={() => onStep("approve")} />
         ) : null}
       </div>
     </ActionCol>
   );
 }
-
 export const RedraftAction = ({ busy, onRedraft, noEmailRecord = null }: {
   busy: boolean; onRedraft: () => void; noEmailRecord?: string | null;
 }) => (
   <ActionCol>
-    <Button variant="secondary" disabled={busy || noEmailRecord !== null} aria-busy={busy} onClick={onRedraft}>
-      <PaperPlaneTilt aria-hidden />Draft again for the new address
-    </Button>
+    <ActionButton variant="secondary" busy={busy} disabled={busy || noEmailRecord !== null}
+      label="Draft again for the new address" busyLabel="Draft again for the new address"
+      icon={<PaperPlaneTilt aria-hidden />} onClick={onRedraft} />
     {noEmailRecord !== null ? <Link href={noEmailRecord} className={`-mb-2 ${LINK_CLS}`}>Add an email in the customer record</Link> : null}
   </ActionCol>
 );
-
 export const composerSubmit = ({ body, pending, justSaved }: {
   body: string; pending: boolean; justSaved: boolean;
 }): "ignore" | "empty" | "save" => (pending ? "ignore" : body.trim() === "" ? (justSaved ? "ignore" : "empty") : "save");
 
 function Composer({ thread }: { thread: ThreadDetail }) {
-  const api = useApi();
-  const { keys } = useKeys();
-  const toast = useToast();
-  const canApprove = useCan(APPROVE_REPLIES);
+  const [api, { keys }, toast, canApprove] = [useApi(), useKeys(), useToast(), useCan(APPROVE_REPLIES)];
   const [form, setForm] = useState({ subject: "", body: "" });
-  const [empty, setEmpty] = useState(false);
-  const [justSaved, setJustSaved] = useState(false);
-  const reply = useRef<HTMLTextAreaElement>(null);
-
+  const [[empty, setEmpty], [justSaved, setJustSaved], reply] = [useState(false), useState(false), useRef<HTMLTextAreaElement>(null)];
   const save = useIntentMutation<NewReply, ReplyRecord>({
     run: (in_, opt) => api.draftReply(in_, opt), invalidate: () => [keys.inboxAll],
     onSuccess: (_r, in_) => {
@@ -434,20 +404,17 @@ function Composer({ thread }: { thread: ThreadDetail }) {
       {save.isError ? <ErrorNote error={save.error} /> : null}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p id="reply-help" className="min-w-0 flex-1 basis-56 text-xs text-meta">
-          {canApprove
-            ? "Saved as a draft first. You approve it before it is queued to send."
+          {canApprove ? "Saved as a draft first. You approve it before it is queued to send."
             : "Saved as a draft. An owner approves it before it is queued to send."}
         </p>
-        <Button type="submit" className="ml-auto" disabled={save.isPending} aria-busy={save.isPending}>Save draft</Button>
+        <ActionButton type="submit" className="ml-auto" busy={save.isPending} label="Save draft" busyLabel="Save draft" />
       </div>
     </form>
   );
 }
 
 function ThreadPane({ id }: { id: string }) {
-  const thread = useThread(id);
-  const zone = useDisplayZone();
-  const heading = useRef<HTMLHeadingElement>(null);
+  const [thread, zone, heading] = [useThread(id), useDisplayZone(), useRef<HTMLHeadingElement>(null)];
   const loaded = thread.isSuccess;
   useEffect(() => { if (loaded) heading.current?.focus(); }, [id, loaded]);
   if (thread.isPending) {
@@ -509,15 +476,12 @@ function ThreadPane({ id }: { id: string }) {
 export function InboxView({ selectedId }: { selectedId: string | null }) {
   const threads = useThreads();
   const failed = threads.isError && !threads.data;
-  const linkCls = "inline-flex min-h-11 items-center rounded-pill px-3 text-sm font-bold " +
-    "text-muted hover:bg-tray hover:text-fg";
+  const linkCls = "inline-flex min-h-11 items-center rounded-pill px-3 text-sm font-bold text-muted hover:bg-tray hover:text-fg";
   return (
     <>
       <PageHeader title="Inbox" description={selectedId ? <span className="hidden lg:inline">{DESCRIPTION}</span> : DESCRIPTION}
         actions={<Link href="/inbox/transcripts" className={linkCls}>Transcripts</Link>} />
-      <SplitPane
-        listCls={cn(selectedId && "hidden lg:block")}
-        detailCls={cn(!selectedId && "hidden lg:block")}
+      <SplitPane listCls={cn(selectedId && "hidden lg:block")} detailCls={cn(!selectedId && "hidden lg:block")}
         list={
           <Tray aria-labelledby="conversations-title">
             <TrayHeader><TrayTitle id="conversations-title">Conversations</TrayTitle></TrayHeader>
@@ -530,8 +494,7 @@ export function InboxView({ selectedId }: { selectedId: string | null }) {
           <PickPlaceholder icon={ChatCircleDots} minH="min-h-[520px]"
             title={failed ? "No conversations to show" : "Pick a conversation"}
             body={failed ? "Conversations show here once they load." : "Select a conversation to read it and reply."} />
-        )}
-      />
+        )} />
     </>
   );
 }

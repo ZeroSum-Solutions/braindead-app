@@ -1,12 +1,11 @@
 // M3c inbox reads (inbox-home.md I-1..I-3, I-8; inbound-email.md IE-24, IE-33).
 import {
-  NotFound, THREAD_ENTRY_LIMIT,
-  type DeliveryFinalReason, type IntakeChannel, type IntakeStatus, type ListThreadsQuery,
-  type ReplyRecord, type ReplyStatus, type ThreadDetail, type ThreadEntry, type ThreadId,
-  type ThreadKind, type ThreadPage, type ThreadSummary,
+  NotFound, THREAD_ENTRY_LIMIT, type DeliveryFinalReason, type IntakeChannel, type IntakeStatus,
+  type ListThreadsQuery, type ReplyRecord, type ReplyStatus, type ThreadDetail, type ThreadEntry,
+  type ThreadId, type ThreadKind, type ThreadPage, type ThreadSummary,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
-import { all, one } from "../crm/rows.js";
+import { qAll, qFirst } from "../common.js";
 import { usableEmail } from "../delivery/policy.js";
 import { joinedBooking, type JoinedBookingCols } from "./booking.js";
 import { cursorAfter, decodeCursor, indexBy, microsToTimestamp, pageWithCursor, timestampToMicros } from "./cursor.js";
@@ -18,7 +17,6 @@ export interface InboxReadOptions { includeEmail?: boolean }
 const VISIBLE_EMAIL = (a: string) => `${a}.provider = 'resend' AND ${a}.status IN ('received','ready')
   AND ${a}.kind <> 'spam' AND ${a}.duplicate_of IS NULL AND ${a}.contact_id IS NULL
   AND (${a}.review IS NULL OR ${a}.review IN ('possible_match','unmatched'))`;
-
 interface ReplyRow {
   id: string; tenant_id: string; contact_id: string; channel: "email"; subject: string; body: string;
   status: ReplyStatus; drafted_by: string; drafted_by_email: string | null; created_at: Date;
@@ -28,8 +26,7 @@ interface ReplyRow {
 const REPLY_SELECT = `SELECT r.id, r.tenant_id, r.contact_id, r.channel, r.subject, r.body, r.status,
     r.drafted_by, d.email AS drafted_by_email, r.created_at, r.approved_by, a.email AS approved_by_email,
     r.approved_at, r.discarded_at, r.settled_at, CASE WHEN r.status = 'failed' THEN m.final_reason END AS delivery_reason
-  FROM inbox_replies r
-  LEFT JOIN tenant_members d ON d.tenant_id = r.tenant_id AND d.user_id = r.drafted_by
+  FROM inbox_replies r LEFT JOIN tenant_members d ON d.tenant_id = r.tenant_id AND d.user_id = r.drafted_by
   LEFT JOIN tenant_members a ON a.tenant_id = r.tenant_id AND a.user_id = r.approved_by
   LEFT JOIN message_deliveries m ON m.tenant_id = r.tenant_id AND m.message_id = r.id`;
 const replyRecord = (r: ReplyRow): ReplyRecord => ({
@@ -40,10 +37,9 @@ const replyRecord = (r: ReplyRow): ReplyRecord => ({
   settledAt: r.settled_at?.toISOString() ?? null, deliveryReason: r.delivery_reason,
 });
 export const loadReply = async (tx: Transaction, tenantId: string, id: string): Promise<ReplyRecord | null> => {
-  const row = await one<ReplyRow>(tx, `${REPLY_SELECT} WHERE r.tenant_id=$1 AND r.id=$2`, [tenantId, id]);
+  const row = await qFirst<ReplyRow>(tx, `${REPLY_SELECT} WHERE r.tenant_id=$1 AND r.id=$2`, [tenantId, id]);
   return row ? replyRecord(row) : null;
 };
-
 interface ThreadRow {
   kind: ThreadKind; id: string; last_activity_at: Date;
   needs_reply: boolean; needs_review: boolean; drafts: number; sort_value: string;
@@ -71,10 +67,8 @@ const threads = (k: string, id: string, email: boolean) => `
     SELECT 'sender', e.sender_key, max(e.received_at), false, true, 0
       FROM inbound_emails e WHERE e.tenant_id=$1 AND ${VISIBLE_EMAIL("e")}
        AND (${k}::text IS NULL OR (${k} = 'sender' AND e.sender_key = ${id}::uuid)) GROUP BY e.sender_key` : ""}
-  )
-  SELECT kind, id, last_activity_at, needs_reply, needs_review, drafts,
-         ${timestampToMicros("last_activity_at")} AS sort_value FROM threads`;
-
+  ) SELECT kind, id, last_activity_at, needs_reply, needs_review, drafts,
+      ${timestampToMicros("last_activity_at")} AS sort_value FROM threads`;
 const THREAD_PREFIX: Record<ThreadKind, string> = { customer: "c", visitor: "v", sender: "e" };
 const clip = (text: string | null) => {
   if (text === null) return null;
@@ -82,19 +76,16 @@ const clip = (text: string | null) => {
   return chars.length <= PREVIEW_LENGTH ? text : `${chars.slice(0, PREVIEW_LENGTH - 1).join("")}…`;
 };
 const idsOf = (rows: readonly ThreadRow[], kind: ThreadKind) => rows.filter((r) => r.kind === kind).map((r) => r.id);
-
 async function summaries(tx: Transaction, t: string, rows: readonly ThreadRow[]): Promise<ThreadSummary[]> {
   const contacts = await indexBy<{
     id: string; display_name: string | null; normalized_email: string | null; e164_phone: string | null; preview: string | null;
-  }>(tx, idsOf(rows, "customer"),
-    `SELECT c.id, c.display_name, c.normalized_email, c.e164_phone,
-            (SELECT x.text FROM (
-               SELECT i.notes AS text, i.created_at AS at, 0 AS rank, i.id FROM intake_items i
-                WHERE i.tenant_id = c.tenant_id AND i.contact_id = c.id AND i.notes IS NOT NULL
-               UNION ALL SELECT r.body, r.created_at, 1, r.id FROM inbox_replies r
-                WHERE r.tenant_id = c.tenant_id AND r.contact_id = c.id AND r.status <> 'discarded'
-             ) x ORDER BY x.at DESC, x.rank DESC, x.id DESC LIMIT 1) AS preview
-       FROM crm_contacts c WHERE c.tenant_id=$1 AND c.id = ANY($2::uuid[])`, t, (r) => r.id);
+  }>(tx, idsOf(rows, "customer"), `SELECT c.id, c.display_name, c.normalized_email, c.e164_phone,
+      (SELECT x.text FROM (SELECT i.notes AS text, i.created_at AS at, 0 AS rank, i.id FROM intake_items i
+          WHERE i.tenant_id = c.tenant_id AND i.contact_id = c.id AND i.notes IS NOT NULL
+        UNION ALL SELECT r.body, r.created_at, 1, r.id FROM inbox_replies r
+          WHERE r.tenant_id = c.tenant_id AND r.contact_id = c.id AND r.status <> 'discarded'
+      ) x ORDER BY x.at DESC, x.rank DESC, x.id DESC LIMIT 1) AS preview
+    FROM crm_contacts c WHERE c.tenant_id=$1 AND c.id = ANY($2::uuid[])`, t, (r) => r.id);
   const visitors = await indexBy<{ id: string; submitted_name: string; submitted_email: string; notes: string | null }>(
     tx, idsOf(rows, "visitor"),
     "SELECT id, submitted_name, submitted_email, notes FROM intake_items WHERE tenant_id=$1 AND id = ANY($2::uuid[])", t, (r) => r.id);
@@ -104,10 +95,8 @@ async function summaries(tx: Transaction, t: string, rows: readonly ThreadRow[])
        FROM inbound_emails e WHERE e.tenant_id=$1 AND e.sender_key = ANY($2::uuid[]) AND ${VISIBLE_EMAIL("e")}
       ORDER BY e.sender_key, e.received_at DESC, e.id DESC`, t, (r) => r.sender_key);
   return rows.flatMap((row): ThreadSummary | ThreadSummary[] => {
-    const base = {
-      id: `${THREAD_PREFIX[row.kind]}_${row.id}`, kind: row.kind, lastActivityAt: row.last_activity_at.toISOString(),
-      needsReply: row.needs_reply, needsReview: row.needs_review, drafts: row.drafts,
-    };
+    const base = { id: `${THREAD_PREFIX[row.kind]}_${row.id}`, kind: row.kind, lastActivityAt: row.last_activity_at.toISOString(),
+      needsReply: row.needs_reply, needsReview: row.needs_review, drafts: row.drafts };
     if (row.kind === "customer") {
       const c = contacts.get(row.id)!, email = usableEmail(c.normalized_email);
       return { ...base, contactId: row.id, intakeItemId: null,
@@ -120,67 +109,54 @@ async function summaries(tx: Transaction, t: string, rows: readonly ThreadRow[])
         name: s.from_name ?? s.from_address, email: s.from_address, preview: clip(s.subject) }] : [];
     }
     const v = visitors.get(row.id)!;
-    return { ...base, contactId: null, intakeItemId: row.id,
-      name: v.submitted_name, email: v.submitted_email, preview: clip(v.notes) };
+    return { ...base, contactId: null, intakeItemId: row.id, name: v.submitted_name, email: v.submitted_email, preview: clip(v.notes) };
   });
 }
-
 export async function listThreads(
   tx: Transaction, tenantId: string, query: ListThreadsQuery, options: InboxReadOptions = {},
 ): Promise<ThreadPage> {
   const cursor = decodeCursor("inbox.recent", query);
   const pos = cursor ? `WHERE ${cursorAfter("last_activity_at", "desc", microsToTimestamp("$6"), "$7")}` : "";
-  const rows = await all<ThreadRow>(tx,
-    `SELECT * FROM (${threads("$4", "$5", options.includeEmail === true)}) t ${pos}
-      ORDER BY last_activity_at DESC, id LIMIT $2 OFFSET $3`,
-    [tenantId, query.limit + 1, query.offset, null, null, ...(cursor ?? [])]);
+  const rows = await qAll<ThreadRow>(tx, `SELECT * FROM (${threads("$4", "$5", options.includeEmail === true)}) t ${pos}
+      ORDER BY last_activity_at DESC, id LIMIT $2 OFFSET $3`, [tenantId, query.limit + 1, query.offset, null, null, ...(cursor ?? [])]);
   // Derive paging/cursor from scanned rows so a removed sender leaves a short page, never a lost next page.
   const scanned = pageWithCursor(rows, query, "inbox.recent");
   return { ...scanned, items: await summaries(tx, tenantId, scanned.items) };
 }
-
 interface RequestRow extends JoinedBookingCols {
-  id: string; created_at: Date; channel: IntakeChannel; status: IntakeStatus;
-  submitted_name: string; notes: string | null;
+  id: string; created_at: Date; channel: IntakeChannel; status: IntakeStatus; submitted_name: string; notes: string | null;
 }
 const entryId = (e: ThreadEntry) => e.type === "reply" ? e.reply.id : e.id;
 const detailOf = (summary: ThreadSummary, phone: string | null, entries: ThreadEntry[]): ThreadDetail => ({
   ...summary, phone, entries: entries.slice(0, THREAD_ENTRY_LIMIT).reverse(), olderEntries: entries.length > THREAD_ENTRY_LIMIT,
 });
-
 export async function getThread(
   tx: Transaction, tenantId: string, id: ThreadId, options: InboxReadOptions = {},
 ): Promise<ThreadDetail> {
   const kind: ThreadKind = id.startsWith("c_") ? "customer" : id.startsWith("e_") ? "sender" : "visitor";
   const key = id.slice(2), email = options.includeEmail === true;
   if (kind === "sender" && !email) throw new NotFound("Thread not found");
-  const row = await one<ThreadRow>(tx, threads("$2", "$3", email), [tenantId, kind, key]);
+  const row = await qFirst<ThreadRow>(tx, threads("$2", "$3", email), [tenantId, kind, key]);
   const [summary] = row ? await summaries(tx, tenantId, [row]) : [];
   if (!summary) throw new NotFound("Thread not found");
   const limit = THREAD_ENTRY_LIMIT + 1;
   if (kind === "sender") {
     // IE-24 slice 1: metadata only (no body read here).
-    const emails = await all<{
+    const emails = await qAll<{
       id: string; received_at: Date; from_address: string; from_name: string | null; subject: string | null; status: string;
-    }>(tx,
-      `SELECT e.id, e.received_at, e.from_address, e.from_name, e.subject, e.status
+    }>(tx, `SELECT e.id, e.received_at, e.from_address, e.from_name, e.subject, e.status
          FROM inbound_emails e WHERE e.tenant_id=$1 AND e.sender_key=$2 AND ${VISIBLE_EMAIL("e")}
         ORDER BY e.received_at DESC, e.id DESC LIMIT $3`, [tenantId, key, limit]);
-    if (emails.length === 0) throw new NotFound("Thread not found");
-    return detailOf(summary, null, emails.map((e): ThreadEntry => ({
-      type: "email", id: e.id, at: e.received_at.toISOString(),
-      fromAddress: e.from_address, fromName: e.from_name, subject: e.subject, contentPending: e.status === "received",
-    })));
+    if (!emails.length) throw new NotFound("Thread not found");
+    return detailOf(summary, null, emails.map((e): ThreadEntry => ({ type: "email", id: e.id, at: e.received_at.toISOString(),
+      fromAddress: e.from_address, fromName: e.from_name, subject: e.subject, contentPending: e.status === "received" })));
   }
-  const requests = await all<RequestRow>(tx,
-    `SELECT i.id, i.created_at, i.channel, i.status, i.submitted_name, i.notes,
-            b.id AS booking_id, b.resource_id AS booking_resource_id,
-            b.starts_at AS booking_starts_at, b.ends_at AS booking_ends_at
-       FROM intake_items i
-       LEFT JOIN bookings b ON b.tenant_id = i.tenant_id AND b.intake_item_id = i.id AND b.status = 'confirmed'
+  const requests = await qAll<RequestRow>(tx, `SELECT i.id, i.created_at, i.channel, i.status, i.submitted_name, i.notes,
+        b.id AS booking_id, b.resource_id AS booking_resource_id, b.starts_at AS booking_starts_at, b.ends_at AS booking_ends_at
+      FROM intake_items i LEFT JOIN bookings b ON b.tenant_id = i.tenant_id AND b.intake_item_id = i.id AND b.status = 'confirmed'
       WHERE i.tenant_id=$1 AND ${kind === "customer" ? "i.contact_id" : "i.id"} = $2
       ORDER BY i.created_at DESC, i.id DESC LIMIT $3`, [tenantId, key, limit]);
-  const replies = kind === "visitor" ? [] : await all<ReplyRow>(tx,
+  const replies = kind === "visitor" ? [] : await qAll<ReplyRow>(tx,
     `${REPLY_SELECT} WHERE r.tenant_id=$1 AND r.contact_id=$2 AND r.status <> 'discarded'
       ORDER BY r.created_at DESC, r.id DESC LIMIT $3`, [tenantId, key, limit]);
   const entries: ThreadEntry[] = [
@@ -190,9 +166,8 @@ export async function getThread(
     // A reply drafted in the same ms as a request answers it, so it sorts newer.
   ].sort((a, b) => a.at < b.at ? 1 : a.at > b.at ? -1
     : a.type !== b.type ? (a.type === "reply" ? -1 : 1) : entryId(a) < entryId(b) ? 1 : -1);
-  const phone = (await one<{ phone: string | null }>(tx,
-    kind === "customer"
-      ? "SELECT e164_phone AS phone FROM crm_contacts WHERE tenant_id=$1 AND id=$2"
-      : "SELECT submitted_phone AS phone FROM intake_items WHERE tenant_id=$1 AND id=$2", [tenantId, key]))?.phone ?? null;
+  const phone = (await qFirst<{ phone: string | null }>(tx, kind === "customer"
+    ? "SELECT e164_phone AS phone FROM crm_contacts WHERE tenant_id=$1 AND id=$2"
+    : "SELECT submitted_phone AS phone FROM intake_items WHERE tenant_id=$1 AND id=$2", [tenantId, key]))?.phone ?? null;
   return detailOf(summary, phone, entries);
 }

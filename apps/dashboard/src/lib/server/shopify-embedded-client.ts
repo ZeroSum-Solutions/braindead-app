@@ -8,6 +8,7 @@ export const EMBEDDED_CLIENT_SOURCE = String.raw`
 "use strict";
 var root = document.getElementById("app"), API = "/api/shopify/", TITLE = "ZS Business Connections";
 var screen = 0, planNode = null, acting = 0, stopOrders = null;
+var PLAN_PREFIX = "https://admin.shopify.com/store/", WELCOME_POLL_MS = 30000, WELCOME_WINDOW_MS = 600000, ORDERS_DEADLINE_MS = 15000;
 function el(tag, text, attrs) {
   var node = document.createElement(tag); if (text) node.textContent = text;
   if (attrs) for (var k in attrs) node.setAttribute(k, attrs[k]); return node;
@@ -30,14 +31,13 @@ var note = function (text, tone) { return p(text, "note " + (tone || "info"), { 
 var statusP = function () { return p(null, "note info", { role: "status" }); };
 var title = function (text) { return el("h1", text, { tabindex: "-1" }); };
 var reload = function () { window.location.reload(); };
-var msg = function (map, key) { return map[key] || SHOP_TROUBLE.unavailable; };
+var msg = function (map, key) { return map[key] || SHOP_TROUBLE[key] || SHOP_TROUBLE.unavailable; };
 function shellParts() {
   return {
     status: statusP(), orders: el("section", null, { class: "orders-slot" }),
     plan: el("div", null, { class: "plan", "data-testid": "plan-state" }),
   };
 }
-
 function send(op, body, signal) {
   return Promise.resolve(shopify.idToken()).then(function (token) {
     var init = {
@@ -61,6 +61,7 @@ function call(op, body, signal) {
       return r.ok ? r.json() : { outcome: "unavailable" };
     }).catch(function () { return { outcome: "unavailable" }; });
 }
+var NOT_INSTALLED = "The app is not fully installed on this store yet. Reload this page.";
 var SHOP_TROUBLE = {
   invalid_token: "Your Shopify session expired. Reload this page to continue.",
   unavailable: "ZS Hub is not reachable right now. Try again in a minute.",
@@ -70,28 +71,27 @@ var SHOP_TROUBLE = {
 var CREATE_TROUBLE = {
   not_owner: "Only the store owner can create a hub. Ask the owner to open this app.",
   email_has_hub: "The owner's email already has a ZS Hub. Choose I already have a hub, and link this store with a code.",
-  store_in_use: "This store is already linked to another hub.",
-  not_installed: "The app is not fully installed on this store yet. Reload this page.",
-  invalid_token: SHOP_TROUBLE.invalid_token, unavailable: SHOP_TROUBLE.unavailable
+  store_in_use: "This store is already linked to another hub.", not_installed: NOT_INSTALLED
 };
 var REDEEM_TROUBLE = {
   invalid_code: "That code is not right, or it expired. Check it in your hub and try again.",
   not_owner: "Only the store owner can link this store.",
-  already_linked: "This store is already linked.",
-  not_installed: CREATE_TROUBLE.not_installed,
-  invalid_token: SHOP_TROUBLE.invalid_token, unavailable: SHOP_TROUBLE.unavailable
+  already_linked: "This store is already linked.", not_installed: NOT_INSTALLED
 };
 var SIGN_IN_TROUBLE = {
   not_owner: "Only the store owner can open the hub from here. Ask the owner, or sign in to the hub directly.",
-  invalid_token: SHOP_TROUBLE.invalid_token,
-  not_available: "Open ZS Hub works only when the hub owner's email is the store owner's email. Sign in to the hub directly.",
-  unavailable: SHOP_TROUBLE.unavailable
+  not_available: "Open ZS Hub works only when the hub owner's email is the store owner's email. Sign in to the hub directly."
 };
 function trouble(outcome) {
-  var retry = outcome === "invalid_token" ? btn("Reload", reload) : btn("Try again", start);
-  show(title(TITLE), note(msg(SHOP_TROUBLE, outcome), "error"), retry);
+  show(title(TITLE), note(msg(SHOP_TROUBLE, outcome), "error"),
+    outcome === "invalid_token" ? btn("Reload", reload) : btn("Try again", start));
 }
 function shopBlock(shop) { return box("shop", [p(shop.name, "shop-name"), p(shop.domain, "shop-domain")]); }
+function postAction(buttons, status, busyText, op, body, onResult) {
+  var gen = screen; buttons.forEach(function (b) { b.disabled = true; }); status.textContent = busyText;
+  var enable = function () { buttons.forEach(function (b) { b.disabled = false; }); };
+  call(op, body).then(function (res) { if (gen === screen) onResult(res, enable); });
+}
 function openHub(status) {
   acting += 1; var tab = window.open("", "_blank");
   if (tab) { try { tab.opener = null; } catch (e) {} }
@@ -110,7 +110,6 @@ function openHub(status) {
 }
 
 // ---- C-29: plan state & welcome polling ----------------------------------------------------------
-var PLAN_PREFIX = "https://admin.shopify.com/store/", WELCOME_POLL_MS = 30000, WELCOME_WINDOW_MS = 600000, ORDERS_DEADLINE_MS = 15000;
 var nowMs = function () { return (window.Date || Date).now(); };
 var welcome = /(^|[?&])plan=welcome(&|$)/.test((window.location && window.location.search) || "");
 var welcomeDeadline = nowMs() + WELCOME_WINDOW_MS, welcomeTimer = null, reading = false, lastOpen = null;
@@ -149,6 +148,13 @@ function setPlan(node, open) {
 function setPlanNote(node, text, action) {
   node.planKey = null; node.replaceChildren.apply(node, action ? [p(text, "help"), action] : [p(text, "help")]);
 }
+function handleOpenError(node, open, onOther) {
+  if (open.outcome === "invalid_token") {
+    stopWelcome(); acting === 0 ? trouble("invalid_token") : setPlanNote(node, SHOP_TROUBLE.invalid_token, btn("Reload", reload));
+    return;
+  }
+  onOther(open);
+}
 function refreshPlan() {
   welcomeTimer = null; var node = planNode; if (!node || !confirmingPlan() || reading) return;
   if (acting > 0 || document.visibilityState === "hidden") return schedulePlan();
@@ -159,10 +165,7 @@ function refreshPlan() {
       if (open.link.state !== "linked") { noteLink(open); stopPolling(); acting === 0 ? showOpen(open) : node.replaceChildren(); return; }
       lastOpen = open; if (setPlan(node, open) === "confirming") schedulePlan(); return;
     }
-    if (open.outcome === "invalid_token") {
-      stopWelcome(); acting === 0 ? trouble("invalid_token") : setPlanNote(node, SHOP_TROUBLE.invalid_token, btn("Reload", reload)); return;
-    }
-    schedulePlan(open.retryAfterMs);
+    handleOpenError(node, open, function (o) { schedulePlan(o.retryAfterMs); });
   });
 }
 function showOpen(open) { noteLink(open); open.link.state === "linked" ? renderLinked(open) : renderChoice(open); }
@@ -172,7 +175,6 @@ function orderStatus(v) {
   if (typeof v !== "string" || !v) return "-";
   var t = v.replace(/_/g, " "); return t.charAt(0).toUpperCase() + t.slice(1);
 }
-function orderDate(v) { return typeof v === "string" ? v.slice(0, 10) : "-"; }
 function money(total) {
   if (!total) return "-";
   try {
@@ -189,15 +191,15 @@ function ordersBlock(res) {
   if (res.outcome !== "ok" || !res.orders || !res.summary) return add(block, [note("Orders are not available right now.", "info")]);
   if (res.orders.length === 0) return add(block, [p("No orders in the last 60 days", "help", { "data-testid": "orders-empty" })]);
   var n = res.summary.count, tot = res.summary.total ? money(res.summary.total) : "in more than one currency";
-  var summary = n + (n === 1 ? " order" : " orders") + " in the last 60 days, total " + tot;
-  block.appendChild(p(summary, "orders-summary", { "data-testid": "orders-summary" }));
+  block.appendChild(p(n + (n === 1 ? " order" : " orders") + " in the last 60 days, total " + tot,
+    "orders-summary", { "data-testid": "orders-summary" }));
   var wrap = el("div", null, { class: "table-wrap", tabindex: "0", role: "region", "aria-label": "Recent orders" });
   var table = el("table", null, { class: "orders-table" });
-  var head = add(el("tr"), ["Order", "Date", "Payment", "Fulfillment", "Total"].map(function (l) {
-    return el("th", l, { scope: "col" });
-  }));
+  var cols = ["Order", "Date", "Payment", "Fulfillment", "Total"];
+  var head = add(el("tr"), cols.map(function (l) { return el("th", l, { scope: "col" }); }));
   var body = add(el("tbody"), res.orders.map(function (o) {
-    return add(el("tr"), [el("th", String(o.name), { scope: "row" }), el("td", orderDate(o.createdAt)),
+    return add(el("tr"), [el("th", String(o.name), { scope: "row" }),
+      el("td", typeof o.createdAt === "string" ? o.createdAt.slice(0, 10) : "-"),
       el("td", orderStatus(o.displayFinancialStatus)), el("td", orderStatus(o.displayFulfillmentStatus)),
       el("td", money(o.total), { class: "num" })]);
   }));
@@ -244,23 +246,13 @@ function renderCreated(res) {
     btn("Open ZS Hub", function () { openHub(s.status); }), s.status, s.plan, s.orders);
   planNode = s.plan; loadCreatedPlan(s.plan, s.orders);
 }
-function createHub(status, buttons) {
-  var gen = screen; buttons.forEach(function (b) { b.disabled = true; }); status.textContent = "Creating your hub...";
-  call("create-hub").then(function (res) {
-    if (gen !== screen) return;
-    if (res.outcome === "created" || res.outcome === "relinked") return renderCreated(res);
-    if (res.outcome === "already_linked") return start();
-    buttons.forEach(function (b) { b.disabled = false; }); status.textContent = msg(CREATE_TROUBLE, res.outcome);
-  });
-}
 function renderCode(open) {
   var input = el("input", null, { id: "claim-code", type: "text", inputmode: "text", autocomplete: "off",
     autocapitalize: "characters", spellcheck: "false", maxlength: "16", "aria-describedby": "claim-help" });
   var status = statusP();
   var submit = btn("Link this store", function () {
-    var gen = screen; submit.disabled = true; status.textContent = "Checking the code...";
-    call("redeem-claim", { code: input.value }).then(function (res) {
-      if (gen !== screen) return; submit.disabled = false;
+    postAction([submit], status, "Checking the code...", "redeem-claim", { code: input.value }, function (res, enable) {
+      enable();
       if (res.outcome === "redeemed") {
         show(title("Almost done"), note("The code worked for " + res.businessName +
           ". Now go back to your hub, open Account, then Connections, and choose Confirm link.", "info")); return;
@@ -280,7 +272,13 @@ function renderCode(open) {
 }
 function renderChoice(open) {
   var status = statusP();
-  var make = btn("Create my ZS Hub", function () { createHub(status, [make, have]); });
+  var make = btn("Create my ZS Hub", function () {
+    postAction([make, have], status, "Creating your hub...", "create-hub", null, function (res, enable) {
+      if (res.outcome === "created" || res.outcome === "relinked") return renderCreated(res);
+      if (res.outcome === "already_linked") return start();
+      enable(); status.textContent = msg(CREATE_TROUBLE, res.outcome);
+    });
+  });
   var have = btn("I already have a hub", function () { renderCode(open); }, "secondary");
   show(title(TITLE), shopBlock(open.shop), p("Not linked to a ZS Hub yet", "badge neutral", { "data-testid": "link-state" }),
     p("ZS Hub lets your agents read this store's orders. It asks Shopify for read-only access to orders " +

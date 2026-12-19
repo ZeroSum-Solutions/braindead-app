@@ -31,7 +31,7 @@ export interface DeliveryRunnerEnv {
   readonly resend: ResendConfig; readonly twilio: TwilioConfig | null;
   readonly budgetMs: number; readonly claimLimit: number; readonly providerTimeoutMs: number; readonly intervalMs: number;
 }
-export type DeliveryEnv = CronEnv<DeliveryRunnerEnv>;
+type DeliveryEnv = CronEnv<DeliveryRunnerEnv>;
 
 export const DELIVERY_STEP_DB_MS = 500;
 export const DELIVERY_PASS_DB_MS = 1_000;

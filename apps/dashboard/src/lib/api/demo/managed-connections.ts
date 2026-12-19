@@ -1,6 +1,6 @@
 /** Demo managed-tier connections (connections.md C-4, C-5, C-13). */
 import * as C from "@zs/contracts";
-import type { ManagedConnectOutcome, ManagedConnectionsApi } from "../types";
+import type { ManagedConnectOutcome, WriteOptions } from "../types";
 import * as S from "./shared";
 
 export interface DemoManagedConnectionsControls {
@@ -10,15 +10,12 @@ export interface DemoManagedConnectionsControls {
   setManagedRevokeFails(fails: boolean): void;
   setManagedTokensWithAccess(count: number): void;
 }
-export type DemoManagedConnectionsContext = S.DemoCtx;
 export const DEMO_CONNECTIONS_WORKER_MS = 1500, DEMO_RETIRED_KEPT = 20, DEMO_MANAGED_GRANT_MS = 10 * S.MIN_MS;
-interface Grant { grantId: string; toolkit: string; shopDomain: string; accountLabel: string; expiresAtMs: number; stagedBy: string }
+type Grant = { grantId: string; toolkit: string; shopDomain: string; accountLabel: string; expiresAtMs: number; stagedBy: string };
 const labelOf = (domain: string) =>
   domain.slice(0, domain.indexOf(".")).split("-").filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ");
 
-export function createDemoManagedConnections(
-  ctx: DemoManagedConnectionsContext,
-): ManagedConnectionsApi & DemoManagedConnectionsControls {
+export function createDemoManagedConnections(ctx: S.DemoCtx) {
   const store = S.createConnectionStore<C.Connection>(ctx, DEMO_CONNECTIONS_WORKER_MS);
   const grants = S.createGrantFlow<Grant>(ctx, "connection", DEMO_MANAGED_GRANT_MS);
   let configured = true, revokeFails = false, tokensWithAccess = 0;
@@ -29,13 +26,13 @@ export function createDemoManagedConnections(
       if (c.status === "disconnecting") { store.touch(c, "disconnected"); c.accountLabel = null; c.revokeFailed = revokeFails; }
     });
     const retired = [...store.map.values()].filter((i) => i.status === "disconnected").sort((a, b) =>
-      (store.changedAt.get(b.id) ?? 0) - (store.changedAt.get(a.id) ?? 0)
-      || b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+      (store.changedAt.get(b.id) ?? 0) - (store.changedAt.get(a.id) ?? 0) || b.createdAt.localeCompare(a.createdAt)
+      || b.id.localeCompare(a.id));
     for (const old of retired.slice(DEMO_RETIRED_KEPT)) { store.map.delete(old.id); store.changedAt.delete(old.id); }
   };
   return {
     listManagedConnections: async () => { await ctx.wait(); needCfg(); S.requireOwner(ctx.actor); runWorker(); return store.list(); },
-    async startManagedConnect(toolkit, shopDomain) {
+    async startManagedConnect(toolkit: string, shopDomain: string) {
       await ctx.wait(); needCfg(); S.requireOwner(ctx.actor);
       const name = ctx.parse(C.toolkitSchema, toolkit);
       if (!C.connectionToolkit(name)) throw S.notFound();
@@ -52,7 +49,7 @@ export function createDemoManagedConnections(
         accountLabel: g.accountLabel, expiresAt: S.isoAt(g.expiresAtMs), tokensWithAccess,
       };
     },
-    async confirmManagedConnect(grantId) {
+    async confirmManagedConnect(grantId: string) {
       await ctx.wait(); needCfg();
       const g = grants.claim(grantId);
       runWorker();
@@ -64,23 +61,20 @@ export function createDemoManagedConnections(
       });
     },
     cancelManagedConnect: async () => {
-      await ctx.wait();
-      const cancelled = grants.clear();
-      return { cancelled, revokeFailed: cancelled && revokeFails };
+      await ctx.wait(); const cancelled = grants.clear(); return { cancelled, revokeFailed: cancelled && revokeFails };
     },
     checkManagedConnectStatus: async (): Promise<ManagedConnectOutcome> => {
-      await ctx.wait(); needCfg();
-      return grants.active() ? { connection: "confirm" } : { connection: "error", reason: "expired" };
+      await ctx.wait(); needCfg(); return grants.active() ? { connection: "confirm" } : { connection: "error", reason: "expired" };
     },
-    disconnectManagedConnection: (connectionId, opts) =>
+    disconnectManagedConnection: (connectionId: string, opts: WriteOptions) =>
       ctx.idempotent("connection.disconnect", { connectionId }, opts, () => { needCfg(); return store.disconnect(connectionId); }),
-    setManagedConnectionsConfigured(v) { configured = v; },
-    loseManagedConnectionAccess(id) {
+    setManagedConnectionsConfigured(v: boolean) { configured = v; },
+    loseManagedConnectionAccess(id: string) {
       const c = store.map.get(id);
       if (c?.status === "active") { store.touch(c, "reauthorize"); c.reauthorizeReason = "auth_error"; }
     },
     expireManagedPendingGrant: () => grants.expire(),
-    setManagedRevokeFails(v) { revokeFails = v; },
-    setManagedTokensWithAccess(n) { tokensWithAccess = n; },
+    setManagedRevokeFails(v: boolean) { revokeFails = v; },
+    setManagedTokensWithAccess(n: number) { tokensWithAccess = n; },
   };
 }

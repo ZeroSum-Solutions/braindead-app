@@ -7,6 +7,9 @@ import {
 } from "@zs/core";
 
 const REQUIRED = "is required when any of its GOOGLE_ variables is set";
+export const optPair = <T>(current: T, previous?: T) => ({ current, ...(previous === undefined ? {} : { previous }) });
+export const defined = <T extends Record<string, unknown>>(o: T) =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as { [K in keyof T]?: Exclude<T[K], undefined> };
 export const secureUrlVariable = (name: string, required = REQUIRED) =>
   z.string({ error: required }).superRefine((value, ctx) => {
     const problem = secureUrlProblem(name, value);
@@ -35,10 +38,8 @@ export function googleClientFromVariables(d: {
 }, redirectUrl?: string): GoogleClientConfig {
   const client: GoogleClientConfig = {
     clientId: d.GOOGLE_CLIENT_ID, clientSecret: d.GOOGLE_CLIENT_SECRET,
-    ...(redirectUrl === undefined ? {} : { redirectUrl }),
-    ...(d.GOOGLE_OAUTH_BASE_URL === undefined ? {} : { oauthBaseUrl: d.GOOGLE_OAUTH_BASE_URL }),
-    ...(d.GOOGLE_TOKEN_BASE_URL === undefined ? {} : { tokenBaseUrl: d.GOOGLE_TOKEN_BASE_URL }),
-    ...(d.GOOGLE_API_BASE_URL === undefined ? {} : { apiBaseUrl: d.GOOGLE_API_BASE_URL }),
+    ...defined({ redirectUrl, oauthBaseUrl: d.GOOGLE_OAUTH_BASE_URL,
+      tokenBaseUrl: d.GOOGLE_TOKEN_BASE_URL, apiBaseUrl: d.GOOGLE_API_BASE_URL }),
   };
   if (!googleClientConfigSchema.safeParse(client).success)
     throw new Error("Invalid environment: GOOGLE_*: the Google client config is invalid");
@@ -66,10 +67,7 @@ export function parseGoogleEnv(env: Readonly<Record<string, string | undefined>>
   const d = parsed.data;
   return {
     client: googleClientFromVariables(d, d.GOOGLE_REDIRECT_URL), returnUrl: d.GOOGLE_RETURN_URL,
-    stateSecrets: {
-      current: d.GOOGLE_STATE_SECRET,
-      ...(d.GOOGLE_STATE_PREVIOUS_SECRET === undefined ? {} : { previous: d.GOOGLE_STATE_PREVIOUS_SECRET }),
-    },
+    stateSecrets: optPair(d.GOOGLE_STATE_SECRET, d.GOOGLE_STATE_PREVIOUS_SECRET),
     tokenPublicKey: d.GOOGLE_TOKEN_PUBLIC_KEY, channelSecret: d.GOOGLE_CHANNEL_SECRET,
   };
 }

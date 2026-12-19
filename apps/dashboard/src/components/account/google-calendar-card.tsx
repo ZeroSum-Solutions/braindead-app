@@ -1,8 +1,6 @@
 "use client";
 
-import {
-  ArrowsClockwise, ArrowSquareOut, CalendarCheck, Clock, MinusCircle, Plug, Plugs,
-} from "@phosphor-icons/react";
+import { ArrowsClockwise, ArrowSquareOut, CalendarCheck, Clock, MinusCircle, Plug, Plugs } from "@phosphor-icons/react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -21,14 +19,13 @@ import { calendarName } from "@/lib/resources";
 import { useCan } from "@/lib/session";
 import { relativeTime } from "@/lib/utils";
 import {
-  ActionDialog, ConfirmGrantPanel, CONN_STATUS, ConnCard, ConnRow, describeIds,
-  ReturnBanner, useDisconnectFlow, useLeave, useNoticeFocus, Warning, type StatusMeta,
+  ActionButton, ActionDialog, ConfirmGrantPanel, CONN_STATUS, ConnCard, ConnList, ConnRow, describeIds,
+  ReturnBanner, ROW_ACTIONS, useDisconnectFlow, useLeave, useNoticeFocus, Warning, type StatusMeta,
 } from "./shared";
 
 type RowState = "none" | CalendarConnection["status"];
 const STATE: Record<Exclude<RowState, "disconnected">, StatusMeta> = {
-  none: { label: "Not connected", tone: "neutral", icon: MinusCircle },
-  ...CONN_STATUS,
+  none: { label: "Not connected", tone: "neutral", icon: MinusCircle }, ...CONN_STATUS,
 };
 const WAITING: StatusMeta = { label: "Waiting for confirmation", tone: "warn", icon: Clock };
 const STAFF_ERROR = "Google Calendar was not connected. Ask an owner to connect it.";
@@ -40,12 +37,8 @@ const DISCONNECT_BULLETS = [
 ];
 
 export function GoogleCalendarCard({ notice, onNotice }: { notice: ReturnNotice | null; onNotice: (n: ReturnNotice | null) => void }) {
-  const api = useApi();
-  const qc = useQueryClient();
-  const { keys } = useKeys();
-  const resources = useResources();
-  const connections = useCalendarConnections();
-  const canManage = useCan(MANAGE_CALENDARS);
+  const [api, qc, { keys }] = [useApi(), useQueryClient(), useKeys()];
+  const [resources, connections, canManage] = [useResources(), useCalendarConnections(), useCan(MANAGE_CALENDARS)];
   const pending = usePendingGoogleConnect(canManage);
   const { noticeRef, titleRef, finish, clear } = useNoticeFocus(onNotice);
   const prev = useRef(connections.data);
@@ -58,7 +51,6 @@ export function GoogleCalendarCard({ notice, onNotice }: { notice: ReturnNotice 
   }, [connections.data, qc, keys]);
   const pendingRes = pending.data ? resources.data?.find((r) => r.id === pending.data!.resourceId) : undefined;
   const pendingName = pending.data && resources.data ? (pendingRes ? calendarName(pendingRes) : "this booking calendar") : null;
-
   return (
     <ConnCard prefix="gcal" testId="gcal-card" icon={CalendarCheck} title="Google Calendar" titleRef={titleRef}
       description="Busy times in a connected Google Calendar block that calendar's open slots, and new bookings are added to it.">
@@ -85,12 +77,12 @@ export function GoogleCalendarCard({ notice, onNotice }: { notice: ReturnNotice 
         : resources.data.length === 0 ? (
           <EmptyState title="No booking calendars yet">Add a booking calendar first, then connect it to Google here.</EmptyState>
         ) : (
-          <ul className="-mx-4 divide-y divide-border-soft border-t border-border-soft lg:-mx-6" aria-label="Booking calendars">
+          <ConnList label="Booking calendars">
             {resources.data.map((r) => (
               <CalendarRow key={r.id} resource={r} connection={currentConnection(connections.data, r.id)}
                 canManage={canManage} waiting={pending.data?.resourceId === r.id} onAction={clear} />
             ))}
-          </ul>
+          </ConnList>
         )}
     </ConnCard>
   );
@@ -99,23 +91,18 @@ export function GoogleCalendarCard({ notice, onNotice }: { notice: ReturnNotice 
 function CalendarRow({ resource, connection, canManage, waiting, onAction }: {
   resource: ResourceSummary; connection: CalendarConnection | null; canManage: boolean; waiting: boolean; onAction: () => void;
 }) {
-  const api = useApi();
-  const { keys } = useKeys();
-  const { leaving, go } = useLeave();
+  const [api, { keys }, { leaving, go }] = [useApi(), useKeys(), useLeave()];
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const name = calendarName(resource);
   const { mutation: disconnect, onCloseAutoFocus } = useDisconnectFlow({
-    run: (id, opt) => api.disconnectCalendar(id, opt),
-    listKey: keys.calendarConnections,
+    run: (id, opt) => api.disconnectCalendar(id, opt), listKey: keys.calendarConnections, headingRef,
     toastText: `Disconnecting ${name}. Busy times from Google stop blocking its slots in a moment.`,
-    headingRef,
     onDone: () => setConfirmingId(null),
   });
   // Fresh key per click: reusing one after its connection was retired hits 409.
   const connect = useMutation({
-    mutationFn: () => api.startGoogleConnect(resource.id, { idempotencyKey: newId() }),
-    onSuccess: ({ authorizeUrl }) => go(authorizeUrl),
+    mutationFn: () => api.startGoogleConnect(resource.id, { idempotencyKey: newId() }), onSuccess: ({ authorizeUrl }) => go(authorizeUrl),
   });
   const state: RowState = connection?.status ?? "none";
   const liveId = connection && (connection.status === "active" || connection.status === "reauthorize") ? connection.id : null;
@@ -126,28 +113,25 @@ function CalendarRow({ resource, connection, canManage, waiting, onAction }: {
   const connecting = connect.isPending || leaving;
   const ownerOnly = canManage ? undefined : OWNER_ONLY_ID;
   const connectError = connect.isError ? connectErrorMessage(connect.error) : null;
-  const actions = state === "disconnecting" ? (
-    leavingStatus?.stuck && canManage ? (
-      <div className="flex w-full sm:w-auto sm:justify-end">
-        <Button asChild variant="secondary">
-          <a href={GOOGLE_ACCESS_URL} target="_blank" rel="noreferrer noopener">
-            <ArrowSquareOut aria-hidden />Google account access<span className="sr-only"> (opens in a new tab)</span>
-          </a>
-        </Button>
-      </div>
-    ) : null
-  ) : (
-    <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:flex-nowrap sm:justify-end">
+  const actions = state === "disconnecting" ? (leavingStatus?.stuck && canManage ? (
+    <div className="flex w-full sm:w-auto sm:justify-end">
+      <Button asChild variant="secondary">
+        <a href={GOOGLE_ACCESS_URL} target="_blank" rel="noreferrer noopener">
+          <ArrowSquareOut aria-hidden />Google account access<span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      </Button>
+    </div>
+  ) : null) : (
+    <div className={ROW_ACTIONS}>
       {state === "active" || waitingHere ? null : (
-        <Button variant={state === "reauthorize" ? "primary" : "secondary"} disabled={!canManage || connecting}
-          aria-busy={connecting} aria-describedby={describeIds(ownerOnly, connectError ? errorId : undefined)}
-          onClick={() => { onAction(); connect.mutate(); }}>
-          {state === "reauthorize" ? <ArrowsClockwise aria-hidden /> : <Plug aria-hidden />}
-          {connecting ? "Opening Google…" : state === "reauthorize" ? "Reconnect" : "Connect"}
+        <ActionButton variant={state === "reauthorize" ? "primary" : "secondary"} disabled={!canManage || connecting} busy={connecting}
+          label={state === "reauthorize" ? "Reconnect" : "Connect"} busyLabel="Opening Google…"
+          icon={state === "reauthorize" ? <ArrowsClockwise aria-hidden /> : <Plug aria-hidden />}
+          aria-describedby={describeIds(ownerOnly, connectError ? errorId : undefined)} onClick={() => { onAction(); connect.mutate(); }}>
           <span className="sr-only"> {name}</span>
-        </Button>
+        </ActionButton>
       )}
-      {connection && (state === "active" || state === "reauthorize") ? (
+      {connection && liveId ? (
         <Button variant="danger-outline" disabled={!canManage} aria-describedby={ownerOnly}
           onClick={() => { disconnect.reset(); setConfirmingId(connection.id); }}>
           <Plugs aria-hidden />Disconnect<span className="sr-only"> {name}</span>
@@ -166,22 +150,21 @@ function CalendarRow({ resource, connection, canManage, waiting, onAction }: {
           </p>
           {connection.lastError ? <Warning testId="gcal-warning">{syncErrorMessage(connection.lastError)}</Warning> : null}
         </>
-      ) : waitingHere ? (
-        <p className="text-xs text-meta">Confirm the Google account above to finish connecting.</p>
-      ) : connection?.status === "reauthorize" ? (
-        <Warning testId="gcal-warning">
-          Google access ended. Busy times already read still block slots until you reconnect or disconnect.
-        </Warning>
-      ) : leavingStatus?.stuck ? (
-        <>
-          <Warning testId="gcal-warning">{leavingStatus.message}</Warning>
-          {canManage ? (
-            <p className="text-xs text-meta" data-testid="gcal-recovery">
-              To end Google&apos;s access now, remove Zero Sum from your Google account&apos;s third-party access.
-            </p>
-          ) : null}
-        </>
-      ) : <p className="text-xs text-meta">{leavingStatus ? leavingStatus.message : "Not syncing with Google."}</p>}
+      ) : waitingHere ? <p className="text-xs text-meta">Confirm the Google account above to finish connecting.</p>
+        : connection?.status === "reauthorize" ? (
+          <Warning testId="gcal-warning">
+            Google access ended. Busy times already read still block slots until you reconnect or disconnect.
+          </Warning>
+        ) : leavingStatus?.stuck ? (
+          <>
+            <Warning testId="gcal-warning">{leavingStatus.message}</Warning>
+            {canManage ? (
+              <p className="text-xs text-meta" data-testid="gcal-recovery">
+                To end Google&apos;s access now, remove Zero Sum from your Google account&apos;s third-party access.
+              </p>
+            ) : null}
+          </>
+        ) : <p className="text-xs text-meta">{leavingStatus ? leavingStatus.message : "Not syncing with Google."}</p>}
       {connectError ? (
         <p id={errorId} role="alert" className="text-sm text-danger" data-testid="gcal-connect-error">{connectError}</p>
       ) : null}
@@ -189,7 +172,6 @@ function CalendarRow({ resource, connection, canManage, waiting, onAction }: {
         <ActionDialog open={confirmingId !== null && confirmingId === liveId} onOpenChange={(o) => setConfirmingId(o ? liveId : null)}
           title="Disconnect Google Calendar?" description={`${name} stops syncing with ${connection.accountEmail ?? "Google"}.`}
           bullets={DISCONNECT_BULLETS} error={disconnect.isError ? <ErrorNote error={disconnect.error} /> : null}
-          cancelLabel="Keep connected" confirmLabel="Disconnect" busyLabel="Disconnecting…" confirmVariant="danger"
           busy={disconnect.isPending} onConfirm={() => { onAction(); disconnect.mutate(connection.id); }}
           onCloseAutoFocus={onCloseAutoFocus} />
       ) : null}

@@ -58,6 +58,7 @@ export function connectionsInternalRoutes(config: {
   const app = new Hono().use("*", responseHeaders);
   const notFound = (c: Context) => c.json(apiErrorBody("NotFound", "Route not found"), 404);
   const unavailable = (c: Context) => c.json(apiErrorBody("Unavailable", "Connections are unavailable"), 503);
+  const badBody = (c: Context) => c.json(apiErrorBody("ValidationFailed", "Invalid request body"), 400);
 
   async function dispatch(
     c: Context, label: string, worker: Pick<ConnectionsWorker, "takeNonce">,
@@ -69,8 +70,7 @@ export function connectionsInternalRoutes(config: {
     const bytes = await readRequestBytes(c, MAX_BODY_BYTES, config.readTimeoutMs, 400);
     if (bytes instanceof Response) return bytes;
     let body: string;
-    try { body = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
-    catch { return c.json(apiErrorBody("ValidationFailed", "Invalid request body"), 400); }
+    try { body = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return badBody(c); }
     const verified = await verifyConnectorRequest({
       secrets: config.secrets, env: config.env, host: c.req.header("host") ?? url.host,
       method: c.req.method, path: url.pathname, headers: c.req.raw.headers, body, now: config.clock.now(),

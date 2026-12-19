@@ -14,18 +14,13 @@ export {
   matchesSearch, normalizePhone, RUN_PAGE_SIZE, THREAD_PAGE_SIZE,
 } from "./types";
 
-export const API_PROXY_PATH = "/api";
-export interface ApiRuntimeConfig { mode?: string | undefined }
 export interface ApiRuntime {
-  api: ZsApi;
-  mode: "live" | "demo";
-  demo: (DemoControls & DemoSiteControls & DemoMediaControls) | null;
+  api: ZsApi; mode: "live" | "demo"; demo: (DemoControls & DemoSiteControls & DemoMediaControls) | null;
 }
-
 /** next.config.ts sets NEXT_PUBLIC_API_MODE="live" when ZS_API_URL is set; it carries no URL or token. */
-export const readEnvConfig = (): ApiRuntimeConfig => ({ mode: process.env.NEXT_PUBLIC_API_MODE });
+export const readEnvConfig = () => ({ mode: process.env.NEXT_PUBLIC_API_MODE });
 
-export function createApi(config: ApiRuntimeConfig = readEnvConfig()): ApiRuntime {
+export function createApi(config: { mode?: string | undefined } = readEnvConfig()): ApiRuntime {
   if (config.mode !== "live") {
     const opts = { latencyMs: 180 };
     const [demo, sites, media] = [createDemoAdapter(opts), createDemoSites(opts), createDemoMedia(opts)];
@@ -38,5 +33,5 @@ export function createApi(config: ApiRuntimeConfig = readEnvConfig()): ApiRuntim
       demo: { ...demo, ...sites.controls, ...media.controls },
     };
   }
-  return { api: createHttpClient({ baseUrl: API_PROXY_PATH }), mode: "live", demo: null };
+  return { api: createHttpClient({ baseUrl: "/api" }), mode: "live", demo: null };
 }

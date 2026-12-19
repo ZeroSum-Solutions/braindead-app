@@ -27,16 +27,14 @@ export interface RevisionRow {
 export interface TemplateRow { id: string; agent_kind: TemplatedKind; current_revision: number }
 export const REVISION_COLUMNS = `r.id, r.template_id, r.revision, r.channel, r.purpose, r.subject, r.body,
   r.variables, r.timing_hours, r.content_digest, r.standing_approval_id, r.created_by, r.created_at`;
-const lockSql = (lock?: "update" | "share") => (lock ? ` FOR ${lock.toUpperCase()}` : "");
-
-export const loadTemplate = async (tx: Transaction, tenantId: string, kind: TemplatedKind, lock?: "update" | "share") =>
-  (await qOne<TemplateRow>(tx,
-    `SELECT id, agent_kind, current_revision FROM message_templates WHERE tenant_id=$1 AND agent_kind=$2${lockSql(lock)}`,
-    [tenantId, kind])) ?? null;
-export const loadRevision = async (tx: Transaction, tenantId: string, id: string, lock?: "share" | "update") =>
-  (await qOne<RevisionRow>(tx,
-    `SELECT ${REVISION_COLUMNS} FROM message_template_revisions r WHERE r.tenant_id=$1 AND r.id=$2${lockSql(lock)}`,
-    [tenantId, id])) ?? null;
+const loadOne = async <T extends object>(tx: Transaction, sql: string, p: readonly unknown[], lock?: "update" | "share") =>
+  (await qOne<T>(tx, `${sql}${lock ? ` FOR ${lock.toUpperCase()}` : ""}`, p)) ?? null;
+export const loadTemplate = (tx: Transaction, tid: string, kind: TemplatedKind, lock?: "update" | "share") =>
+  loadOne<TemplateRow>(tx, "SELECT id, agent_kind, current_revision FROM message_templates WHERE tenant_id=$1 AND agent_kind=$2",
+    [tid, kind], lock);
+export const loadRevision = (tx: Transaction, tid: string, id: string, lock?: "share" | "update") =>
+  loadOne<RevisionRow>(tx, `SELECT ${REVISION_COLUMNS} FROM message_template_revisions r WHERE r.tenant_id=$1 AND r.id=$2`,
+    [tid, id], lock);
 
 interface StateRow extends RevisionRow {
   approval_status: "pending" | "approved" | "rejected" | "revoked" | null;

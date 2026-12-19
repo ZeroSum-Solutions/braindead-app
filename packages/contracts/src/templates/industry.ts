@@ -72,32 +72,17 @@ const [STUDIO_DESC, DISC_APPT] = [
 ];
 const DISC_FULL = "We use your details to manage this appointment and email you about it. "
   + "If you agree, we may also email you afterwards to ask how it went. You can opt out at any time.";
-const msg = (kind: TemplatedKind, what: string) => kind === "appointment_reminder"
-  ? {
-    agentKind: kind, channel: "email" as const, timingHours: 24, subject: `Reminder: your ${what} with {business_name}`,
+const msg = (agentKind: TemplatedKind, what: string) => ({
+  agentKind, channel: "email" as const, timingHours: 24,
+  ...(agentKind === "appointment_reminder" ? {
+    subject: `Reminder: your ${what} with {business_name}`,
     body: `Hi {customer_first_name},\n\nThis is a reminder of your ${what} with {business_name} on {booking_start_local}.`
       + "\n\nYour booking: {booking_link}\n\nSee you soon,\n{business_name}",
-  }
-  : {
-    agentKind: kind, channel: "email" as const, timingHours: 24, subject: `How was your ${what} with {business_name}?`,
+  } : {
+    subject: `How was your ${what} with {business_name}?`,
     body: `Hi {customer_first_name},\n\nThank you for your ${what} with {business_name} on {booking_start_local}. `
       + "If you have a minute, we would value a short review of your visit: {review_link}\n\nThank you,\n{business_name}",
-  };
-const tpl = (
-  id: IndustryTemplateId, label: string, summary: string, pipelineName: string, stageList: ReturnType<typeof stages>,
-  resName: string, weekly: WeeklyAvailabilityRule[], slotLen: number, bufAfter: number, minNoticeH: number,
-  title: string, description: string, disclosureText: string, what: string,
-  recommendedConnections: ("shopify" | "google_calendar")[], withReview = true,
-): IndustryTemplate => ({
-  id, version: 1, label, summary, pipeline: { name: pipelineName, stages: stageList },
-  resource: {
-    name: resName, weekly, slotLengthMinutes: slotLen, slotStepMinutes: 15,
-    bufferBeforeMinutes: 0, bufferAfterMinutes: bufAfter, minimumNoticeMinutes: minNoticeH * HOUR, bookingHorizonMinutes: 60 * DAY,
-  },
-  bookingPage: { title, description, disclosureText },
-  messages: withReview ? [msg("appointment_reminder", what), msg("review_request", what)] : [msg("appointment_reminder", what)],
-  recommendedConnections,
-  recommendedAgents: withReview ? ["appointment_reminder", "review_request"] : ["appointment_reminder"],
+  }),
 });
 const deepFreeze = <T>(v: T): T => {
   if (v && typeof v === "object") { for (const x of Object.values(v)) deepFreeze(x); Object.freeze(v); }
@@ -129,9 +114,19 @@ const INDUSTRY_SPECS = [
 export const INDUSTRY_TEMPLATES: Readonly<Record<IndustryTemplateId, IndustryTemplate>> = deepFreeze(
   Object.fromEntries(INDUSTRY_SPECS.map(([
     id, label, summary, pName, open, won, lost, rName, wd, sat, slotLen, buf, notice,
-    title, desc, disc, what, conns, withReview,
-  ]) => [id, tpl(id, label, summary, pName, stages(open, won, lost), rName, hours([...wd], sat ? [...sat] : undefined),
-    slotLen, buf, notice, title, desc, disc, what, [...conns], withReview)])) as Record<IndustryTemplateId, IndustryTemplate>,
+    title, description, disclosureText, what, conns, withReview,
+  ]) => {
+    const recommendedAgents: TemplatedKind[] = withReview ? ["appointment_reminder", "review_request"] : ["appointment_reminder"];
+    return [id, {
+      id, version: 1, label, summary, pipeline: { name: pName, stages: stages(open, won, lost) },
+      resource: {
+        name: rName, weekly: hours([...wd], sat ? [...sat] : undefined), slotLengthMinutes: slotLen, slotStepMinutes: 15,
+        bufferBeforeMinutes: 0, bufferAfterMinutes: buf, minimumNoticeMinutes: notice * HOUR, bookingHorizonMinutes: 60 * DAY,
+      },
+      bookingPage: { title, description, disclosureText },
+      messages: recommendedAgents.map((k) => msg(k, what)), recommendedConnections: [...conns], recommendedAgents,
+    }];
+  })) as Record<IndustryTemplateId, IndustryTemplate>,
 );
 export const firstOpenStageIndex = (t: IndustryTemplate) => t.pipeline.stages.findIndex((s) => s.outcome === "open");
 

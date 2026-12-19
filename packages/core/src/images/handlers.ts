@@ -9,8 +9,7 @@ import type { ActionHandler } from "../actions/dispatch.js";
 import { one, targetResolver } from "../automation/worker-loop.js";
 import { parseOrFail } from "../crm/rows.js";
 import { toJson } from "../edge/dispatch-util.js";
-import { findAllowedModel } from "./allowlist.js";
-import { imagePrice, type ImageConfig } from "./config.js";
+import { findAllowedModel, imagePrice, type ImageConfig } from "./config.js";
 import { assetColumns, assetRecord, findVariant, variantColumns, variantRecord, type AssetRow, type VariantRow } from "./records.js";
 
 export interface ImageDependencies { readonly store: SiteObjectStore; readonly config: ImageConfig }
@@ -39,6 +38,7 @@ const assertDigest = (actual: string | null, expected: string) => {
   if (actual !== expected) throw new Conflict("The image changed since it was shown", { reason: "variant_changed" });
 };
 
+const variantRes = (row: VariantRow) => ({ result: toJson(variantRecord(row)) });
 type DecisionSchema = Parameters<typeof parseOrFail<{ payload: { variantId: string; sha256: string } }>>[0];
 const decisionHandler = (
   schema: DecisionSchema, next: "approved" | "rejected", settled: readonly string[],
@@ -49,24 +49,17 @@ const decisionHandler = (
     const { payload } = parseOrFail(schema, command);
     const row = await loadVariant(tx, binding.tenantId, payload.variantId);
     const now = clock(); // Judge expiry and stamp decision after row lock.
-    if (settled.includes(row.status)) {
-      assertDigest(row.sha256, payload.sha256);
-      return { result: toJson(variantRecord(row)) };
-    }
+    if (settled.includes(row.status)) { assertDigest(row.sha256, payload.sha256); return variantRes(row); }
     const expired = row.status === "expired"
       || (row.status === "staged" && row.expires_at !== null && now.getTime() >= row.expires_at.getTime());
-    if (next === "approved" && expired)
-      throw new Conflict("The staged image expired", { reason: "variant_expired" });
-    if (row.status !== "staged")
-      throw new Conflict(notStagedMsg, { reason: "variant_not_staged", status: row.status });
+    if (next === "approved" && expired) throw new Conflict("The staged image expired", { reason: "variant_expired" });
+    if (row.status !== "staged") throw new Conflict(notStagedMsg, { reason: "variant_not_staged", status: row.status });
     assertDigest(row.sha256, payload.sha256);
     const updated = (await one<VariantRow>(tx,
       `UPDATE image_variants SET status=$3, ${stampCol}=$4 WHERE tenant_id=$1 AND id=$2 RETURNING ${variantColumns}`,
       [binding.tenantId, payload.variantId, next, now]))!;
-    return {
-      result: toJson(variantRecord(updated)),
-      event: { type: `media.variant.${next}`, payload: { variantId: payload.variantId, sha256: payload.sha256 } },
-    };
+    return { ...variantRes(updated),
+      event: { type: `media.variant.${next}`, payload: { variantId: payload.variantId, sha256: payload.sha256 } } };
   },
 });
 
@@ -74,42 +67,34 @@ export const imageHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
   "media.asset.upload": {
     resolveTarget: mediaTarget("media_asset", "media_assets", false),
     async handle({ tx, command, binding, now, config }) {
-      const { payload } = parseOrFail(uploadAssetCommandSchema, command);
-      const stored = await imageDeps(config).store.head(mediaObjectKeys.asset(binding.tenantId, payload.sha256));
-      if (stored?.size !== payload.byteLength)
-        throw new Conflict("The uploaded image is not stored", { reason: "upload_missing" });
-      if (payload.byteLength > MEDIA_LIMITS.fileBytes) throw new ValidationFailed("Image is too large");
-      await tx.query(
-        `INSERT INTO media_assets
-           (tenant_id,id,sha256,content_type,byte_length,width,height,origin,variant_id,created_by,created_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,'upload',NULL,$8,$9) ON CONFLICT (tenant_id,sha256) DO NOTHING`,
-        [binding.tenantId, payload.assetId, payload.sha256, payload.contentType,
-          payload.byteLength, payload.width, payload.height, binding.actorId, now]);
-      const row = (await one<AssetRow>(tx,
-        `SELECT ${assetColumns} FROM media_assets WHERE tenant_id=$1 AND sha256=$2`,
-        [binding.tenantId, payload.sha256]))!;
-      return { result: toJson(assetRecord(row)) };
+      const { payload: p } = parseOrFail(uploadAssetCommandSchema, command);
+      const stored = await imageDeps(config).store.head(mediaObjectKeys.asset(binding.tenantId, p.sha256));
+      if (stored?.size !== p.byteLength) throw new Conflict("The uploaded image is not stored", { reason: "upload_missing" });
+      if (p.byteLength > MEDIA_LIMITS.fileBytes) throw new ValidationFailed("Image is too large");
+      await tx.query(`INSERT INTO media_assets
+          (tenant_id,id,sha256,content_type,byte_length,width,height,origin,variant_id,created_by,created_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'upload',NULL,$8,$9) ON CONFLICT (tenant_id,sha256) DO NOTHING`,
+      [binding.tenantId, p.assetId, p.sha256, p.contentType, p.byteLength, p.width, p.height, binding.actorId, now]);
+      return { result: toJson(assetRecord((await one<AssetRow>(tx,
+        `SELECT ${assetColumns} FROM media_assets WHERE tenant_id=$1 AND sha256=$2`, [binding.tenantId, p.sha256]))!)) };
     },
   },
   "media.variant.generate": {
     resolveTarget: mediaTarget("media_variant", "image_variants", false),
     async handle({ tx, command, binding, now, config }) {
-      const { payload } = parseOrFail(generateVariantCommandSchema, command);
+      const { payload: p } = parseOrFail(generateVariantCommandSchema, command);
       const source = await one<{ sha256: string }>(tx,
-        "SELECT sha256 FROM media_assets WHERE tenant_id=$1 AND id=$2", [binding.tenantId, payload.sourceAssetId]);
+        "SELECT sha256 FROM media_assets WHERE tenant_id=$1 AND id=$2", [binding.tenantId, p.sourceAssetId]);
       if (!source) throw new NotFound("Source image not found");
-      const { priceMinor, currency } = imagePrice(imageDeps(config).config, payload.preset);
-      const inserted = await tx.query(
-        `INSERT INTO image_variants
-           (tenant_id,id,source_asset_id,source_sha256,preset,params,price_minor,currency,created_by,created_at)
-         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10) ON CONFLICT (tenant_id,id) DO NOTHING`,
-        [binding.tenantId, payload.variantId, payload.sourceAssetId, source.sha256, payload.preset,
-          JSON.stringify(payload.params), priceMinor, currency, binding.actorId, now]);
+      const { priceMinor, currency } = imagePrice(imageDeps(config).config, p.preset);
+      const inserted = await tx.query(`INSERT INTO image_variants
+          (tenant_id,id,source_asset_id,source_sha256,preset,params,price_minor,currency,created_by,created_at)
+        VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10) ON CONFLICT (tenant_id,id) DO NOTHING`,
+      [binding.tenantId, p.variantId, p.sourceAssetId, source.sha256, p.preset,
+        JSON.stringify(p.params), priceMinor, currency, binding.actorId, now]);
       if (inserted.rowCount !== 1) throw new Conflict("Variant ID is already in use", { reason: "id_in_use" });
-      return {
-        result: toJson(variantRecord((await findVariant(tx, binding.tenantId, payload.variantId))!)),
-        event: { type: "media.variant.requested", payload: { variantId: payload.variantId } },
-      };
+      return { ...variantRes((await findVariant(tx, binding.tenantId, p.variantId))!),
+        event: { type: "media.variant.requested", payload: { variantId: p.variantId } } };
     },
   },
   "media.variant.approve": decisionHandler(
@@ -119,46 +104,40 @@ export const imageHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
   "media.variant.stage": {
     resolveTarget: mediaTarget("media_variant", "image_variants", true),
     async handle({ tx, command, binding, now }) {
-      const { payload } = parseOrFail(stageVariantCommandSchema, command);
-      const allowed = findAllowedModel(payload.adapter, payload.modelId);
-      if (!allowed || allowed.license !== payload.modelLicense) throw new ValidationFailed("That model is not allowed");
-      const row = await loadVariant(tx, binding.tenantId, payload.variantId);
-      if (row.status === "staged" && row.sha256 === payload.sha256) return { result: toJson(variantRecord(row)) };
-      if (row.status !== "running")
-        throw new Conflict("The image job is not running", { reason: "variant_not_running", status: row.status });
+      const { payload: p } = parseOrFail(stageVariantCommandSchema, command);
+      const allowed = findAllowedModel(p.adapter, p.modelId);
+      if (!allowed || allowed.license !== p.modelLicense) throw new ValidationFailed("That model is not allowed");
+      const row = await loadVariant(tx, binding.tenantId, p.variantId);
+      if (row.status === "staged" && row.sha256 === p.sha256) return variantRes(row);
+      if (row.status !== "running") throw new Conflict("The image job is not running", { reason: "variant_not_running", status: row.status });
       const updated = (await one<VariantRow>(tx,
         `UPDATE image_variants SET status='staged', sha256=$3, matte_sha256=$4, background_sha256=$5,
            adapter=$6, model_id=$7, model_license=$8, workflow_hash=$9, prompt_text=$10,
            provider_job_id=COALESCE(provider_job_id,$11), vendor_cost_micros=$12, staged_at=$13, expires_at=$14
          WHERE tenant_id=$1 AND id=$2 RETURNING ${variantColumns}`,
-        [binding.tenantId, payload.variantId, payload.sha256, payload.matteSha256, payload.backgroundSha256,
-          payload.adapter, payload.modelId, payload.modelLicense, payload.workflowHash, payload.promptText,
-          payload.providerJobId, payload.vendorCostMicros, now,
+        [binding.tenantId, p.variantId, p.sha256, p.matteSha256, p.backgroundSha256, p.adapter, p.modelId, p.modelLicense,
+          p.workflowHash, p.promptText, p.providerJobId, p.vendorCostMicros, now,
           new Date(now.getTime() + MEDIA_LIMITS.stagingDays * DAY_MS)]))!;
-      return {
-        result: toJson(variantRecord(updated)),
-        event: { type: "media.variant.staged", payload: { variantId: payload.variantId, sha256: payload.sha256 } },
-      };
+      return { ...variantRes(updated),
+        event: { type: "media.variant.staged", payload: { variantId: p.variantId, sha256: p.sha256 } } };
     },
   },
   "media.variant.fail": {
     resolveTarget: mediaTarget("media_variant", "image_variants", true),
     async handle({ tx, command, binding }) {
-      const { payload } = parseOrFail(failVariantCommandSchema, command);
-      const row = await loadVariant(tx, binding.tenantId, payload.variantId);
-      if (row.status === "failed") return { result: toJson(variantRecord(row)) };
-      if (payload.expectStatus && row.status !== payload.expectStatus)
+      const { payload: p } = parseOrFail(failVariantCommandSchema, command);
+      const row = await loadVariant(tx, binding.tenantId, p.variantId);
+      if (row.status === "failed") return variantRes(row);
+      if (p.expectStatus && row.status !== p.expectStatus)
         throw new Conflict("The image job moved on", { reason: "variant_changed", status: row.status });
       if (row.status !== "queued" && row.status !== "running")
         throw new Conflict("The image job already finished", { reason: "variant_not_running", status: row.status });
       const updated = (await one<VariantRow>(tx,
         `UPDATE image_variants SET status='failed', failure_reason=$3, provider_job_id=COALESCE(provider_job_id,$4)
          WHERE tenant_id=$1 AND id=$2 RETURNING ${variantColumns}`,
-        [binding.tenantId, payload.variantId, payload.reason, payload.providerJobId]))!;
-      return {
-        result: toJson(variantRecord(updated)),
-        event: { type: "media.variant.failed", payload: { variantId: payload.variantId, reason: payload.reason } },
-      };
+        [binding.tenantId, p.variantId, p.reason, p.providerJobId]))!;
+      return { ...variantRes(updated),
+        event: { type: "media.variant.failed", payload: { variantId: p.variantId, reason: p.reason } } };
     },
   },
 });

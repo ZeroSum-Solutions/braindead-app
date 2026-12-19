@@ -1,6 +1,7 @@
 // M3b source records (approvals.md F-1..F-8).
 import { Conflict, type Permission, type SourceRecord, type SourceSubject, type SourceSubjectType } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
+import { qAll, qHit } from "../common.js";
 
 type Meta = { readonly table: string; readonly permission: Permission };
 export const SOURCE_SUBJECTS: Readonly<Record<SourceSubjectType, Meta>> = Object.freeze({
@@ -24,13 +25,12 @@ export const sourceRecord = (r: SourceRow, now: Date): SourceRecord => ({
   fresh: isFresh(r, now), revision: r.revision, recordedBy: r.recorded_by,
   recordedAt: r.recorded_at.toISOString(), updatedAt: r.updated_at.toISOString(),
 });
-export const subjectExists = async (tx: Transaction, tId: string, s: SourceSubject) =>
-  (await tx.query(`SELECT 1 FROM ${SOURCE_SUBJECTS[s.type].table} WHERE tenant_id=$1 AND id=$2`, [tId, s.id])).rowCount === 1;
-export const listSourceRecords = async (tx: Transaction, tId: string, s: SourceSubject, now: Date) => {
-  const sql = `SELECT ${sourceColumns} FROM source_records
-    WHERE tenant_id=$1 AND subject_type=$2::source_subject_type AND subject_id=$3 ORDER BY observed_at DESC,source`;
-  return (await tx.query<SourceRow>(sql, [tId, s.type, s.id])).rows.map((r) => sourceRecord(r, now));
-};
+export const subjectExists = (tx: Transaction, tId: string, s: SourceSubject) =>
+  qHit(tx, `SELECT 1 FROM ${SOURCE_SUBJECTS[s.type].table} WHERE tenant_id=$1 AND id=$2`, [tId, s.id]);
+export const listSourceRecords = async (tx: Transaction, tId: string, s: SourceSubject, now: Date) =>
+  (await qAll<SourceRow>(tx, `SELECT ${sourceColumns} FROM source_records
+    WHERE tenant_id=$1 AND subject_type=$2::source_subject_type AND subject_id=$3 ORDER BY observed_at DESC,source`,
+    [tId, s.type, s.id])).map((r) => sourceRecord(r, now));
 export async function requireFresh(
   tx: Transaction, tId: string, s: SourceSubject, now: Date, opts: { readonly source?: string } = {},
 ): Promise<SourceRecord> {

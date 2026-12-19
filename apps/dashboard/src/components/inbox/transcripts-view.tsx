@@ -12,31 +12,22 @@ import { useDisplayZone, useTranscription, useTranscriptions } from "@/lib/queri
 import { formatDay } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
-export const TRANSCRIPT_STATUS: Record<
+const TRANSCRIPT_STATUS: Record<
   TranscriptionSummary["status"], { label: string; tone: "neutral" | "info" | "success" | "danger" }
 > = {
-  queued: { label: "Waiting for the worker", tone: "neutral" },
-  running: { label: "Transcribing", tone: "info" },
-  completed: { label: "Ready", tone: "success" },
-  failed: { label: "Retrying", tone: "info" },
+  queued: { label: "Waiting for the worker", tone: "neutral" }, running: { label: "Transcribing", tone: "info" },
+  completed: { label: "Ready", tone: "success" }, failed: { label: "Retrying", tone: "info" },
   dead_letter: { label: "Could not transcribe", tone: "danger" },
 };
 const ERROR_TEXT: Record<string, string> = {
-  audio_too_large: "The file is larger than 100 MB.",
-  audio_too_long: "The recording is longer than 60 minutes.",
+  audio_too_large: "The file is larger than 100 MB.", audio_too_long: "The recording is longer than 60 minutes.",
   audio_format: "This file type is not supported. Use wav, mp3, m4a, ogg, webm or flac.",
 };
-
 export const speakerName = (label: string | null) => (label === null ? "Unknown speaker" : `Speaker ${label.slice(1)}`);
-export function formatClock(ms: number): string {
-  const s = Math.floor(ms / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
+export const formatClock = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
 
 export function TranscriptsView() {
-  const [selected, setSelected] = useState<string | null>(null);
-  const jobs = useTranscriptions();
-  const zone = useDisplayZone();
+  const [[selected, setSelected], jobs, zone] = [useState<string | null>(null), useTranscriptions(), useDisplayZone()];
   return (
     <>
       <PageHeader title="Transcripts" description="Voicemails and uploaded recordings, written out with who said what."
@@ -71,8 +62,7 @@ export function TranscriptsView() {
           </Tray>
         }
         detail={selected ? <JobPane id={selected} zone={zone} />
-          : <PickPlaceholder title="Pick a recording" body="Select a recording to read its transcript." />}
-      />
+          : <PickPlaceholder title="Pick a recording" body="Select a recording to read its transcript." />} />
     </>
   );
 }
@@ -103,8 +93,7 @@ function JobPane({ id, zone }: { id: string; zone: string }) {
               ))}
             </ol>
           </>
-        ) : null}
-        {job.data && !t ? (
+        ) : job.data ? (
           <EmptyState title={TRANSCRIPT_STATUS[job.data.status].label}>
             {job.data.status === "dead_letter"
               ? ERROR_TEXT[job.data.lastErrorCode ?? ""] ?? "The worker could not read this recording. Upload it again."

@@ -8,19 +8,16 @@ const issueMsg = (i: { message?: unknown } | null) => (typeof i?.message === "st
 /** The one error type every API implementation (HTTP or demo) throws. `message` is safe to show. */
 export class ApiError extends Error {
   constructor(
-    readonly kind: ApiErrorKind,
-    message: string,
-    readonly status: number | null = null,
-    readonly code: string | null = null,
-    readonly details: Readonly<Record<string, unknown>> = {},
+    readonly kind: ApiErrorKind, message: string, readonly status: number | null = null,
+    readonly code: string | null = null, readonly details: Readonly<Record<string, unknown>> = {},
   ) { super(message); this.name = "ApiError"; }
-  get reason(): string | null { return typeof this.details.reason === "string" ? this.details.reason : null; }
-  get issueMessages(): string[] { return Array.isArray(this.details.issues) ? this.details.issues.flatMap(issueMsg) : []; }
-  get field(): string | null {
+  get reason() { return typeof this.details.reason === "string" ? this.details.reason : null; }
+  get issueMessages() { return Array.isArray(this.details.issues) ? this.details.issues.flatMap(issueMsg) : []; }
+  get field() {
     if (!Array.isArray(this.details.issues)) return null;
-    for (const issue of this.details.issues) {
-      const path = (issue as { path?: unknown } | null)?.path;
-      if (typeof path === "string" && path !== "") return path.split(".")[0]!;
+    for (const i of this.details.issues) {
+      const path = (i as { path?: unknown } | null)?.path;
+      if (typeof path === "string" && path) return path.split(".")[0]!;
     }
     return null;
   }
@@ -103,21 +100,21 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   billing_provider: "Your plan is billed through Shopify. Manage it from your Shopify admin.",
 };
 
-export const SLOT_TAKEN_REASONS: ReadonlySet<string> = new Set(["overlap", "slot_unavailable"]);
-export const DEAL_CHANGED_REASONS: ReadonlySet<string> = new Set(["stale_revision", "concurrent_update"]);
-export const REPLY_CONFLICT_REASONS: ReadonlySet<string> = new Set(["not_draft", "no_email", "approved_by_other", "destination_changed"]);
+const SLOT_TAKEN = new Set(["overlap", "slot_unavailable"]);
+const DEAL_CHANGED = new Set(["stale_revision", "concurrent_update"]);
+const REPLY_CONFLICT = new Set(["not_draft", "no_email", "approved_by_other", "destination_changed"]);
 export const CALENDAR_UNAVAILABLE = "This calendar is not available to your account.";
 
 export const isApiError = (error: unknown, kind?: ApiErrorKind): error is ApiError =>
   error instanceof ApiError && (kind === undefined || error.kind === kind);
 const isConflict = (error: unknown, r: string | ReadonlySet<string>): error is ApiError =>
   isApiError(error, "conflict") && error.reason !== null && (typeof r === "string" ? error.reason === r : r.has(error.reason));
-export const isSlotTaken = (error: unknown): error is ApiError => isConflict(error, SLOT_TAKEN_REASONS);
-export const isStaleRevision = (error: unknown): error is ApiError => isConflict(error, "stale_revision");
-export const isDealChanged = (error: unknown): error is ApiError => isConflict(error, DEAL_CHANGED_REASONS);
-export const isStaleRelease = (error: unknown): error is ApiError => isConflict(error, "stale_release");
-export const isReplyConflict = (error: unknown): error is ApiError => isConflict(error, REPLY_CONFLICT_REASONS);
-export const isSettingsChanged = (error: unknown): error is ApiError => isDealChanged(error);
+export const isSlotTaken = (e: unknown) => isConflict(e, SLOT_TAKEN);
+export const isStaleRevision = (e: unknown) => isConflict(e, "stale_revision");
+export const isDealChanged = (e: unknown) => isConflict(e, DEAL_CHANGED);
+export const isStaleRelease = (e: unknown) => isConflict(e, "stale_release");
+export const isReplyConflict = (e: unknown) => isConflict(e, REPLY_CONFLICT);
+export const isSettingsChanged = isDealChanged;
 
 /** Turn a non-2xx response body into an ApiError; shown copy comes from status, reason, and field only. */
 export function errorFromBody(status: number, body: unknown): ApiError {

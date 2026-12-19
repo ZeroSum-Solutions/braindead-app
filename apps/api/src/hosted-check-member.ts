@@ -22,14 +22,11 @@ export function temporaryMember(service: Pool, tenantId: string, generateId: () 
     async remove(): Promise<TemporaryMemberRemoval | null> {
       if (!sent) return null;
       let deleted = false, error: string | null = null, absent: boolean | "unreadable";
-      try {
-        deleted = await asService(service, async (tx) =>
-          (await tx.query("DELETE FROM tenant_members WHERE tenant_id=$1 AND id=$2", [tenantId, memberId])).rowCount === 1);
-      } catch (caught) { error = describeError(caught); }
-      try {
-        absent = await asService(service, async (tx) =>
-          (await tx.query("SELECT 1 FROM tenant_members WHERE tenant_id=$1 AND id=$2", [tenantId, memberId])).rowCount === 0);
-      } catch (caught) { absent = "unreadable"; error ??= describeError(caught); }
+      const run = (sql: string) => asService(service, (tx) => tx.query(sql, [tenantId, memberId]));
+      try { deleted = (await run("DELETE FROM tenant_members WHERE tenant_id=$1 AND id=$2")).rowCount === 1; }
+      catch (caught) { error = describeError(caught); }
+      try { absent = (await run("SELECT 1 FROM tenant_members WHERE tenant_id=$1 AND id=$2")).rowCount === 0; }
+      catch (caught) { absent = "unreadable"; error ??= describeError(caught); }
       return { ok: absent === true, detail: { memberId, deleted, absent, error } };
     },
   };

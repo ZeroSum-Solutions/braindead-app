@@ -15,7 +15,7 @@ import { DisabledReason } from "@/components/ui/disabled-reason";
 import { ErrorNote, LoadingRows } from "@/components/ui/states";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
-import { FactList, invalidateAll, LINK_CLS, useIntentMutation } from "@/components/account/shared";
+import { ActionButton, FactList, invalidateAll, LINK_CLS, useIntentMutation } from "@/components/account/shared";
 import { KIND_COPY, timeZoneChoices, zoneName } from "@/lib/agents";
 import { isApiError } from "@/lib/api";
 import { useApi } from "@/lib/api/react";
@@ -24,23 +24,15 @@ import { MANAGE_BUSINESS, useCan } from "@/lib/session";
 import { calendarConnected, CONNECTION_LABELS, durationLabel, hoursLines, initialZone, messageTimingLine } from "@/lib/setup";
 import { formatDay } from "@/lib/time";
 
-export const SETUP_DESCRIPTION =
-  "Pick the template closest to your business. It adds a pipeline, a calendar, a booking page and message wording. " +
-  "It changes nothing you already have.";
 export const STAFF_SETUP_DESCRIPTION = "Your owner hasn't finished setup yet. These are the templates they can choose from.";
-export const APPLIED_DESCRIPTION = "What your template set up, and what is left to do.";
 export const SENDING_OFF = "Sending stays off until you approve the wording.";
 export const OWNER_ONLY_TOGGLE = "Only an owner can take the booking page live or off line.";
-export const ALREADY_SET_UP = "This business was already set up. Showing what is set up now.";
 export const CALENDAR_CLASH_ADVICE = "Until it is connected, keep the booking page off line, or watch your calendar for clashes yourself.";
 
 const AGENT_ANCHORS = { appointment_reminder: "reminder-title", review_request: "review-title" } as const;
 const AREA_LINKS = [
-  ["/calendar", CalendarBlank, "Calendar"],
-  ["/customers", UsersThree, "Customers"],
-  ["/account/connections", LinkSimple, "Connections"],
+  ["/calendar", CalendarBlank, "Calendar"], ["/customers", UsersThree, "Customers"], ["/account/connections", LinkSimple, "Connections"],
 ] as const;
-
 const connectionsLine = (t: IndustryTemplatePreview) => t.recommendedConnections.map((id) => CONNECTION_LABELS[id]).join(", ") || "None";
 const hoursNodes = (weekly: IndustryTemplatePreview["resource"]["weekly"]) =>
   hoursLines(weekly).map((l) => <span key={l} className="block">{l}</span>);
@@ -49,8 +41,7 @@ const PreviewCard = ({ id, title, children }: { id: string; title: string; child
 );
 
 export function SetupView() {
-  const setup = useSetup();
-  const owner = useCan(MANAGE_BUSINESS);
+  const [setup, owner] = [useSetup(), useCan(MANAGE_BUSINESS)];
   if (setup.isPending) return <><PageHeader title="Setup" /><LoadingRows rows={4} label="Loading setup" /></>;
   if (setup.isError) return <><PageHeader title="Setup" /><ErrorNote error={setup.error} retry={() => void setup.refetch()} /></>;
   return setup.data.applied ? <AppliedView setup={setup.data} applied={setup.data.applied} owner={owner} />
@@ -61,27 +52,26 @@ function Chooser({ setup, owner }: { setup: SetupRead; owner: boolean }) {
   const [selected, setSelected] = useState<string | null>(null);
   const template = owner ? setup.templates.find((item) => item.id === selected) : undefined;
   if (template) return <ApplyTemplate template={template} profileZone={setup.timeZone} onBack={() => setSelected(null)} />;
+  const desc = owner ? "Pick the template closest to your business. It adds a pipeline, a calendar, a booking page and message wording. " +
+    "It changes nothing you already have." : STAFF_SETUP_DESCRIPTION;
   return (
     <>
-      <PageHeader title="Setup" description={owner ? SETUP_DESCRIPTION : STAFF_SETUP_DESCRIPTION} />
+      <PageHeader title="Setup" description={desc} />
       <ul className="grid grid-cols-1 gap-3 lg:grid-cols-2 lg:gap-4" aria-label="Templates">
         {setup.templates.map((item) => (
-          <li key={item.id} className="min-w-0">
-            <TemplateCard template={item} onChoose={owner ? () => setSelected(item.id) : null} />
-          </li>
+          <li key={item.id} className="min-w-0"><TemplateCard template={item} onChoose={owner ? () => setSelected(item.id) : null} /></li>
         ))}
       </ul>
     </>
   );
 }
 
-export function TemplateCard({ template: t, onChoose }: { template: IndustryTemplatePreview; onChoose: (() => void) | null }) {
+function TemplateCard({ template: t, onChoose }: { template: IndustryTemplatePreview; onChoose: (() => void) | null }) {
   const titleId = `template-${t.id}-title`;
   const rows: [string, ReactNode][] = [
     ["Pipeline stages", t.pipeline.stages.map((s) => s.name).join(", ")],
     ["Appointments", <>{t.resource.name}, {durationLabel(t.resource.slotLengthMinutes)}{hoursNodes(t.resource.weekly)}</>],
-    ["Booking page", t.bookingPage.title],
-    ["Recommended connections", connectionsLine(t)],
+    ["Booking page", t.bookingPage.title], ["Recommended connections", connectionsLine(t)],
   ];
   return (
     <Card aria-labelledby={titleId} data-testid={`template-${t.id}`} className="flex h-full flex-col">
@@ -100,20 +90,18 @@ export function TemplateCard({ template: t, onChoose }: { template: IndustryTemp
 export function ApplyTemplate({ template, profileZone, onBack }: {
   template: IndustryTemplatePreview; profileZone: string | null; onBack: () => void;
 }) {
-  const api = useApi();
-  const router = useRouter();
-  const qc = useQueryClient();
-  const { keys } = useKeys();
-  const toast = useToast();
+  const [api, router, qc, { keys }, toast] = [useApi(), useRouter(), useQueryClient(), useKeys(), useToast()];
   const [zone, setZone] = useState(() => initialZone(profileZone, browserZone()));
-  const zones = useMemo(() => timeZoneChoices(zone), [zone]);
-  const heading = useRef<HTMLHeadingElement>(null);
+  const [zones, heading] = [useMemo(() => timeZoneChoices(zone), [zone]), useRef<HTMLHeadingElement>(null)];
   useEffect(() => heading.current?.focus(), []);
-
   const apply = useMutation({
     mutationFn: (input: { templateId: string; timeZone: string }) => api.applyTemplate(input),
     onSuccess: (res) => {
-      if (res.replayed) { void invalidateAll(qc, [keys.setup, keys.business]); toast(ALREADY_SET_UP, "info"); return; }
+      if (res.replayed) {
+        void invalidateAll(qc, [keys.setup, keys.business]);
+        toast("This business was already set up. Showing what is set up now.", "info");
+        return;
+      }
       void invalidateAll(qc, [keys.setup, keys.pipelines, keys.resources, keys.slotsAll, keys.bookingPages, keys.business, keys.agentsAll]);
       toast(`Set up with ${template.label}.`, "success", { keepOnNavigate: true });
       router.push("/");
@@ -121,7 +109,6 @@ export function ApplyTemplate({ template, profileZone, onBack }: {
     onError: (e) => { if (isApiError(e, "conflict")) void qc.invalidateQueries({ queryKey: keys.setup }); },
   });
   const submit = (e: FormEvent) => { e.preventDefault(); apply.mutate({ templateId: template.id, timeZone: zone }); };
-
   return (
     <>
       <Button variant="ghost" className="-ml-2 mb-3" onClick={onBack} disabled={apply.isPending}>
@@ -142,14 +129,15 @@ export function ApplyTemplate({ template, profileZone, onBack }: {
             </p>
           </div>
           {apply.isError ? <ErrorNote error={apply.error} /> : null}
-          <Button type="submit" disabled={apply.isPending} aria-busy={apply.isPending}>Set up with this template</Button>
+          <ActionButton type="submit" busy={apply.isPending}
+            label="Set up with this template" busyLabel="Set up with this template" />
         </form>
       </Card>
     </>
   );
 }
 
-export function TemplatePreview({ template: t, headingRef }: { template: IndustryTemplatePreview; headingRef?: Ref<HTMLHeadingElement> }) {
+function TemplatePreview({ template: t, headingRef }: { template: IndustryTemplatePreview; headingRef?: Ref<HTMLHeadingElement> }) {
   const { resource: r, bookingPage: p } = t;
   const hourRows: [string, ReactNode][] = [
     ["Opening hours", hoursNodes(r.weekly)],
@@ -164,6 +152,13 @@ export function TemplatePreview({ template: t, headingRef }: { template: Industr
       <>{m.subject ? <span className="block">{m.subject}</span> : null}<span className="block text-meta">{messageTimingLine(m)}</span></>,
     ]),
     ["Recommended connections", connectionsLine(t)],
+  ];
+  const factCards: [string, string, [string, ReactNode][], string | undefined, string | undefined][] = [
+    ["preview-resource-title", `Appointments: ${r.name}`, hourRows, "preview-hours", undefined],
+    ["preview-page-title", `Booking page: ${p.title}`,
+      [["Description", p.description], ["Shown to customers", p.disclosureText]], undefined,
+      "The page starts off line. You take it live from Setup."],
+    ["preview-messages-title", "Messages", msgRows, undefined, SENDING_OFF],
   ];
   return (
     <>
@@ -183,18 +178,12 @@ export function TemplatePreview({ template: t, headingRef }: { template: Industr
             ))}
           </ol>
         </PreviewCard>
-        <PreviewCard id="preview-resource-title" title={`Appointments: ${r.name}`}>
-          <FactList testId="preview-hours" rows={hourRows} className="divide-y divide-border-soft" />
-        </PreviewCard>
-        <PreviewCard id="preview-page-title" title={`Booking page: ${p.title}`}>
-          <FactList className="divide-y divide-border-soft"
-            rows={[["Description", p.description], ["Shown to customers", p.disclosureText]]} />
-          <p className="mt-3 text-xs text-meta">The page starts off line. You take it live from Setup.</p>
-        </PreviewCard>
-        <PreviewCard id="preview-messages-title" title="Messages">
-          <FactList rows={msgRows} className="divide-y divide-border-soft" />
-          <p className="mt-3 text-xs text-meta">{SENDING_OFF}</p>
-        </PreviewCard>
+        {factCards.map(([id, title, rows, testId, foot]) => (
+          <PreviewCard key={id} id={id} title={title}>
+            <FactList {...(testId ? { testId } : {})} rows={rows} className="divide-y divide-border-soft" />
+            {foot ? <p className="mt-3 text-xs text-meta">{foot}</p> : null}
+          </PreviewCard>
+        ))}
       </div>
     </>
   );
@@ -205,24 +194,22 @@ function AppliedView({ setup, applied, owner }: { setup: SetupRead; applied: App
   const when = formatDay(applied.appliedAt, setup.timeZone ?? browserZone(), "long");
   return (
     <>
-      <PageHeader title="Setup" description={APPLIED_DESCRIPTION} />
+      <PageHeader title="Setup" description="What your template set up, and what is left to do." />
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2 lg:gap-4">
         <Card aria-labelledby="applied-title" data-testid="applied-template">
           <CardHeader className="mb-2"><CardTitle id="applied-title">{template?.label ?? applied.templateId}</CardTitle></CardHeader>
           <CardDescription>Set up on {when}{setup.timeZone ? `, in ${zoneName(setup.timeZone)}` : ""}.</CardDescription>
           <ul className="mt-4 grid gap-2">
             {AREA_LINKS.map(([href, Icon, label]) => (
-              <li key={href}>
-                <Link href={href} className="flex min-h-11 items-center gap-3 rounded-md px-2 text-sm font-semibold text-fg hover:bg-tray">
-                  <span className="text-muted"><Icon size={20} aria-hidden /></span>
-                  <span className="flex-1">{label}</span><ArrowRight size={18} aria-hidden className="text-muted" />
-                </Link>
-              </li>
+              <li key={href}><Link href={href}
+                className="flex min-h-11 items-center gap-3 rounded-md px-2 text-sm font-semibold text-fg hover:bg-tray">
+                <span className="text-muted"><Icon size={20} aria-hidden /></span>
+                <span className="flex-1">{label}</span><ArrowRight size={18} aria-hidden className="text-muted" />
+              </Link></li>
             ))}
           </ul>
         </Card>
-        <BookingPageSwitch applied={applied} owner={owner} />
-        <CalendarNote resourceId={applied.resourceId} />
+        <BookingPageSwitch applied={applied} owner={owner} /><CalendarNote resourceId={applied.resourceId} />
         {template && template.recommendedAgents.length > 0 ? (
           <PreviewCard id="applied-agents-title" title="Agents">
             <ul className="divide-y divide-border-soft">
@@ -230,8 +217,7 @@ function AppliedView({ setup, applied, owner }: { setup: SetupRead; applied: App
                 <li key={kind} className="py-2 first:pt-0 last:pb-0">
                   <Link href={`/agents#${AGENT_ANCHORS[kind]}`} className={`${LINK_CLS} gap-2 text-sm`}>
                     <Robot size={20} aria-hidden />{KIND_COPY[kind].title}
-                  </Link>
-                  <p className="text-xs text-meta">{SENDING_OFF}</p>
+                  </Link><p className="text-xs text-meta">{SENDING_OFF}</p>
                 </li>
               ))}
             </ul>
@@ -243,11 +229,7 @@ function AppliedView({ setup, applied, owner }: { setup: SetupRead; applied: App
 }
 
 function BookingPageSwitch({ applied, owner }: { applied: AppliedSetup; owner: boolean }) {
-  const api = useApi();
-  const qc = useQueryClient();
-  const { keys } = useKeys();
-  const toast = useToast();
-  const live = applied.published;
+  const [api, qc, { keys }, toast, live] = [useApi(), useQueryClient(), useKeys(), useToast(), applied.published];
   const change = useIntentMutation<{ pageId: string; published: boolean }, { published: boolean }>({
     run: (p, opt) => api.setBookingPagePublished(p.pageId, p.published, opt),
     invalidate: () => [keys.setup, keys.bookingPages],

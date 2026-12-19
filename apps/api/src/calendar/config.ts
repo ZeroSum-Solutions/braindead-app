@@ -23,7 +23,7 @@ export interface CalendarRunnerEnv {
   readonly webhookUrl: string | undefined; readonly eventTitle: string | undefined;
   readonly budgetMs: number; readonly intervalMs: number;
 }
-export interface CalendarEnv { readonly runner: CalendarRunnerEnv | null; readonly cronSecret: string | null }
+interface CalendarEnv { readonly runner: CalendarRunnerEnv | null; readonly cronSecret: string | null }
 export const assertCalendarCronFits = (r: CalendarRunnerEnv | null) => assertCronBudgetFits("CALENDAR_RUN_BUDGET_MS", r);
 
 export const parseCalendarEnv = (env: Readonly<Record<string, string | undefined>>): CalendarEnv =>

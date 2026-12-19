@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   actionOutSchema, idCmdSchema, idSchema, instantSchema, int, intRange, listResponseSchema,
-  nonnegInt, obj, oneLinePgText, pageCursorSchema, pageSchema, postgresText, uniqueLower,
+  nonnegInt, obj, oneLinePgText, pageCursorSchema, pageSchema, postgresText, targetCmd, uniqueLower,
 } from "./primitives.js";
 
 /** Cold-email outreach sequencer (outreach-sequencer.md OS-1..OS-25). */
@@ -18,7 +18,6 @@ export const OUTREACH_ERROR_CODES = Object.freeze([
   "time_zone_missing", "postal_address_missing", "postal_address_placeholder", "template_placeholder",
   "campaign_active", "unknown_variable",
 ] as const);
-export type OutreachErrorCode = (typeof OUTREACH_ERROR_CODES)[number];
 
 export const [
   OUTREACH_CAMPAIGN_CREATE_ACTION, OUTREACH_PROSPECTS_IMPORT_ACTION, OUTREACH_CAMPAIGN_ACTIVATE_ACTION,
@@ -45,7 +44,7 @@ export const OUTREACH_PROSPECT_STATUSES = Object.freeze([
   "thread_unavailable", "stopped",
 ] as const);
 export const outreachProspectStatusSchema = z.enum(OUTREACH_PROSPECT_STATUSES);
-export type OutreachProspectStatus = z.infer<typeof outreachProspectStatusSchema>;
+type OutreachProspectStatus = z.infer<typeof outreachProspectStatusSchema>;
 export const OUTREACH_OPEN_PROSPECT_STATUSES: readonly OutreachProspectStatus[] = Object.freeze(["pending", "active"] as const);
 
 export const outreachClockSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Expected HH:MM");
@@ -77,10 +76,8 @@ const campaignFields = {
   steps: outreachStepsSchema, window: outreachWindowSchema, dailyCapPerMailbox: dailyCapSchema.optional(), mailboxIds: mailboxIdsSchema,
 };
 const digestSchema = z.string().regex(/^[0-9a-f]{64}$/, "Expected a SHA-256 digest");
-const campaignCmd = <A extends string, P extends z.ZodType & z.ZodObject<{ campaignId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, OUTREACH_CAMPAIGN_TARGET, p, "campaignId");
-const mailboxCmd = <A extends string, P extends z.ZodType & z.ZodObject<{ mailboxId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, OUTREACH_MAILBOX_TARGET, p, "mailboxId");
+const campaignCmd = targetCmd(OUTREACH_CAMPAIGN_TARGET, "campaignId");
+const mailboxCmd = targetCmd(OUTREACH_MAILBOX_TARGET, "mailboxId");
 
 export const createOutreachCampaignRequestSchema = obj(campaignFields);
 export const createOutreachCampaignInputSchema = obj({ campaignId: idSchema, ...campaignFields });

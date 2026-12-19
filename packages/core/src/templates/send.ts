@@ -8,9 +8,9 @@ import {
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
-import { agentActorId, gate, loadControls, readGlobalKilled, type AgentControls } from "../agents/controls.js";
+import { agentActorId, contactConsentSql, gate, loadControls, readGlobalKilled, type AgentControls } from "../agents/controls.js";
 import { closeRunIfOpen, insertAgentRun } from "../agents/handlers.js";
-import { loadRun } from "../agents/records.js";
+import { loadRun, loadRunWithDecisions } from "../agents/records.js";
 import {
   DAY_MS, HOUR_MS, countSince, isUnique, qOne, qRows, recordSkip, requireOpenRun, resolveNewDecision, resolveRun,
 } from "../agents/shared.js";
@@ -100,20 +100,11 @@ export interface ContactFacts {
 export async function computeKindValues(
   tx: Transaction, tid: string, kind: TemplatedKind, b: BookingFact, s: TemplatedSettings, bookingLink: string | null,
 ) {
+  const src = (ch: "email" | "sms") =>
+    `(SELECT k.source FROM crm_contact_consent k WHERE k.tenant_id=c.tenant_id AND k.contact_id=c.id AND k.channel='${ch}') AS source_${ch}`;
   const contact = await qOne<ContactFacts>(tx,
     `SELECT c.display_name, c.normalized_email AS email, c.e164_phone AS phone,
-       EXISTS (SELECT 1 FROM suppressions s WHERE s.tenant_id=c.tenant_id AND s.channel='email'
-         AND s.address=c.normalized_email) AS suppressed_email,
-       EXISTS (SELECT 1 FROM suppressions s WHERE s.tenant_id=c.tenant_id AND s.channel='sms'
-         AND s.address=c.e164_phone) AS suppressed_sms,
-       (SELECT k.status::text FROM crm_contact_consent k WHERE k.tenant_id=c.tenant_id
-         AND k.contact_id=c.id AND k.channel='email') AS consent_email,
-       (SELECT k.status::text FROM crm_contact_consent k WHERE k.tenant_id=c.tenant_id
-         AND k.contact_id=c.id AND k.channel='sms') AS consent_sms,
-       (SELECT k.source FROM crm_contact_consent k WHERE k.tenant_id=c.tenant_id
-         AND k.contact_id=c.id AND k.channel='email') AS source_email,
-       (SELECT k.source FROM crm_contact_consent k WHERE k.tenant_id=c.tenant_id
-         AND k.contact_id=c.id AND k.channel='sms') AS source_sms
+       ${contactConsentSql("email")}, ${contactConsentSql("sms")}, ${src("email")}, ${src("sms")}
        FROM crm_contacts c WHERE c.tenant_id=$1 AND c.id=$2`, [tid, b.contactId]);
   if (!contact) return null;
   const businessName = (await qOne<{ name: string }>(tx, "SELECT name FROM tenants WHERE tenant_id=$1", [tid]))?.name ?? "";
@@ -151,13 +142,8 @@ export const loadKindDecision = async (tx: Transaction, tid: string, id: string)
   const r = await qOne<DecisionRow>(tx, `SELECT ${DEC_COLS} FROM agent_decisions WHERE tenant_id=$1 AND id=$2`, [tid, id]);
   return r ? mapDec(r) : null;
 };
-export async function loadKindRunDetail(tx: Transaction, tid: string, runId: string, kind: TemplatedKind) {
-  const run = await loadRun(tx, tid, runId);
-  if (!run || run.agent !== kind) return null;
-  const decisions = (await qRows<DecisionRow>(tx,
-    `SELECT ${DEC_COLS} FROM agent_decisions WHERE tenant_id=$1 AND run_id=$2 ORDER BY created_at, id`, [tid, runId])).map(mapDec);
-  return { ...run, decisions };
-}
+export const loadKindRunDetail = (tx: Transaction, tid: string, runId: string, kind: TemplatedKind) =>
+  loadRunWithDecisions(tx, tid, runId, kind, "agent_decisions", DEC_COLS, mapDec);
 export type KindRunDetail = NonNullable<Awaited<ReturnType<typeof loadKindRunDetail>>>;
 
 export const STOP_REASONS: ReadonlySet<string> = new Set(["global_killed", "disabled", "tenant_killed", "quiet_hours", "daily_cap"]);
@@ -174,39 +160,37 @@ const skipKind = (
   [tid, i.decisionId, i.runId, i.agentKind, i.bookingId, i.contactId, reason, now],
   (t) => loadKindDecision(t, tid, i.decisionId),
   "agent.kind.skipped", { runId: i.runId, decisionId: i.decisionId, agentKind: i.agentKind, reason });
-
-const startKindRunHandler: ActionHandler = {
-  resolveTarget: (tx, t) => resolveRun(tx, t, loadRun, "The run ID is already in use"),
-  async handle({ tx, command, binding, now }) {
-    const { payload: p } = parseOrFail(startKindRunCommandSchema, command);
-    requireKindActor(binding.tenantId, binding.actorId, p.agentKind);
+const kindAction = <P extends { agentKind: TemplatedKind }>(
+  resolveTarget: ActionHandler["resolveTarget"],
+  schema: Parameters<typeof parseOrFail<{ payload: P }>>[0],
+  run: (ctx: Parameters<ActionHandler["handle"]>[0], p: P) => ReturnType<ActionHandler["handle"]>,
+): ActionHandler => ({
+  resolveTarget,
+  handle: (ctx) => {
+    const { payload: p } = parseOrFail(schema, ctx.command);
+    requireKindActor(ctx.binding.tenantId, ctx.binding.actorId, p.agentKind);
+    return run(ctx, p);
+  },
+});
+const startKindRunHandler = kindAction((tx, t) => resolveRun(tx, t, loadRun, "The run ID is already in use"),
+  startKindRunCommandSchema, async ({ tx, binding, now }, p) => {
     const controls = await loadControls(tx, binding.tenantId, false, p.agentKind);
-    let stop = gate(controls, await readGlobalKilled(tx, false), now);
-    if (!stop && (await queuedToday(tx, binding.tenantId, p.agentKind, now)) >= templatedSettings(controls, p.agentKind).maxSendsPerDay)
-      stop = "daily_cap";
+    const stop = gate(controls, await readGlobalKilled(tx, false), now)
+      ?? ((await queuedToday(tx, binding.tenantId, p.agentKind, now)) >= templatedSettings(controls, p.agentKind).maxSendsPerDay
+        ? "daily_cap" : null);
     return insertAgentRun(tx, binding.tenantId, p.agentKind, p, stop, now);
-  },
-};
-const finishKindRunHandler: ActionHandler = {
-  resolveTarget: (tx, t) => resolveRun(tx, t, loadRun),
-  async handle({ tx, command, binding, now }) {
-    const { payload: p } = parseOrFail(finishKindRunCommandSchema, command);
-    requireKindActor(binding.tenantId, binding.actorId, p.agentKind);
-    return { result: (await closeRunIfOpen(tx, binding.tenantId, p.runId, p.agentKind, p.stopReason, now)).result as FollowUpRun };
-  },
-};
-const skipKindHandler: ActionHandler = {
-  resolveTarget: resolveNewKindDecision,
-  async handle({ tx, command, binding, now }) {
-    const { payload: p } = parseOrFail(skipKindCommandSchema, command);
-    requireKindActor(binding.tenantId, binding.actorId, p.agentKind);
-    await requireOpenRun(tx, binding.tenantId, p.runId, p.agentKind, "agent_decisions");
-    await lockBookingRow(tx, binding.tenantId, p.bookingId);
-    const b = await loadBookingFact(tx, binding.tenantId, p.bookingId, p.agentKind);
-    if (!b || b.contactId !== p.contactId) throw new Conflict("Not a candidate", { reason: "not_a_candidate" });
-    return skipKind(tx, binding.tenantId, p.reason, now, p);
-  },
-};
+  });
+const finishKindRunHandler = kindAction((tx, t) => resolveRun(tx, t, loadRun), finishKindRunCommandSchema,
+  async ({ tx, binding, now }, p) => ({
+    result: (await closeRunIfOpen(tx, binding.tenantId, p.runId, p.agentKind, p.stopReason, now)).result as FollowUpRun,
+  }));
+const skipKindHandler = kindAction(resolveNewKindDecision, skipKindCommandSchema, async ({ tx, binding, now }, p) => {
+  await requireOpenRun(tx, binding.tenantId, p.runId, p.agentKind, "agent_decisions");
+  await lockBookingRow(tx, binding.tenantId, p.bookingId);
+  const b = await loadBookingFact(tx, binding.tenantId, p.bookingId, p.agentKind);
+  if (!b || b.contactId !== p.contactId) throw new Conflict("Not a candidate", { reason: "not_a_candidate" });
+  return skipKind(tx, binding.tenantId, p.reason, now, p);
+});
 
 type QueuePayload = ReturnType<typeof reminderQueueCommandSchema.parse>["payload"];
 /** G-19, G-20, A-15, A-16: lock global -> settings -> run -> booking_contacts -> booking -> approval -> template -> revision. */
@@ -239,37 +223,30 @@ function queueHandler(kind: TemplatedKind, parsePayload: (c: Parameters<ActionHa
       if (!inWin) throw new Conflict("Not a candidate", { reason: "not_a_candidate" });
       if (await qOne(tx, "SELECT 1 FROM agent_decisions WHERE tenant_id=$1 AND agent_kind=$2 AND subject_id=$3 AND outcome='queued'",
         [tid, kind, p.bookingId])) throw new Conflict("A message is already queued for this booking", { reason: "already_queued" });
-
       const linkFn = (config as TemplatedKindConfig | undefined)?.bookingLink;
       const computed = await computeKindValues(tx, tid, kind, b, s, typeof linkFn === "function" ? await linkFn(tx, tid) : null);
       if (!computed) throw new TenantDenied();
       const { contact, values } = computed;
       if (Object.keys(p.values).length !== Object.keys(values).length || !Object.entries(values).every(([k, v]) => p.values[k] === v))
         throw new Conflict("The values changed", { reason: "values_changed" });
-      const email = rev.channel === "email";
-      const dest = email ? usableEmail(contact.email) : contact.phone;
+      const email = rev.channel === "email", dest = email ? usableEmail(contact.email) : contact.phone;
       if ((p.destination ?? null) !== dest) throw new Conflict("The customer's address changed", { reason: "destination_changed" });
       if (!dest) return skipKind(tx, tid, "no_address", now, ref);
-      const blk = consentBlock({
-        channel: rev.channel, purpose: rev.purpose,
-        consent: email ? contact.consent_email : contact.consent_sms,
-        source: email ? contact.source_email : contact.source_sms,
-        suppressed: email ? contact.suppressed_email : contact.suppressed_sms,
-      });
+      const blk = consentBlock({ channel: rev.channel, purpose: rev.purpose,
+        consent: email ? contact.consent_email : contact.consent_sms, source: email ? contact.source_email : contact.source_sms,
+        suppressed: email ? contact.suppressed_email : contact.suppressed_sms });
       if (blk === "suppressed" || blk === "consent_denied" || blk === "consent_missing") return skipKind(tx, tid, blk, now, ref);
-      if (kind === "review_request" && await qOne(tx,
-        "SELECT 1 FROM agent_decisions WHERE tenant_id=$1 AND agent_kind=$2 AND contact_id=$3 AND outcome='queued' AND created_at > $4 LIMIT 1",
-        [tid, kind, p.contactId, new Date(now.getTime() - s.contactWindowDays * DAY_MS)])) return skipKind(tx, tid, "contact_cap", now, ref);
+      if (kind === "review_request" && await qOne(tx, "SELECT 1 FROM agent_decisions WHERE tenant_id=$1 AND agent_kind=$2" +
+        " AND contact_id=$3 AND outcome='queued' AND created_at > $4 LIMIT 1",
+      [tid, kind, p.contactId, new Date(now.getTime() - s.contactWindowDays * DAY_MS)])) return skipKind(tx, tid, "contact_cap", now, ref);
       if (rev.variables.some((n) => (n === "booking_link" || n === "review_link") && values[n] === ""))
         return skipKind(tx, tid, "no_link", now, ref);
-
       const content = renderedContent(rev, values);
       const send = parseOrFail(messageSendRequestedSchema, { messageId: p.messageId, contactId: p.contactId,
         channel: rev.channel, purpose: rev.purpose, subject: content.subject, body: content.body, destination: dest });
-      await tx.query(
-        `INSERT INTO agent_decisions (tenant_id, id, run_id, agent_kind, subject_type, subject_id, contact_id,
-           outcome, message_id, approval_id, created_at) VALUES ($1,$2,$3,$4,'booking',$5,$6,'queued',$7,$8,$9)`,
-        [tid, p.decisionId, p.runId, kind, p.bookingId, p.contactId, p.messageId, p.standingApprovalId, now]);
+      await tx.query(`INSERT INTO agent_decisions (tenant_id, id, run_id, agent_kind, subject_type, subject_id, contact_id,
+          outcome, message_id, approval_id, created_at) VALUES ($1,$2,$3,$4,'booking',$5,$6,'queued',$7,$8,$9)`,
+      [tid, p.decisionId, p.runId, kind, p.bookingId, p.contactId, p.messageId, p.standingApprovalId, now]);
       return { result: (await loadKindDecision(tx, tid, p.decisionId))!, event: { type: MESSAGE_SEND_REQUESTED, payload: { ...send } } };
     },
     mapError: (err) => isUnique(err, "agent_decisions_one_message")

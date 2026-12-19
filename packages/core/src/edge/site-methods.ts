@@ -2,20 +2,21 @@
 import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { assertSitePublishRoom } from "../billing/plan-gate.js";
+import { asObj, qFirst } from "../common.js";
 import { assertImagesApproved } from "../images/gate.js";
 import {
   activateSiteRelease, createBlobReader, getRelease, getSite, listReleases, publishSiteRelease, putSiteBlob,
   storeReleaseFiles, syncSiteEdge, verifyCompiledSite, type ProjectOptions, type VerifiedRelease,
 } from "../sites/index.js";
-import { timeBudget, withinBudget } from "./dispatch-util.js";
+import { parseId, parseInput, timeBudget, withinBudget } from "./dispatch-util.js";
 import { SiteStoreUnavailable } from "./errors.js";
 import { derivedId } from "./ids.js";
-import { parseInput, type EdgeDependencies } from "./session.js";
+import type { EdgeDependencies } from "./session.js";
 
 const SITE_SYNC_TIMEOUT_MS = 5_000, SITE_SYNC_MARGIN_MS = 1_000;
 function recordedRelease(earlier: { action_type: string; payload: unknown }, siteId: string): VerifiedRelease | null {
-  const p = earlier.payload as { siteId?: unknown; entry?: unknown; digest?: unknown; files?: unknown };
-  if (earlier.action_type !== "site.release.publish" || p.siteId !== siteId) return null;
+  const p = asObj(earlier.payload);
+  if (earlier.action_type !== "site.release.publish" || p?.siteId !== siteId) return null;
   const entry = C.sitePathSchema.safeParse(p.entry), digest = C.sha256HexSchema.safeParse(p.digest);
   const files = C.siteFilesSchema.safeParse(p.files);
   return entry.success && digest.success && files.success
@@ -38,11 +39,11 @@ export interface SiteMethodsHost {
 export function createSiteMethods(host: SiteMethodsHost) {
   const { deps, tenantId, read } = host;
   const requireSites = () => { if (!deps.sites) throw new C.NotFound(); return deps.sites; };
-  const siteCtx = (raw: unknown) => ({ sites: requireSites(), id: parseInput(C.uuidSchema, raw, "site ID") });
+  const siteCtx = (raw: unknown) => ({ sites: requireSites(), id: parseId(raw, "site ID") });
   const syncSite = (sites: NonNullable<EdgeDependencies["sites"]>, siteId: string, opts?: ProjectOptions) => {
     const budget = timeBudget(deps.timeLeft, sites.syncTimeoutMs ?? SITE_SYNC_TIMEOUT_MS, SITE_SYNC_MARGIN_MS);
-    if (budget <= 0) return Promise.resolve<C.SiteEdgeStatus>("pending");
-    return withinBudget(syncSiteEdge(deps.db, sites.store, tenantId, siteId, host.syncAuthorize(siteId), opts), budget, "pending");
+    return budget <= 0 ? Promise.resolve<C.SiteEdgeStatus>("pending")
+      : withinBudget(syncSiteEdge(deps.db, sites.store, tenantId, siteId, host.syncAuthorize(siteId), opts), budget, "pending");
   };
   const syncAfter = (sites: NonNullable<EdgeDependencies["sites"]>, siteId: string, opts?: ProjectOptions) =>
     syncSite(sites, siteId, opts).catch(() => "pending" as const);
@@ -56,23 +57,19 @@ export function createSiteMethods(host: SiteMethodsHost) {
       return { items: await read(id, (tx) => listReleases(tx, tenantId, id)) };
     },
     getSiteRelease: (siteId: unknown, releaseId: unknown) => {
-      const { id } = siteCtx(siteId);
-      const release = parseInput(C.uuidSchema, releaseId, "release ID");
+      const { id } = siteCtx(siteId), release = parseId(releaseId, "release ID");
       return read(id, (tx) => getRelease(tx, tenantId, id, release));
     },
     /** Compile, store files, dispatch release, project to edge; retries reuse stored release without compiling. */
     async publishSite(siteId: unknown, body: unknown, key: unknown, bodySchema: BodySchema = C.publishSiteRequestSchema) {
-      const { sites, id } = siteCtx(siteId);
-      const req = parseInput(bodySchema, body), rest = host.envelope(key, id);
+      const { sites, id } = siteCtx(siteId), req = parseInput(bodySchema, body), rest = host.envelope(key, id);
       const recorded = await read(id, async (tx) => {
         const site = await getSite(tx, tenantId, id);
-        const earlier = (await tx.query<{ action_type: string; payload: unknown }>(
-          "SELECT action_type, payload FROM actions WHERE tenant_id=$1 AND idempotency_key=$2",
-          [tenantId, rest.idempotencyKey])).rows[0];
+        const earlier = await qFirst<{ action_type: string; payload: unknown }>(tx,
+          "SELECT action_type, payload FROM actions WHERE tenant_id=$1 AND idempotency_key=$2", [tenantId, rest.idempotencyKey]);
         if (!earlier && req.expectedCurrentReleaseId !== undefined && site.currentReleaseId !== req.expectedCurrentReleaseId)
           throw new C.Conflict("Another release went live since this edit started", { reason: "stale_release" });
-        if (!earlier) await assertSitePublishRoom(tx, tenantId, new Date(deps.clock.now().getTime()));
-        if (earlier === undefined) return null;
+        if (!earlier) { await assertSitePublishRoom(tx, tenantId, new Date(deps.clock.now().getTime())); return null; }
         const release = recordedRelease(earlier, id);
         if (!release) throw new C.IdempotencyConflict();
         return release;
@@ -83,19 +80,16 @@ export function createSiteMethods(host: SiteMethodsHost) {
         .catch((cause: unknown) => { throw new SiteStoreUnavailable({ cause }); });
       const output = await publishSiteRelease({
         actionType: "site.release.publish", ...rest,
-        payload: {
-          siteId: id, releaseId: derivedId(tenantId, rest.idempotencyKey, "site_release"), spec: req.spec,
+        payload: { siteId: id, releaseId: derivedId(tenantId, rest.idempotencyKey, "site_release"), spec: req.spec,
           entry: release.entry, digest: release.digest, files: [...release.files],
-          ...(req.expectedCurrentReleaseId !== undefined ? { expectedCurrentReleaseId: req.expectedCurrentReleaseId } : {}),
-        },
+          ...(req.expectedCurrentReleaseId !== undefined ? { expectedCurrentReleaseId: req.expectedCurrentReleaseId } : {}) },
       }, { dispatch: host.dispatch });
       return { ...output, edge: await syncAfter(sites, id, verifiedBlobs ? { verifiedBlobs } : {}) };
     },
     async previewSite(siteId: unknown, body: unknown, bodySchema: BodySchema = C.publishSiteRequestSchema) {
       const { sites, id } = siteCtx(siteId), req = parseInput(bodySchema, body);
       await read(id, (tx) => getSite(tx, tenantId, id));
-      const release = await compile(sites, req.spec);
-      const entry = release.files.find((f) => f.path === release.entry)!;
+      const release = await compile(sites, req.spec), entry = release.files.find((f) => f.path === release.entry)!;
       const entryHtml = entry.mediaType.startsWith("text/html") && entry.bytes <= C.SITE_PREVIEW_HTML_BYTES
         ? new TextDecoder("utf-8", { fatal: false }).decode(release.bytes.get(entry.path)) : null;
       return { entry: release.entry, digest: release.digest, files: [...release.files], entryHtml };
@@ -106,8 +100,7 @@ export function createSiteMethods(host: SiteMethodsHost) {
       return putSiteBlob(sites.store, tenantId, sha256, bytes);
     },
     async activateSiteRelease(siteId: unknown, releaseId: unknown, body: unknown, key: unknown) {
-      const { sites, id } = siteCtx(siteId);
-      const release = parseInput(C.uuidSchema, releaseId, "release ID");
+      const { sites, id } = siteCtx(siteId), release = parseId(releaseId, "release ID");
       const req = parseInput(C.activateSiteReleaseRequestSchema, body);
       const output = await activateSiteRelease({
         actionType: "site.release.activate", ...host.envelope(key, id),

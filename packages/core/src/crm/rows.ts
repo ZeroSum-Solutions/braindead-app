@@ -5,37 +5,29 @@ import {
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
+import { pgErrCode as pgCode, pgErrConstraint as pgConstraint, qAll as all, qFirst as one, qHit as hasRow } from "../common.js";
 
-interface SafeParser<T> {
-  safeParse(value: unknown): { success: true; data: T } | { success: false; error: { message: string } };
-}
+export { all, hasRow, one, pgCode, pgConstraint };
+type SafeParser<T> = { safeParse(v: unknown): { success: true; data: T } | { success: false; error: { message: string } } };
 /** Feature handlers map schema failures to ValidationFailed (C-4). */
-export function parseOrFail<T>(schema: SafeParser<T>, value: unknown): T {
-  const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new ValidationFailed(parsed.error.message);
-  return parsed.data;
-}
-
+export const parseOrFail = <T>(schema: SafeParser<T>, value: unknown): T => {
+  const p = schema.safeParse(value);
+  if (!p.success) throw new ValidationFailed(p.error.message);
+  return p.data;
+};
 export interface WriteContext { readonly dispatch: (command: ActionCommand) => Promise<ActionResult> }
 /** Parse once, dispatch once through the shared dispatcher, validate output (C-17). */
 export const dispatchWith = <Cmd, Out>(cmdSchema: SafeParser<ActionCommand>, outSchema: SafeParser<Out>) =>
-  async (command: Cmd, ctx: WriteContext): Promise<Out> =>
-    parseOrFail(outSchema, await ctx.dispatch(parseOrFail(cmdSchema, command)));
-
+  async (command: Cmd, ctx: WriteContext): Promise<Out> => parseOrFail(outSchema, await ctx.dispatch(parseOrFail(cmdSchema, command)));
 type HandleCtx = Parameters<ActionHandler["handle"]>[0];
 export const actionHandler = <P>(
-  resolveTarget: ActionHandler["resolveTarget"],
-  schema: SafeParser<{ payload: P }>,
+  resolveTarget: ActionHandler["resolveTarget"], schema: SafeParser<{ payload: P }>,
   run: (ctx: HandleCtx & { payload: P }) => ReturnType<ActionHandler["handle"]>,
   extra?: Partial<Pick<ActionHandler, "mapError" | "upgradeStoredResult">>,
 ): ActionHandler => ({
   resolveTarget, ...extra,
-  handle: async (ctx) => {
-    clockInstant(ctx.now);
-    return run({ ...ctx, payload: parseOrFail(schema, ctx.command).payload });
-  },
+  handle: async (ctx) => { clockInstant(ctx.now); return run({ ...ctx, payload: parseOrFail(schema, ctx.command).payload }); },
 });
-
 /** Check before writing: outside UTC years 0001..9999 Postgres cannot store timestamps exactly. */
 export function clockInstant(now: Date): string {
   const instant = Number.isFinite(now.getTime()) ? now.toISOString() : "";
@@ -43,88 +35,57 @@ export function clockInstant(now: Date): string {
     throw new ValidationFailed("Clock returned an instant outside UTC years 0001 through 9999");
   return instant;
 }
-
 type IdEntity = "contact" | "deal" | "stage" | "member" | "approval" | "source record" | "reply" | "calendar connection";
 export const idInUse = (type: IdEntity): Conflict => new Conflict(`The ${type} ID is already in use`, { reason: "id_in_use" });
 export const stageArchived = (msg = "The stage is archived") => new Conflict(msg, { reason: "stage_archived" });
-export const pgCode = (e: unknown): string | undefined =>
-  typeof e === "object" && e !== null && "code" in e ? String(e.code) : undefined;
-export const pgConstraint = (e: unknown): string | undefined =>
-  typeof e === "object" && e !== null && "constraint" in e && typeof e.constraint === "string" ? e.constraint : undefined;
-
-export const all = async <T extends object>(tx: Transaction, sql: string, params: unknown[] = []): Promise<T[]> =>
-  (await tx.query<T>(sql, params)).rows;
-export const one = async <T extends object>(tx: Transaction, sql: string, params: unknown[] = []): Promise<T | undefined> =>
-  (await tx.query<T>(sql, params)).rows[0];
-export const rowOwned = async (tx: Transaction, sql: string, params: unknown[]): Promise<boolean> =>
-  (await tx.query(sql, params)).rowCount === 1;
-export const hasRow = async (tx: Transaction, sql: string, params: unknown[]): Promise<boolean> =>
-  ((await tx.query(sql, params)).rowCount ?? 0) > 0;
-export const countRows = async (tx: Transaction, sql: string, params: unknown[]): Promise<number> =>
+export const rowOwned = async (tx: Transaction, sql: string, params: readonly unknown[]): Promise<boolean> =>
+  (await tx.query(sql, [...params])).rowCount === 1;
+export const countRows = async (tx: Transaction, sql: string, params: readonly unknown[]): Promise<number> =>
   Number((await one<{ n: string }>(tx, sql, params))!.n);
 export const tenantVisible = (tx: Transaction, tenantId: string): Promise<boolean> =>
   rowOwned(tx, "SELECT 1 FROM tenants WHERE tenant_id=$1", [tenantId]);
-
-export const lockKey = (tx: Transaction, key: string) =>
-  tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [key]);
+export const lockKey = (tx: Transaction, key: string) => tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [key]);
 /** Postgres uuid canonicalization keeps hashes identical across letter casings. */
 export const lockScoped = (tx: Transaction, prefix: string, tenantId: string, id: string) =>
   tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1 || ':' || $2::uuid::text || ':' || $3::uuid::text, 0))",
     [prefix, tenantId, id]);
-
 export async function withRetrySavepoint<T>(tx: Transaction, name: string, run: () => Promise<T>, max = 4): Promise<T> {
   for (let tries = 1; ; tries++) {
     await tx.query(`SAVEPOINT ${name}`);
-    try {
-      const value = await run();
-      await tx.query(`RELEASE SAVEPOINT ${name}`);
-      return value;
-    } catch (error) {
+    try { const v = await run(); await tx.query(`RELEASE SAVEPOINT ${name}`); return v; }
+    catch (error) {
       if (pgCode(error) !== "23505" || tries >= max) throw error;
       await tx.query(`ROLLBACK TO SAVEPOINT ${name}`);
     }
   }
 }
-
-export const ownedTarget = (table: string, type: Target["type"], wrongTypeMsg?: string): ActionHandler["resolveTarget"] =>
+const targetResolver = (table: string, type: Target["type"], idType: IdEntity | null, msg?: string): ActionHandler["resolveTarget"] =>
   async (tx, target) => {
-    if (target.type !== type) {
-      if (wrongTypeMsg) throw new ValidationFailed(wrongTypeMsg);
-      return null;
-    }
-    return await rowOwned(tx, `SELECT 1 FROM ${table} WHERE tenant_id=$1 AND id=$2`, [target.tenantId, target.id])
-      ? { tenantId: target.tenantId, type, id: target.id } : null;
+    if (target.type !== type) { if (msg) throw new ValidationFailed(msg); return null; }
+    if (idType === null)
+      return await rowOwned(tx, `SELECT 1 FROM ${table} WHERE tenant_id=$1 AND id=$2`, [target.tenantId, target.id])
+        ? { tenantId: target.tenantId, type, id: target.id } : null;
+    if (!(await tenantVisible(tx, target.tenantId))) return null;
+    if (await hasRow(tx, `SELECT 1 FROM ${table} WHERE tenant_id=$1 AND id=$2`, [target.tenantId, target.id])) throw idInUse(idType);
+    return { tenantId: target.tenantId, type, id: target.id };
   };
-export const createTarget = (
-  table: string, type: Target["type"], idType: IdEntity, wrongTypeMsg?: string,
-): ActionHandler["resolveTarget"] => async (tx, target) => {
-  if (target.type !== type) {
-    if (wrongTypeMsg) throw new ValidationFailed(wrongTypeMsg);
-    return null;
-  }
-  if (!(await tenantVisible(tx, target.tenantId))) return null;
-  if (await hasRow(tx, `SELECT 1 FROM ${table} WHERE tenant_id=$1 AND id=$2`, [target.tenantId, target.id]))
-    throw idInUse(idType);
-  return { tenantId: target.tenantId, type, id: target.id };
-};
-
+export const ownedTarget = (table: string, type: Target["type"], msg?: string) => targetResolver(table, type, null, msg);
+export const createTarget = (table: string, type: Target["type"], idType: IdEntity, msg?: string) =>
+  targetResolver(table, type, idType, msg);
 export async function updateDealCas<Row extends object>(
-  tx: Transaction, tenantId: string, dealId: string, setSql: string, extraWhere: string, cols: string, params: unknown[],
+  tx: Transaction, tenantId: string, dealId: string, setSql: string, extraWhere: string, cols: string, params: readonly unknown[],
 ): Promise<Row> {
-  const row = await one<Row>(tx,
-    `UPDATE crm_deals SET ${setSql}, revision=revision+1
-      WHERE tenant_id=$1 AND id=$2${extraWhere} AND revision < 9007199254740991 RETURNING ${cols}`,
-    [tenantId, dealId, ...params]);
+  const row = await one<Row>(tx, `UPDATE crm_deals SET ${setSql}, revision=revision+1
+      WHERE tenant_id=$1 AND id=$2${extraWhere} AND revision < 9007199254740991 RETURNING ${cols}`, [tenantId, dealId, ...params]);
   if (row) return row;
   const cur = await one<{ revision: string }>(tx,
     "SELECT revision::text AS revision FROM crm_deals WHERE tenant_id=$1 AND id=$2", [tenantId, dealId]);
   if (!cur) throw new TenantDenied();
   throw new Conflict("The deal revision changed", { reason: "stale_revision", currentRevision: Number(cur.revision) });
 }
-
 export const iso = (value: Date): string => value.toISOString();
 export async function loadChannelMap<R extends { channel: string }, V>(
-  tx: Transaction, ids: readonly string[], sql: string, params: unknown[], idOf: (r: R) => string, map: (r: R) => V,
+  tx: Transaction, ids: readonly string[], sql: string, params: readonly unknown[], idOf: (r: R) => string, map: (r: R) => V,
 ): Promise<Map<string, Map<string, V>>> {
   const out = new Map<string, Map<string, V>>();
   if (ids.length === 0) return out;
@@ -136,7 +97,6 @@ export async function loadChannelMap<R extends { channel: string }, V>(
   }
   return out;
 }
-
 export interface ContactRow {
   id: string; tenant_id: string; display_name: string | null;
   normalized_email: string | null; e164_phone: string | null; created_at: Date; updated_at: Date;
@@ -154,7 +114,6 @@ export const loadConsents = (tx: Transaction, tenantId: string, contactIds: read
     [tenantId, contactIds], (r) => r.contact_id, (r) => r);
 export const loadConsent = async (tx: Transaction, tenantId: string, contactId: string) =>
   (await loadConsents(tx, tenantId, [contactId])).get(contactId) ?? new Map<string, ConsentRow>();
-
 const evidence = (r: ConsentRow | undefined): ConsentEvidence | null =>
   r ? { status: r.status, source: r.source, recordedAt: iso(r.recorded_at) } : null;
 export const contactRecord = (r: ContactRow, consent: Map<string, ConsentRow>): ContactRecord => ({
@@ -162,7 +121,6 @@ export const contactRecord = (r: ContactRow, consent: Map<string, ConsentRow>): 
   consent: { email: evidence(consent.get("email")), sms: evidence(consent.get("sms")) },
   createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
 });
-
 export interface DealRow {
   id: string; tenant_id: string; contact_id: string; pipeline_id: string; stage_id: string;
   title: string; revision: string; created_at: Date; updated_at: Date;

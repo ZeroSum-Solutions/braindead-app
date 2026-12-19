@@ -8,7 +8,7 @@ import {
 import type { z } from "zod";
 import { ComposioError } from "./composio.js";
 import {
-  CONNECTOR_TIMEOUT_MS, ConnectorUnavailable, INVALID_BODY, createSignedRpcCaller, tryParseJson, type SignedPortConfig,
+  CONNECTOR_TIMEOUT_MS, ConnectorUnavailable, createSignedRpcCaller, dispatchRpc, type SignedPortConfig,
 } from "./shared.js";
 import { CONNECTOR_PATH_PREFIX, signConnectorRequest } from "./signing.js";
 import type { ConnectionsWorker } from "./worker.js";
@@ -34,24 +34,23 @@ export interface ConnectorPort {
 }
 
 type WorkerOps = Pick<ConnectionsWorker, "link" | "complete" | "cancel" | "run" | "disconnect">;
+const RPC = {
+  link: [connectorLinkRequestSchema, connectorLinkResponseSchema],
+  complete: [connectorCompleteRequestSchema, connectorCompleteResponseSchema],
+  cancel: [connectorCancelRequestSchema, connectorCancelResponseSchema],
+  run: [connectorRunRequestSchema, connectorRunResponseSchema],
+  disconnect: [connectorDisconnectRequestSchema, connectorDisconnectResponseSchema],
+} as const;
 const MAX_RESPONSE_BYTES = 256 * 1024;
-const OPS: Record<ConnectorOperation, { req: z.ZodType; call: (w: WorkerOps, d: never, s?: AbortSignal) => Promise<unknown> }> = {
-  link: { req: connectorLinkRequestSchema, call: (w, d, s) => w.link(d, s) },
-  complete: { req: connectorCompleteRequestSchema, call: (w, d, s) => w.complete(d, s) },
-  cancel: { req: connectorCancelRequestSchema, call: (w, d, s) => w.cancel(d, s) },
-  run: { req: connectorRunRequestSchema, call: (w, d, s) => w.run(d, s) },
-  disconnect: { req: connectorDisconnectRequestSchema, call: (w, d, s) => w.disconnect(d, s) },
-};
 
 export function createHttpConnectorPort(config: HttpConnectorPortConfig): ConnectorPort {
   const call = createSignedRpcCaller(config, CONNECTOR_PATH_PREFIX, MAX_RESPONSE_BYTES, signConnectorRequest);
+  const rpc = <K extends keyof typeof RPC>(op: K) => (r: z.infer<(typeof RPC)[K][0]>, s?: AbortSignal) =>
+    call(op, r, RPC[op][1] as unknown as z.ZodType<never>, s);
   return {
     link: (r, s) => call<ConnectorLinkResult>("link", r, connectorLinkResponseSchema, s,
       (h, out) => (out.outcome === "refused" && h.get(BEFORE_PROVIDER_HEADER) === "1" ? { ...out, beforeProvider: true as const } : out)),
-    complete: (r, s) => call("complete", r, connectorCompleteResponseSchema, s),
-    cancel: (r, s) => call("cancel", r, connectorCancelResponseSchema, s),
-    run: (r, s) => call("run", r, connectorRunResponseSchema, s),
-    disconnect: (r, s) => call("disconnect", r, connectorDisconnectResponseSchema, s),
+    complete: rpc("complete"), cancel: rpc("cancel"), run: rpc("run"), disconnect: rpc("disconnect"),
   };
 }
 export const createLocalConnectorPort = (w: WorkerOps): ConnectorPort => ({
@@ -64,16 +63,14 @@ export const isConnectorOperation = (v: string): v is ConnectorOperation => (CON
 export async function handleConnectorOperation(
   worker: WorkerOps, operation: ConnectorOperation, rawBody: string, signal?: AbortSignal,
 ): Promise<{ readonly status: 200 | 400 | 502; readonly body: unknown; readonly headers?: Readonly<Record<string, string>> }> {
-  const json = tryParseJson(rawBody);
-  const spec = OPS[operation];
-  const parsed = json.ok ? spec.req.safeParse(json.value) : null;
-  if (!parsed?.success) return INVALID_BODY;
   try {
-    if (operation === "link") {
-      const { beforeProvider, ...body } = await worker.link(parsed.data as ConnectorLinkRequest, signal);
-      return { status: 200, body, ...(beforeProvider === true ? { headers: { [BEFORE_PROVIDER_HEADER]: "1" } } : {}) };
-    }
-    return { status: 200, body: await spec.call(worker, parsed.data as never, signal) };
+    const out = await dispatchRpc(RPC[operation][0], async (d, s) => {
+      if (operation !== "link") return worker[operation](d, s);
+      return await worker.link(d, s);
+    }, rawBody, signal);
+    if (operation !== "link" || out.status !== 200) return out;
+    const { beforeProvider, ...body } = out.body as ConnectorLinkResult;
+    return { status: 200, body, ...(beforeProvider === true ? { headers: { [BEFORE_PROVIDER_HEADER]: "1" } } : {}) };
   } catch (error) {
     if (error instanceof ComposioError) return { status: 502, body: { error: "provider_unavailable" } };
     throw error;

@@ -11,8 +11,10 @@ export interface CronAlerts {
   notifyOpen(job: string, run?: CronRun): Promise<void>;
 }
 const MAX_ERROR_LENGTH = 500, MIN_SEND_MS = 400;
+export const safeCall = (fn: () => void) => { try { fn(); } catch { /* last resort */ } };
 export const ALERT_CAP_MS = 3_000, FUNCTION_MS = 30_000, ANSWER_RESERVE_MS = 1_500;
 export const startCronRun = (clock: { now(): Date }): CronRun => ({ startedAt: clock.now(), startedMonotonicMs: performance.now() });
+export const cronMsLeft = (run: CronRun, now = performance.now()) => FUNCTION_MS - ANSWER_RESERVE_MS - (now - run.startedMonotonicMs);
 
 const REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
   [/[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>"],
@@ -57,32 +59,24 @@ export function createCronAlerts(deps: {
   readonly service: ServiceRun; readonly clock: { now(): Date }; readonly report?: (message: string, error: unknown) => void;
   readonly notify?: CronAlertNotifier; readonly onPersisted?: () => void; readonly monotonicMs?: () => number; readonly capMs?: number;
 }): CronAlerts {
-  const monotonic = deps.monotonicMs ?? (() => performance.now());
-  const capMs = deps.capMs ?? ALERT_CAP_MS;
-  const report = (msg: string, err: unknown) => {
-    try { (deps.report ?? ((m, e) => console.error(m, e)))(msg, err); } catch { /* last resort */ }
-  };
-  const budgetFor = (run?: CronRun) =>
-    (run ? Math.min(capMs, FUNCTION_MS - ANSWER_RESERVE_MS - (monotonic() - run.startedMonotonicMs)) : capMs);
+  const monotonic = deps.monotonicMs ?? (() => performance.now()), capMs = deps.capMs ?? ALERT_CAP_MS;
+  const report = (msg: string, err: unknown) => safeCall(() => (deps.report ?? ((m, e) => console.error(m, e)))(msg, err));
   const bounded = <T>(ms: number, work: (tx: Transaction) => Promise<T>) => boundedService(deps.service, ms, work);
   const runGuarded = async (
-    job: string, run: CronRun | undefined, errLabel: string,
-    work: (total: number, began: number) => Promise<void>, onShort?: () => void,
+    job: string, run: CronRun | undefined, errLabel: string, work: (total: number, began: number) => Promise<void>, onShort?: () => void,
   ) => {
     try {
-      const began = monotonic(), total = budgetFor(run);
+      const began = monotonic(), total = run ? Math.min(capMs, cronMsLeft(run, began)) : capMs;
       if (total < 200) return onShort?.();
       await work(total, began);
     } catch (problem) { report(`Cron alert for ${job} ${errLabel}`, problem); }
   };
   async function sendAndMark(job: string, row: AlertRow, errorText: string, total: number, began: number) {
-    if (!deps.notify) return;
-    const sendMs = total - (monotonic() - began);
-    if (sendMs < MIN_SEND_MS) return;
+    const sendMs = deps.notify ? total - (monotonic() - began) : 0;
+    if (!deps.notify || sendMs < MIN_SEND_MS) return;
     const sent = await deps.notify({ job, openedAt: row.opened_at, failureCount: row.failure_count, error: errorText }, { timeoutMs: sendMs });
     const markMs = total - (monotonic() - began);
-    if (!sent || markMs < 200) return;
-    await bounded(markMs, (tx) => tx.query(
+    if (sent && markMs >= 200) await bounded(markMs, (tx) => tx.query(
       "UPDATE cron_alerts SET notified_at = clock_timestamp() WHERE job = $1 AND opened_at = $2::timestamptz AND notified_at IS NULL",
       [job, row.opened_at]));
   }
@@ -99,7 +93,7 @@ export function createCronAlerts(deps: {
            last_error = CASE WHEN EXCLUDED.last_failed_at >= cron_alerts.last_failed_at THEN EXCLUDED.last_error ELSE cron_alerts.last_error END,
            last_failed_at = GREATEST(cron_alerts.last_failed_at, EXCLUDED.last_failed_at), resolved_at = NULL
          RETURNING opened_at::text AS opened_at, failure_count, notified_at IS NOT NULL AS notified`, [job, text]))).rows[0];
-      if (row) { try { deps.onPersisted?.(); } catch { /* ignore hook failure */ } }
+      if (row) safeCall(() => deps.onPersisted?.());
       if (row && !row.notified) await sendAndMark(job, row, text, total, began);
     }, () => report(`Cron alert for ${job} not recorded`, "no time left in the function")),
     notifyOpen: (job, run) => runGuarded(job, run, "not mailed", async (total, began) => {

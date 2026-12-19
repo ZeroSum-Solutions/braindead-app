@@ -16,11 +16,9 @@ const badgeVariants = cva(
 );
 
 type BadgeProps = ComponentProps<"span"> & VariantProps<typeof badgeVariants> & { live?: boolean };
-export function Badge({ className, tone, live = false, children, ...props }: BadgeProps) {
-  return (
-    <span className={cn(badgeVariants({ tone }), className)} {...props}>
-      {live ? <span aria-hidden className="animate-live size-1.5 shrink-0 rounded-full bg-current" /> : null}
-      {children}
-    </span>
-  );
-}
+export const Badge = ({ className, tone, live = false, children, ...props }: BadgeProps) => (
+  <span className={cn(badgeVariants({ tone }), className)} {...props}>
+    {live ? <span aria-hidden className="animate-live size-1.5 shrink-0 rounded-full bg-current" /> : null}
+    {children}
+  </span>
+);

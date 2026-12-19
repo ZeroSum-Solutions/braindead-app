@@ -35,7 +35,6 @@ export class FakeGmail implements GmailPort {
   private readonly mailboxes = new Map<string, Mailbox>();
   private readonly tokens = new Map<string, string>();
   private counter = 0;
-
   constructor(private readonly clock: { now(): Date }) {}
   private next = (p: string) => `${p}${(this.counter += 1)}`;
   private box(address: string): Mailbox {
@@ -65,14 +64,12 @@ export class FakeGmail implements GmailPort {
     return box?.script.get(op)?.shift() ?? "accept";
   }
   private fail(outcome: FakeOutcome): never {
-    if (typeof outcome === "object") {
-      if (outcome.status === "invalid_grant") throw new GmailRequestFailed("invalid_grant", false, 400);
-      const reason = "reason" in outcome ? outcome.reason : null;
-      const lower = reason?.toLowerCase() ?? null;
-      throw new GmailRequestFailed(`google_${outcome.status}${lower ? `_${lower}` : ""}`,
-        outcome.status >= 500 || isRateLimitError(outcome.status, lower), outcome.status, reason);
-    }
-    throw new GmailRequestFailed("gmail_network", true);
+    if (typeof outcome !== "object") throw new GmailRequestFailed("gmail_network", true);
+    if (outcome.status === "invalid_grant") throw new GmailRequestFailed("invalid_grant", false, 400);
+    const reason = "reason" in outcome ? outcome.reason : null;
+    const lower = reason?.toLowerCase() ?? null;
+    throw new GmailRequestFailed(`google_${outcome.status}${lower ? `_${lower}` : ""}`,
+      outcome.status >= 500 || isRateLimitError(outcome.status, lower), outcome.status, reason);
   }
   private begin(token: string, op: FakeOp, opts?: GmailCallOptions, check = true) {
     if (opts?.signal?.aborted) throw new GmailRequestFailed("gmail_network", true);
@@ -94,7 +91,6 @@ export class FakeGmail implements GmailPort {
     return { id: msg.id, threadId: msg.threadId, labelIds: [...msg.labelIds],
       headers: Object.fromEntries(Object.entries(msg.headers).filter(([k]) => wanted.has(k))) };
   }
-
   readonly oauth = {
     refreshAccessToken: async (refreshToken: string) => {
       const box = [...this.mailboxes.values()].find((b) => b.refreshToken === refreshToken) ?? null;
@@ -102,16 +98,12 @@ export class FakeGmail implements GmailPort {
       if (!box) throw new GmailRequestFailed("invalid_grant", false, 400);
       if (outcome !== "accept") this.fail(outcome);
       const accessToken = `fake-access-${this.next("")}-${box.address}`;
-      this.tokens.set(accessToken, box.address);
-      this.accessTokens.push(accessToken);
+      this.tokens.set(accessToken, box.address); this.accessTokens.push(accessToken);
       return { accessToken, expiresInSeconds: 3600 };
     },
     revoke: async (refreshToken: string) => { this.revoked.push(refreshToken); },
   };
-
-  async send(
-    tok: string, input: { readonly raw: string; readonly threadId?: string }, opts?: GmailCallOptions,
-  ): Promise<GmailSendResult> {
+  async send(tok: string, input: { readonly raw: string; readonly threadId?: string }, opts?: GmailCallOptions): Promise<GmailSendResult> {
     const { box, outcome } = this.begin(tok, "send", opts, false);
     if (outcome !== "accept" && outcome !== "timeout_after") this.fail(outcome);
     const parsed = parseRawMessage(input.raw);
@@ -148,22 +140,17 @@ export class FakeGmail implements GmailPort {
     const after = [...box.messages.values()].filter((m) => m.historyId > start).sort((a, b) => a.historyId - b.historyId);
     const offset = input.pageToken === undefined ? 0 : Number(input.pageToken);
     const page = after.slice(offset, offset + box.historyPageSize);
-    return { messages: page.map(({ id, threadId, labelIds }) => ({ id, threadId, labelIds })),
-      historyId: String(box.historyId),
+    return { messages: page.map(({ id, threadId, labelIds }) => ({ id, threadId, labelIds })), historyId: String(box.historyId),
       nextPageToken: offset + box.historyPageSize < after.length ? String(offset + box.historyPageSize) : null };
   }
   async getProfile(tok: string, opts?: GmailCallOptions) {
     const { box } = this.begin(tok, "profile", opts);
     return { emailAddress: box.address, historyId: String(box.historyId) };
   }
-
   sentTo = (addr: string) => this.sent.filter((m) => m.to.toLowerCase() === addr.toLowerCase());
   sendCalls = () => this.calls.filter((c) => c.op === "send").length;
   currentHistoryId = (addr: string) => String(this.box(addr).historyId);
-  receive(
-    addr: string,
-    input: { from: string; subject?: string; threadId?: string; headers?: Record<string, string>; labels?: string[] },
-  ) {
+  receive(addr: string, input: { from: string; subject?: string; threadId?: string; headers?: Record<string, string>; labels?: string[] }) {
     const b = this.box(addr);
     const threadId = input.threadId !== undefined && b.threads.has(input.threadId) ? input.threadId : this.next("thr-");
     const msg = this.store(b, { threadId, labelIds: input.labels ?? ["INBOX"],

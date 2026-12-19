@@ -6,24 +6,21 @@ import { type ChangeEvent, type PointerEvent, type ReactNode, type SyntheticEven
 import { useReducedMotionLive } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
-export type KpiTileProps = {
-  label: string; value?: number; delta?: number; format?: (value: number) => string;
-  formatDelta?: (delta: number) => string; deltaLabel?: string; className?: string;
-  valueTestId?: string; testId?: string; trend?: readonly number[]; trendLabels?: readonly string[];
-  lowerIsBetter?: boolean; sparkline?: boolean; live?: boolean; scrub?: boolean; loading?: boolean;
-  decoration?: ReactNode; children?: ReactNode;
+type KpiTileProps = {
+  label: string; value?: number; delta?: number; format?: (value: number) => string; formatDelta?: (delta: number) => string;
+  deltaLabel?: string; className?: string; valueTestId?: string; testId?: string; trend?: readonly number[];
+  trendLabels?: readonly string[]; lowerIsBetter?: boolean; sparkline?: boolean; live?: boolean; scrub?: boolean;
+  loading?: boolean; decoration?: ReactNode; children?: ReactNode;
 };
 
-export function deltaTone(delta: number, lowerIsBetter = false) {
+function deltaTone(delta: number, lowerIsBetter = false) {
   const direction = delta > 0 ? "up" : delta < 0 ? "down" : "flat";
   const tone = (direction === "up") === lowerIsBetter ? "negative" : "positive";
   return { direction, tone: direction === "flat" ? "neutral" : tone } as const;
 }
 
 const TONES = {
-  negative: ["text-danger", "bg-danger-tint"],
-  neutral: ["text-muted", "bg-tray"],
-  positive: ["text-success", "bg-success-tint"],
+  negative: ["text-danger", "bg-danger-tint"], neutral: ["text-muted", "bg-tray"], positive: ["text-success", "bg-success-tint"],
 } as const;
 const DIR = { down: ["rotate-90", "Down"], flat: ["rotate-45", "No change"], up: ["rotate-0", "Up"] } as const;
 const [W, H, PAD] = [100, 40, 3];
@@ -55,9 +52,9 @@ function placePoints(trend: readonly number[], labels?: readonly string[]): Poin
 const spot = (p: Point) => ({ left: `${(p.x / W) * 100}%`, top: `${(p.y / H) * 100}%` });
 
 export function KpiTile({
-  label, value, format = decimal.format, delta, deltaLabel, lowerIsBetter = false, trend = [], trendLabels,
-  sparkline = true, live = false, scrub = true, decoration, loading = false, className,
-  formatDelta = (d) => `${Math.abs(d).toFixed(1)}%`, valueTestId, testId, children,
+  label, value, format = decimal.format, delta, deltaLabel, lowerIsBetter = false, trend = [], trendLabels, sparkline = true,
+  live = false, scrub = true, decoration, loading = false, className, formatDelta = (d) => `${Math.abs(d).toFixed(1)}%`,
+  valueTestId, testId, children,
 }: KpiTileProps) {
   const reduced = useReducedMotionLive();
   const id = useId();
@@ -81,8 +78,7 @@ export function KpiTile({
   const pick = useCallback((event: PointerEvent<SVGSVGElement>) => {
     const box = event.currentTarget.getBoundingClientRect();
     const x = ((event.clientX - box.left) / Math.max(box.width, 1)) * W;
-    const index = Math.round(((x - PAD) / (W - PAD * 2)) * last);
-    setActive(last < 1 ? null : Math.min(Math.max(index, 0), last));
+    setActive(last < 1 ? null : Math.min(Math.max(Math.round(((x - PAD) / (W - PAD * 2)) * last), 0), last));
   }, [last]);
   const letGo = useCallback((event: SyntheticEvent) => {
     const other = event.type === "blur" ? ":hover" : ":focus-within";
@@ -146,12 +142,11 @@ export function KpiTile({
                     d={`M${PAD} ${H / 2} H${W - PAD}`} vectorEffect="non-scaling-stroke" />
                 ) : (
                   <g clipPath={`url(#${id}-clip)`}>
-                    <motion.path animate={{ d: area }} fill={`url(#${id}-fill)`}
-                      initial={false} key={`a-${points.length}-${reduced}`} transition={t} />
-                    <motion.path animate={{ d: line }} data-slot="kpi-line" fill="none"
-                      initial={false} key={`l-${points.length}-${reduced}`} stroke="currentColor"
-                      strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
-                      transition={t} vectorEffect="non-scaling-stroke" />
+                    <motion.path animate={{ d: area }} fill={`url(#${id}-fill)`} initial={false}
+                      key={`a-${points.length}-${reduced}`} transition={t} />
+                    <motion.path animate={{ d: line }} data-slot="kpi-line" fill="none" initial={false}
+                      key={`l-${points.length}-${reduced}`} stroke="currentColor" strokeLinecap="round"
+                      strokeLinejoin="round" strokeWidth={2} transition={t} vectorEffect="non-scaling-stroke" />
                   </g>
                 )}
               </svg>

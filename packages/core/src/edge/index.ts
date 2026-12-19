@@ -1,22 +1,20 @@
 export {
-  ACTION_PERMISSIONS, PAYLOAD_PERMISSION_ACTIONS, approvedDispatch, bookingPageSnippets, createSession, directDispatch,
+  ACTION_PERMISSIONS, PAYLOAD_PERMISSION_ACTIONS, approvedDispatch, authenticate, bookingPageSnippets, createSession, directDispatch,
   memberAuthorize, memberDispatch, parseInput, trimTrailingSlashes,
   type EdgeDependencies, type Principal, type Session, type StoredImage,
 } from "./session.js";
 export { createEnrichmentSession, enrichmentActorId, type EnrichmentSession } from "./enrichment-session.js";
 export {
-  createOutreachOperator, createOutreachSession, outreachMailboxId, outreachOperatorActorId,
-  type OutreachOperator, type OutreachSession,
+  createOutreachOperator, createOutreachSession, outreachMailboxId, outreachOperatorActorId, type OutreachOperator, type OutreachSession,
 } from "./outreach-session.js";
 export { createManageSession, type ManageHandle, type ManageSession } from "./manage-session.js";
 export { createPublicSession, publicIntakeActorId, type PublicSession } from "./public-session.js";
 export {
-  DEFAULT_SMS_REPLIES, createInboundSmsSession, createUnsubscribeSession, inboundSmsActorId, unsubscribeActorId,
-  type InboundSmsReplies,
+  DEFAULT_SMS_REPLIES, createEmailFeedbackSession, createInboundSmsSession, createSmsStatusSession, createTwilioInboundSession,
+  createUnsubscribeSession, emailFeedbackActorId, inboundSmsActorId, smsStatusActorId, tenantSmsReplies, unsubscribeActorId,
+  type EmailFeedbackOutcome, type EmailFeedbackSession, type InboundSmsReplies, type InboundTextOutcome, type KeywordReplies,
+  type SmsStatusOutcome, type SmsStatusSession, type TwilioInboundSession,
 } from "./delivery-session.js";
-export {
-  createEmailFeedbackSession, emailFeedbackActorId, type EmailFeedbackOutcome, type EmailFeedbackSession,
-} from "./email-feedback-session.js";
 export {
   createInboundEmailSession, inboundEmailActorId, type InboundEmailOutcome, type InboundEmailSession,
   type InboundEmailSessionOptions, type InboundTenantOutcome,
@@ -25,10 +23,6 @@ export {
   createOAuthCallbackSession, googleConnectIdempotencyKey, type OAuthCallbackInput, type OAuthCallbackOutcome,
   type OAuthCallbackReason, type OAuthCallbackSession,
 } from "./oauth-callback-session.js";
-export {
-  createSmsStatusSession, createTwilioInboundSession, smsStatusActorId, tenantSmsReplies, type InboundTextOutcome,
-  type KeywordReplies, type SmsStatusOutcome, type SmsStatusSession, type TwilioInboundSession,
-} from "./sms-session.js";
 export {
   VOICE_LIMITS, createVoiceSession, voiceActorId, type VoiceCharge, type VoiceIncoming, type VoiceLimiter,
   type VoiceSession, type VoiceSessionOptions,
@@ -42,15 +36,12 @@ export {
 export {
   DEFAULT_CLOCK_SKEW_SECONDS, DEFAULT_MAX_TOKEN_LIFETIME_SECONDS, JWT_VERIFIERS, PLACEHOLDER_JWT_SECRET,
   createHs256Verifier, createJwksVerifier, createVerifierFromConfig, formatEnvIssues, jwtEnvSchema, jwtSecretSchema,
-  parseJwtEnv, secureUrlProblem, type JwtConfig, type JwtVerifierMethod, type SupabaseTokenOptions,
-  type TokenVerifier, type VerifiedToken,
+  parseJwtEnv, secureUrlProblem, type JwtConfig, type JwtVerifierMethod, type SupabaseTokenOptions, type TokenVerifier, type VerifiedToken,
 } from "./auth.js";
-export { authenticate } from "./authenticate.js";
 export {
   AuthUnavailable, DEFAULT_SESSION_CACHE_SECONDS, MAX_SESSION_CACHE_SECONDS, SESSION_CHECKS,
   createLocalStubSessionCheck, createSessionCheckFromConfig, createSupabaseSessionCheck, parseSessionCheckEnv,
-  sessionCheckEnvSchema, type SessionCheck, type SessionCheckConfig, type SessionCheckInput,
-  type SupabaseSessionCheckOptions,
+  sessionCheckEnvSchema, type SessionCheck, type SessionCheckConfig, type SessionCheckInput, type SupabaseSessionCheckOptions,
 } from "./session-check.js";
 export { derivedId } from "./ids.js";
 export { DatabaseUnavailable } from "@zs/db";

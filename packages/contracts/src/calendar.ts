@@ -27,7 +27,6 @@ export const disconnectCalendarCommandSchema = cmdSchema(
   CALENDAR_GOOGLE_DISCONNECT_ACTION, "calendar_connection", disconnectCalendarInputSchema,
 );
 export const calendarConnectionStatusSchema = z.enum(["active", "reauthorize", "disconnecting", "disconnected"]);
-export type CalendarConnectionStatus = z.infer<typeof calendarConnectionStatusSchema>;
 export const calendarConnectionSchema = obj({
   id: idSchema, provider: z.literal("google"), resourceId: idSchema, calendarId: z.string(),
   accountEmail: z.string().nullable(), status: calendarConnectionStatusSchema,

@@ -43,7 +43,6 @@ interface StoredRowView {
   proposed_payload: { proposed: CatalogFields | null; current: CatalogFields | null; changedFields: string[]; cells: string[] };
   page_no: number; bbox: Bbox; source_snippet: string; included: boolean;
 }
-
 const JOB_SELECT = `SELECT j.id, j.target_kind::text AS target_kind, j.source, j.filename, j.byte_length, j.page_count,
   j.status::text AS status, j.failure_reason, j.parser_version, j.diff_digest, j.created_at, j.finished_at,
   count(r.id) FILTER (WHERE r.diff_op='insert')::int AS n_insert, count(r.id) FILTER (WHERE r.diff_op='update')::int AS n_update,
@@ -56,19 +55,22 @@ const jobOf = (r: JobRow): IntakeJob => ({
   createdAt: iso(r.created_at), finishedAt: optIso(r.finished_at),
 });
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const uuidOr404 = (raw: string) => {
+  const id = uuidSchema.safeParse(raw);
+  if (!id.success) throw new NotFound();
+  return id.data;
+};
 const WORKER_ACTIONS = [CATALOG_INTAKE_RESULT_ACTION, CATALOG_INTAKE_FAIL_ACTION];
 
 export function createDocumentIntakeSession(deps: EdgeDependencies, config: DocumentIntakeConfig) {
-  const now = () => clockNow(deps.clock);
-  const platform = () => requirePlatform(deps.db, "document intake worker");
+  const now = () => clockNow(deps.clock), platform = () => requirePlatform(deps.db, "document intake worker");
   async function activeLease(jobId: string, token: string, allowSettled: boolean): Promise<Lease> {
     const found = await findLeaseRow<{
       tenant_id: string; attempts: number; status: string; file_sha256: string; lease_expires_at: Date | null;
     }>(deps, "document intake worker", "document_intake_jobs",
       "tenant_id, attempts, status::text AS status, file_sha256, lease_expires_at", jobId, token);
     if (!found) throw leaseLost();
-    const { row } = found;
-    const expired = row.lease_expires_at === null || row.lease_expires_at.getTime() <= now().getTime();
+    const { row } = found, expired = !row.lease_expires_at || row.lease_expires_at.getTime() <= now().getTime();
     if (row.status === "claimed" ? expired : !allowSettled) throw leaseLost();
     return { tenantId: row.tenant_id, jobId: found.id, attempt: row.attempts, status: row.status, fileSha256: row.file_sha256, expired };
   }
@@ -83,35 +85,28 @@ export function createDocumentIntakeSession(deps: EdgeDependencies, config: Docu
   return {
     forMember(principal: Principal) {
       const tenantId = uuidSchema.parse(principal.tenantId), actorId = uuidSchema.parse(principal.actorId);
-      const asOwner = memberTx(deps, tenantId, actorId, "publish");
-      const run = memberDispatch(deps, { tenantId, actorId });
+      const asOwner = memberTx(deps, tenantId, actorId, "publish"), run = memberDispatch(deps, { tenantId, actorId });
       const cmd = (actionType: string, jobId: string, key: string, payload: unknown) =>
         actionCommand(tenantId, actionType, DOCUMENT_INTAKE_JOB_TARGET, jobId, key, toJson(payload));
-
       async function readJob(jobId: string): Promise<IntakeJobDetail> {
-        const id = uuidSchema.safeParse(jobId);
-        if (!id.success) throw new NotFound();
+        const id = uuidOr404(jobId);
         const found = await asOwner(async (tx) => {
           const job = await one<JobRow>(tx,
-            `${JOB_SELECT} WHERE j.tenant_id=$1 AND j.id=$2 GROUP BY j.tenant_id, j.id`, [tenantId, id.data]);
+            `${JOB_SELECT} WHERE j.tenant_id=$1 AND j.id=$2 GROUP BY j.tenant_id, j.id`, [tenantId, id]);
           if (!job) return null;
           const rows = await many<StoredRowView>(tx,
             `SELECT id, row_index, diff_op::text AS diff_op, invalid_reason, existing_target_id, existing_revision,
                     proposed_payload, page_no, bbox, source_snippet, included
-               FROM document_intake_rows WHERE tenant_id=$1 AND job_id=$2 ORDER BY row_index`, [tenantId, id.data]);
+               FROM document_intake_rows WHERE tenant_id=$1 AND job_id=$2 ORDER BY row_index`, [tenantId, id]);
           return { job, rows };
         });
         if (!found) throw new NotFound();
-        return intakeJobDetailSchema.parse({
-          ...jobOf(found.job),
-          rows: found.rows.map((r): IntakeRow => ({
-            id: r.id, rowIndex: r.row_index, diffOp: r.diff_op, invalidReason: r.invalid_reason,
-            existingTargetId: r.existing_target_id, existingRevision: r.existing_revision,
-            ...r.proposed_payload, pageNo: r.page_no, bbox: r.bbox, sourceSnippet: r.source_snippet, included: r.included,
-          })),
-        });
+        return intakeJobDetailSchema.parse({ ...jobOf(found.job), rows: found.rows.map((r): IntakeRow => ({
+          id: r.id, rowIndex: r.row_index, diffOp: r.diff_op, invalidReason: r.invalid_reason,
+          existingTargetId: r.existing_target_id, existingRevision: r.existing_revision,
+          ...r.proposed_payload, pageNo: r.page_no, bbox: r.bbox, sourceSnippet: r.source_snippet, included: r.included,
+        })) });
       }
-
       return {
         async upload(input: UploadInput, rawKey: unknown): Promise<IntakeUploadResult> {
           await asOwner(async () => undefined);
@@ -119,8 +114,7 @@ export function createDocumentIntakeSession(deps: EdgeDependencies, config: Docu
           const filename = parseInput(filenameSchema, input.filename, "filename");
           if ((input.contentType ?? "").split(";")[0]!.trim().toLowerCase() !== "application/pdf")
             throw validationError("Invalid request", [{ path: ["contentType"], message: "Upload a PDF" }]);
-          if (input.bytes.byteLength > INTAKE_MAX_BYTES)
-            throw new Refused(413, "file_too_large", "The file is over 20 MiB");
+          if (input.bytes.byteLength > INTAKE_MAX_BYTES) throw new Refused(413, "file_too_large", "The file is over 20 MiB");
           if (input.bytes.byteLength < 5 || Buffer.from(input.bytes.subarray(0, 5)).toString("latin1") !== "%PDF-")
             throw validationError("Invalid request", [{ path: ["file"], message: "That file is not a PDF" }]);
           const fileSha256 = sha256(input.bytes), jobId = intakeJobId(tenantId, key);
@@ -142,38 +136,28 @@ export function createDocumentIntakeSession(deps: EdgeDependencies, config: Docu
         get: readJob,
         async proposeApply(jobId: string, body: unknown, key: unknown) {
           const request = parseInput(intakeApplyRequestSchema, body), detail = await readJob(jobId);
-          if (detail.status !== "review")
-            throw new Conflict("The job is not waiting for review", { reason: "intake_not_in_review" });
-          if (detail.diffDigest !== request.diffDigest)
-            throw new Conflict("The proposed changes changed", { reason: "intake_changed" });
-          const included = [...new Set(request.includedRowIds)].sort();
-          const byId = new Map(detail.rows.map((r) => [r.id, r]));
+          if (detail.status !== "review") throw new Conflict("The job is not waiting for review", { reason: "intake_not_in_review" });
+          if (detail.diffDigest !== request.diffDigest) throw new Conflict("The proposed changes changed", { reason: "intake_changed" });
+          const included = [...new Set(request.includedRowIds)].sort(), byId = new Map(detail.rows.map((r) => [r.id, r]));
           let inserts = 0, updates = 0;
           for (const id of included) {
             const row = byId.get(id);
-            if (!row)
-              throw validationError("Invalid request", [{ path: ["includedRowIds"], message: "A listed row is not part of this job" }]);
+            if (!row) throw validationError("Invalid request",
+              [{ path: ["includedRowIds"], message: "A listed row is not part of this job" }]);
             if (row.diffOp === "insert") inserts += 1;
             else if (row.diffOp === "update") updates += 1;
-            else {
-              throw validationError("Invalid request", [
-                { path: ["includedRowIds"], message: "Only new and changed rows can be applied" },
-              ]);
-            }
+            else throw validationError("Invalid request",
+              [{ path: ["includedRowIds"], message: "Only new and changed rows can be applied" }]);
           }
           const payload = intakeApplyPayloadSchema.parse({ jobId: detail.id, includedRowIds: included, diffDigest: detail.diffDigest });
           return createSession(deps, { tenantId, actorId }).requestApproval({
             action: { actionType: CATALOG_INTAKE_APPLY_ACTION, target: { type: DOCUMENT_INTAKE_JOB_TARGET, id: detail.id }, payload },
-            summary: `Add ${inserts} and change ${updates} catalog items from ${detail.filename}`.slice(0, 500),
-            expiresInMinutes: 24 * 60,
+            summary: `Add ${inserts} and change ${updates} catalog items from ${detail.filename}`.slice(0, 500), expiresInMinutes: 24 * 60,
           }, key);
         },
         async discard(jobId: string, rawKey: unknown): Promise<IntakeDiscardResult> {
-          const id = uuidSchema.safeParse(jobId);
-          if (!id.success) throw new NotFound();
-          const key = parseInput(idempotencyKeySchema, rawKey, "Idempotency-Key");
-          return (await run(cmd(CATALOG_INTAKE_DISCARD_ACTION, id.data, key, { jobId: id.data })))
-            .result as unknown as IntakeDiscardResult;
+          const id = uuidOr404(jobId), key = parseInput(idempotencyKeySchema, rawKey, "Idempotency-Key");
+          return (await run(cmd(CATALOG_INTAKE_DISCARD_ACTION, id, key, { jobId: id }))).result as unknown as IntakeDiscardResult;
         },
       };
     },
@@ -181,14 +165,13 @@ export function createDocumentIntakeSession(deps: EdgeDependencies, config: Docu
       async claim(): Promise<ClaimedIntakeJob | null> {
         const at = now(), stamp = iso(at);
         return platform()(async (tx) => {
-          await tx.query(
-            `UPDATE document_intake_jobs SET status='failed', failure_reason='worker_error', finished_at=$1
-              WHERE id IN (SELECT id FROM document_intake_jobs WHERE status='claimed' AND lease_expires_at <= $1
-                AND attempts >= $2 ORDER BY lease_expires_at, id LIMIT 20 FOR UPDATE SKIP LOCKED)`, [stamp, INTAKE_MAX_ATTEMPTS]);
+          await tx.query(`UPDATE document_intake_jobs SET status='failed', failure_reason='worker_error', finished_at=$1
+            WHERE id IN (SELECT id FROM document_intake_jobs WHERE status='claimed' AND lease_expires_at <= $1
+              AND attempts >= $2 ORDER BY lease_expires_at, id LIMIT 20 FOR UPDATE SKIP LOCKED)`, [stamp, INTAKE_MAX_ATTEMPTS]);
           const due = await one<{ tenant_id: string; id: string }>(tx,
             `SELECT tenant_id, id FROM document_intake_jobs WHERE status='queued'
-                OR (status='claimed' AND lease_expires_at <= $1 AND attempts < $2)
-              ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [stamp, INTAKE_MAX_ATTEMPTS]);
+               OR (status='claimed' AND lease_expires_at <= $1 AND attempts < $2)
+             ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED`, [stamp, INTAKE_MAX_ATTEMPTS]);
           if (!due) return null;
           const leaseToken = deps.generateId(), leaseExpiresAt = iso(new Date(at.getTime() + INTAKE_LEASE_MS));
           const row = (await one<{ tenant_id: string; id: string; attempts: number; file_sha256: string; byte_length: number }>(tx,
@@ -209,8 +192,7 @@ export function createDocumentIntakeSession(deps: EdgeDependencies, config: Docu
         return found;
       },
       async result(jobId: string, token: string, body: unknown): Promise<IntakeWorkerOutcome> {
-        const held = await activeLease(jobId, token, true);
-        const failure = intakeFailRequestSchema.safeParse(body);
+        const held = await activeLease(jobId, token, true), failure = intakeFailRequestSchema.safeParse(body);
         if (failure.success) return failJob(held, token, failure.data.reason);
         const parsed = doclingResultSchema.safeParse(body);
         if (!parsed.success) {
@@ -226,10 +208,8 @@ export function createDocumentIntakeSession(deps: EdgeDependencies, config: Docu
         return (await workerDispatch(held, CATALOG_INTAKE_RESULT_ACTION, `document-intake:${held.jobId}:${held.attempt}`,
           payload, { intakeResult: r })).result as unknown as IntakeWorkerOutcome;
       },
-      async fail(jobId: string, token: string, body: unknown): Promise<IntakeWorkerOutcome> {
-        const { reason } = parseInput(intakeFailRequestSchema, body);
-        return failJob(await activeLease(jobId, token, true), token, reason);
-      },
+      fail: async (jobId: string, token: string, body: unknown): Promise<IntakeWorkerOutcome> =>
+        failJob(await activeLease(jobId, token, true), token, parseInput(intakeFailRequestSchema, body).reason),
     },
     async sweepFiles(limit = 100): Promise<number> {
       const cutoff = iso(new Date(now().getTime() - INTAKE_FILE_RETENTION_MS));
@@ -238,8 +218,7 @@ export function createDocumentIntakeSession(deps: EdgeDependencies, config: Docu
           WHERE finished_at <= $1 AND file_deleted_at IS NULL ORDER BY finished_at, id LIMIT $2`, [cutoff, limit]));
       for (const job of due) {
         await config.store.delete(intakeFilePath(job.tenant_id, job.id, job.file_sha256));
-        await platform()((tx) => tx.query(
-          "UPDATE document_intake_jobs SET file_deleted_at=$3 WHERE tenant_id=$1 AND id=$2",
+        await platform()((tx) => tx.query("UPDATE document_intake_jobs SET file_deleted_at=$3 WHERE tenant_id=$1 AND id=$2",
           [job.tenant_id, job.id, iso(now())]));
       }
       return due.length;

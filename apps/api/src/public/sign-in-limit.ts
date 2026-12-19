@@ -12,8 +12,7 @@ import { RateLimited } from "./routes.js";
 
 export const SIGN_IN_LIMIT_PREFIX = "/public/v1/sign-in";
 export interface SignInLimitConfig {
-  readonly secrets: { readonly current: string; readonly previous?: string };
-  readonly limiter?: RateLimiter;
+  readonly secrets: { readonly current: string; readonly previous?: string }; readonly limiter?: RateLimiter;
 }
 
 export function signInLimitRoutes(edge: EdgeDependencies, config: SignInLimitConfig) {

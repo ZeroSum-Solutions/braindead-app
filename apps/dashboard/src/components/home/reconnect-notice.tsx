@@ -13,8 +13,7 @@ export function ReconnectNotice() {
   return (
     <p role="status" data-testid="home-reconnect"
       className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-2 lg:mb-4">
-      <WarningCircle size={16} aria-hidden className="shrink-0 text-warn" />
-      <span>{REAUTHORIZE_HOME_LINE}</span>
+      <WarningCircle size={16} aria-hidden className="shrink-0 text-warn" /><span>{REAUTHORIZE_HOME_LINE}</span>
       <Link href="/account/connections"
         className="inline-flex min-h-11 items-center gap-1 font-semibold text-fg underline-offset-2 hover:underline">
         Open Connections<ArrowRight size={14} aria-hidden />

@@ -1,5 +1,4 @@
 export {
-  applyTemplateHandler, BOOKING_PAGE_TARGET, setBookingPagePublishedHandler,
-  setupHandlers, TENANT_SETUP_TARGET, updateBookingPageHandler, zoneKnown,
+  applyTemplateHandler, BOOKING_PAGE_TARGET, loadSetup, readSetup, setBookingPagePublishedHandler,
+  setupHandlers, storedApplyResult, TENANT_SETUP_TARGET, updateBookingPageHandler, zoneKnown, type StoredSetup,
 } from "./handlers.js";
-export { loadSetup, readSetup, storedApplyResult, type StoredSetup } from "./reads.js";

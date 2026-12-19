@@ -5,18 +5,17 @@ import {
   ImageAdapterRefused, ImageOutcomeUnknown,
   type ImageWorkflowPort, type LookupResult, type PresetInput, type PresetOutput,
 } from "../port.js";
+import { asObj } from "../../common.js";
 import {
-  buildVendorOutput, dataUri, downloadFile, fetchSafe, isObject, pollUntilDone, readJsonObject,
-  studioPrompt, validateVendorOptions, workflowHash, type VendorAdapterOptions,
+  buildVendorOutput, dataUri, downloadFile, fetchSafe, pollUntilDone, provenanceFor, readJsonObject,
+  studioPrompt, validateVendorOptions, type VendorAdapterOptions,
 } from "./shared.js";
 
 export type FalAdapterConfig = VendorAdapterOptions;
-const QUEUE_HOST = "queue.fal.run";
-const QUEUE_HOSTS: ReadonlySet<string> = new Set([QUEUE_HOST]);
+const QUEUE_HOST = "queue.fal.run", QUEUE_HOSTS: ReadonlySet<string> = new Set([QUEUE_HOST]);
 /** TODO verify: FAL media CDN hosts (never receive the API key). */
 const MEDIA_HOSTS: ReadonlySet<string> = new Set(["fal.media", "v2.fal.media", "v3.fal.media", "v3b.fal.media"]);
 export const FAL_HOSTS: ReadonlySet<string> = new Set([...QUEUE_HOSTS, ...MEDIA_HOSTS]);
-
 // TODO verify: model IDs and input fields against FAL model pages (listed unverified in allowlist.ts, IM-19).
 const BIREFNET = "fal-ai/birefnet/v2", FLUX_SCHNELL = "fal-ai/flux/schnell", ESRGAN = "fal-ai/esrgan";
 const MODELS: Readonly<Record<ImagePreset, string>> = {
@@ -25,16 +24,10 @@ const MODELS: Readonly<Record<ImagePreset, string>> = {
 const UPSCALE_LONG_SIDE = 2048;
 /** TODO verify: `scale` range accepted by fal-ai/esrgan. */
 const UPSCALE_MAX_SCALE = 8;
-
 const SHAPES = {
   matte: { model: BIREFNET, input: { image_url: "$source", output_format: "png" } },
-  background: {
-    model: FLUX_SCHNELL,
-    input: {
-      prompt: "$prompt", image_size: { width: "$width", height: "$height" },
-      num_images: 1, output_format: "png", enable_safety_checker: true,
-    },
-  },
+  background: { model: FLUX_SCHNELL, input: { prompt: "$prompt", image_size: { width: "$width", height: "$height" },
+    num_images: 1, output_format: "png", enable_safety_checker: true } },
   upscale: { model: ESRGAN, input: { image_url: "$source", scale: "$scale", model: "RealESRGAN_x4plus", output_format: "png" } },
 } as const;
 const PRESET_SHAPES: Readonly<Record<ImagePreset, readonly (keyof typeof SHAPES)[]>> = {
@@ -43,21 +36,14 @@ const PRESET_SHAPES: Readonly<Record<ImagePreset, readonly (keyof typeof SHAPES)
 const PRESET_CODES: Readonly<Record<ImagePreset, string>> = {
   background_remove: "rm", studio_background_swap: "sw", upscale_2k: "up",
 };
-
 interface Step { readonly role: keyof typeof SHAPES; readonly model: string; readonly body: Record<string, unknown> }
-interface Job {
-  readonly step: Step; readonly requestId: string;
-  readonly statusUrl: string; readonly responseUrl: string; done: boolean;
-}
-
+interface Job { readonly step: Step; readonly requestId: string; readonly statusUrl: string; readonly responseUrl: string; done: boolean }
 const REQUEST_ID = /^[A-Za-z0-9_-]{8,80}$/;
 const jobIdFor = (preset: ImagePreset, ids: readonly string[]) => `fal:${PRESET_CODES[preset]}:${ids.join(".")}`;
 function parseJobId(providerJobId: string): { code: string; ids: string[] } | null {
-  const m = /^fal:([a-z]{2}):([A-Za-z0-9_.-]+)$/.exec(providerJobId);
-  const ids = m ? m[2]!.split(".") : [];
+  const m = /^fal:([a-z]{2}):([A-Za-z0-9_.-]+)$/.exec(providerJobId), ids = m ? m[2]!.split(".") : [];
   return m && ids.every((id) => REQUEST_ID.test(id)) ? { code: m[1]!, ids } : null;
 }
-
 /** TODO verify: queue request paths use owner/name without the model subpath. */
 const appOf = (model: string) => model.split("/").slice(0, 2).join("/");
 const statusUrlFor = (model: string, id: string) => `https://${QUEUE_HOST}/${appOf(model)}/requests/${id}/status`;
@@ -127,7 +113,7 @@ export function createFalImageWorkflowPort(config: FalAdapterConfig): ImageWorkf
     if (res.status < 200 || res.status >= 300) throw new ImageOutcomeUnknown(providerJobId, "The FAL result is unknown");
     if (!body) throw new ImageAdapterRefused("The FAL result is unreadable");
     const entry = job.step.role === "background" ? (Array.isArray(body.images) ? body.images[0] : undefined) : body.image;
-    const url = isObject(entry) ? entry.url : undefined;
+    const url = asObj(entry)?.url;
     if (typeof url !== "string") throw new ImageAdapterRefused("The FAL result names no file");
     return (await downloadFile(config.fetch, MEDIA_HOSTS, url, requestTimeoutMs, "FAL", { jobId: providerJobId }))!;
   }
@@ -135,11 +121,8 @@ export function createFalImageWorkflowPort(config: FalAdapterConfig): ImageWorkf
   async function finish(input: PresetInput, jobs: readonly Job[], providerJobId: string): Promise<PresetOutput> {
     const files = new Map<string, Uint8Array>();
     for (const job of jobs) files.set(job.step.role, await fileOf(job, providerJobId));
-    const prov = {
-      adapter: "fal" as const, modelId: MODELS[input.preset],
-      workflowHash: workflowHash("fal", input.preset, PRESET_SHAPES[input.preset].map((r) => SHAPES[r])),
-      promptText: studioPrompt(input), providerJobId, vendorCostMicros: config.vendorCostMicros[input.preset],
-    };
+    const prov = provenanceFor("fal", MODELS[input.preset],
+      PRESET_SHAPES[input.preset].map((r) => SHAPES[r]), input, providerJobId, config.vendorCostMicros);
     const primary = files.get(input.preset === "upscale_2k" ? "upscale" : "matte")!;
     return buildVendorOutput(input, primary, files.get("background") ?? null, prov);
   }

@@ -1,24 +1,19 @@
 // Time-zone arithmetic for F1 slots (UTC epoch ms; label = wall clock read as UTC ms).
 export const MINUTE_MS = 60_000, DAY_MS = 86_400_000;
-const SAMPLE_MS = 3_600_000;
-const formatters = new Map<string, Intl.DateTimeFormat>();
-const formatter = (timeZone: string) => {
-  let f = formatters.get(timeZone);
-  if (!f) {
-    f = new Intl.DateTimeFormat("en-US", {
-      timeZone, hourCycle: "h23", era: "short", year: "numeric", month: "numeric",
-      day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
-    });
-    formatters.set(timeZone, f);
-  }
+const SAMPLE_MS = 3_600_000, formatters = new Map<string, Intl.DateTimeFormat>();
+const formatter = (tz: string) => {
+  let f = formatters.get(tz);
+  if (!f) formatters.set(tz, f = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, hourCycle: "h23", era: "short", year: "numeric", month: "numeric",
+    day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+  }));
   return f;
 };
-
 /** Days since 1970-01-01 for a proleptic Gregorian civil date. */
 export function daysFromCivil(year: number, month: number, day: number): number {
   const y = month <= 2 ? year - 1 : year, era = Math.floor(y / 400), yoe = y - era * 400;
-  const doy = Math.floor((153 * ((month + 9) % 12) + 2) / 5) + day - 1;
-  return era * 146097 + yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy - 719468;
+  return era * 146097 + yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100)
+    + Math.floor((153 * ((month + 9) % 12) + 2) / 5) + day - 719469;
 }
 export function civilFromDays(days: number): { year: number; month: number; day: number } {
   const z = days + 719468, era = Math.floor(z / 146097), doe = z - era * 146097;
@@ -39,8 +34,8 @@ export function offsetAt(timeZone: string, instant: number): number {
   const second = Math.floor(instant / 1000) * 1000;
   const p = Object.fromEntries(formatter(timeZone).formatToParts(second).map((x) => [x.type, x.value]));
   const year = p.era === "BC" || p.era === "B" ? 1 - Number(p.year) : Number(p.year);
-  return daysFromCivil(year, Number(p.month), Number(p.day)) * DAY_MS +
-    ((Number(p.hour) * 60 + Number(p.minute)) * 60 + Number(p.second)) * 1000 - second;
+  return daysFromCivil(year, Number(p.month), Number(p.day)) * DAY_MS
+    + ((Number(p.hour) * 60 + Number(p.minute)) * 60 + Number(p.second)) * 1000 - second;
 }
 export interface OffsetSegment { readonly start: number; readonly end: number; readonly offset: number }
 /** Split [from,to) into maximal constant-offset pieces (assumes <= 1 transition/hour). */

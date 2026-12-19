@@ -46,9 +46,7 @@ export function ConnectionsView() {
       {settled ? orderConnections(OFFERED, template?.recommendedConnections ?? []).map(({ id, recommended }) => (
         <Fragment key={id}>
           {recommended && template ? (
-            <p className="mb-2 text-sm font-semibold text-muted" data-testid={`recommended-${id}`}>
-              Recommended for {template.label}
-            </p>
+            <p className="mb-2 text-sm font-semibold text-muted" data-testid={`recommended-${id}`}>Recommended for {template.label}</p>
           ) : null}
           {cards[id]}
         </Fragment>
@@ -62,13 +60,8 @@ function ReturnSync({ param, invalidate, onReturn }: {
   param: "calendar" | "connection"; invalidate: (outcome: string) => QueryKey[];
   onReturn: (outcome: string, reason: string | null) => void;
 }) {
-  const params = useSearchParams();
-  const router = useRouter();
-  const pathname = usePathname();
-  const qc = useQueryClient();
-  const outcome = params.get(param);
-  const reason = params.get("reason");
-  const handled = useRef<string | null>(null);
+  const [params, router, pathname, qc] = [useSearchParams(), useRouter(), usePathname(), useQueryClient()];
+  const [outcome, reason, handled] = [params.get(param), params.get("reason"), useRef<string | null>(null)];
   useEffect(() => {
     if (outcome === null) { handled.current = null; return; }
     const search = params.toString();

@@ -9,21 +9,12 @@ export const FAKE_PRICE_LIST: DoclingResult = Object.freeze({
   tables: [{
     headers: ["Item No", "Product", "Description", "Price", "Color"],
     rows: [
-      {
-        cells: ["HR-1001", "Linen shirt", "Relaxed fit", "$45.00", "Sand"],
-        pageNo: 1, bbox: [0.09, 0.2, 0.9, 0.23],
-        snippet: "HR-1001 | Linen shirt | Relaxed fit | $45.00 | Sand",
-      },
-      {
-        cells: ["HR-2002", "Wool scarf", "Hand finished", "$38.50", "Grey"],
-        pageNo: 1, bbox: [0.09, 0.23, 0.9, 0.26],
-        snippet: "HR-2002 | Wool scarf | Hand finished | $38.50 | Grey",
-      },
-      {
-        cells: ["", "Gift card", "Any amount", "$25.00", ""],
-        pageNo: 2, bbox: [0.09, 0.2, 0.9, 0.23],
-        snippet: " | Gift card | Any amount | $25.00 | ",
-      },
+      { cells: ["HR-1001", "Linen shirt", "Relaxed fit", "$45.00", "Sand"],
+        pageNo: 1, bbox: [0.09, 0.2, 0.9, 0.23], snippet: "HR-1001 | Linen shirt | Relaxed fit | $45.00 | Sand" },
+      { cells: ["HR-2002", "Wool scarf", "Hand finished", "$38.50", "Grey"],
+        pageNo: 1, bbox: [0.09, 0.23, 0.9, 0.26], snippet: "HR-2002 | Wool scarf | Hand finished | $38.50 | Grey" },
+      { cells: ["", "Gift card", "Any amount", "$25.00", ""],
+        pageNo: 2, bbox: [0.09, 0.2, 0.9, 0.23], snippet: " | Gift card | Any amount | $25.00 | " },
     ],
   }],
 }) as unknown as DoclingResult;

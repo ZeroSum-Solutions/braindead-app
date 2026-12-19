@@ -7,12 +7,8 @@ import { checkTenantCreateInput, createTenant, tenantIdForKey } from "../tenant-
 import type { SupabaseAuthAdmin } from "../supabase-auth-admin.js";
 
 export function createShopifyHub(deps: {
-  readonly pool: Pool;
-  readonly auth: SupabaseAuthAdmin;
-  readonly clock: { now(): Date };
-  readonly signInUrl: string;
-  readonly generateId?: () => string;
-  readonly report?: (event: { readonly kind: "hub_error"; readonly step: string }) => void;
+  readonly pool: Pool; readonly auth: SupabaseAuthAdmin; readonly clock: { now(): Date }; readonly signInUrl: string;
+  readonly generateId?: () => string; readonly report?: (event: { readonly kind: "hub_error"; readonly step: string }) => void;
 }): HubPort {
   const generateId = deps.generateId ?? randomUUID;
   return {

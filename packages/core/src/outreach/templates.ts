@@ -27,13 +27,11 @@ export interface CampaignContent {
 }
 
 export const [RENDER_MAX_SUBJECT, RENDER_MAX_BODY] = [300, 18_000];
-const VARIABLE = /\{\{(first_name|company|industry|opener)\}\}/g;
-const PLACEHOLDER = /placeholder/i;
+const [VARIABLE, PLACEHOLDER] = [/\{\{(first_name|company|industry|opener)\}\}/g, /placeholder/i];
 const VALUE_OF: Record<OutreachVariable, (v: TemplateValues) => string> = {
   first_name: (v) => v.firstName, company: (v) => v.company, industry: (v) => v.industry ?? "", opener: (v) => v.opener ?? "",
 };
 const sha256Hex = (s: string) => createHash("sha256").update(s).digest("hex");
-
 export const hasUnknownVariable = (text: string): boolean => {
   const rest = text.replace(VARIABLE, "");
   return rest.includes("{{") || rest.includes("}}");
@@ -56,7 +54,6 @@ export const missingVariables = (steps: readonly TemplateStep[], values: Templat
 /** Single-pass replacement so prospect values containing `{{` stay literal text. */
 export const renderTemplate = (tpl: string, values: TemplateValues): string =>
   tpl.replace(VARIABLE, (_m, n: OutreachVariable) => VALUE_OF[n](values));
-
 export function renderStep(steps: readonly TemplateStep[], stepNumber: number, values: TemplateValues): RenderedStep {
   const [step, first] = [steps[stepNumber - 1], steps[0]];
   if (!step || !first || first.subject == null || unknownVariableProblem(steps) !== null)
@@ -71,7 +68,6 @@ export const renderTooLong = (steps: readonly TemplateStep[], values: TemplateVa
     const r = renderStep(steps, i + 1, values);
     return r.ok && (r.subject.length > RENDER_MAX_SUBJECT || r.body.length > RENDER_MAX_BODY);
   });
-
 export const formatPostalAddress = (a: PostalAddress): string => [
   a.line1, ...(a.line2 ? [a.line2] : []),
   `${a.city}${a.region ? `, ${a.region}` : ""}${a.postalCode ? ` ${a.postalCode}` : ""}`,
@@ -80,8 +76,8 @@ export const formatPostalAddress = (a: PostalAddress): string => [
 export const addressProblem = (p: FooterProfile): AddressProblem | null => {
   const a = p.postalAddress;
   if (!a) return "postal_address_missing";
-  const fields = [p.displayName, p.legalName ?? "", a.line1, a.line2 ?? "", a.city, a.region ?? "", a.postalCode ?? "", a.country];
-  return fields.some((f) => PLACEHOLDER.test(f)) ? "postal_address_placeholder" : null;
+  return [p.displayName, p.legalName ?? "", a.line1, a.line2 ?? "", a.city, a.region ?? "", a.postalCode ?? "", a.country]
+    .some((f) => PLACEHOLDER.test(f)) ? "postal_address_placeholder" : null;
 };
 export const templateProblem = (steps: readonly TemplateStep[]): "template_placeholder" | null =>
   steps.some((s) => PLACEHOLDER.test(s.subject ?? "") || PLACEHOLDER.test(s.body)) ? "template_placeholder" : null;
@@ -91,7 +87,6 @@ export const buildFooter = (p: FooterProfile, unsubscribeUrl: string): string =>
     `To stop these emails: ${unsubscribeUrl}  (or reply "stop")`].join("\n");
 };
 export const appendFooter = (body: string, footer: string): string => `${body.trimEnd()}\n\n${footer}\n`;
-
 export function canonicalJson(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;

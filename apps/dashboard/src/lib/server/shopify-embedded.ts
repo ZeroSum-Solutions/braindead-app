@@ -10,10 +10,9 @@ import { trustProxyFromEnv } from "./live-config";
 import { isSameOrigin } from "./origin";
 import { DIRECT_ADDRESS, clientAddress } from "./rate-limit";
 
-export const EMBEDDED_OPS: ReadonlySet<string> = new Set(["open", "orders", "create-hub", "sign-in", "redeem-claim"]);
-const MAX_BODY_BYTES = 2048; const BODY_DEADLINE_MS = 10_000; const UPSTREAM_TIMEOUT_MS = 12_000;
-const REFERRER = { "Referrer-Policy": "no-referrer" };
-const RETRY_INVALID_SESSION = { "X-Shopify-Retry-Invalid-Session-Request": "1" };
+const EMBEDDED_OPS: ReadonlySet<string> = new Set(["open", "orders", "create-hub", "sign-in", "redeem-claim"]);
+const MAX_BODY_BYTES = 2048, BODY_DEADLINE_MS = 10_000, UPSTREAM_TIMEOUT_MS = 12_000;
+const REFERRER = { "Referrer-Policy": "no-referrer" }, RETRY_INVALID_SESSION = { "X-Shopify-Retry-Invalid-Session-Request": "1" };
 const reply = (status: number, code: ApiErrorCode, extra: Record<string, string> = {}) =>
   apiReply(status, code, { ...REFERRER, ...(status === 401 ? RETRY_INVALID_SESSION : {}), ...extra });
 

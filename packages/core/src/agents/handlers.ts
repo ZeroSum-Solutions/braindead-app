@@ -14,25 +14,20 @@ import type { ActionHandler } from "../actions/dispatch.js";
 import { idInUse, parseOrFail } from "../crm/rows.js";
 import { replySendPayload, SEND_REPLY_ACTION } from "../inbox/replies.js";
 import { requireMember } from "../members/access.js";
-import { checkCandidate, loadInquiry } from "./candidates.js";
-import { agentKindStatus, draftsToday, followUpStatus, gate, loadControls, readGlobalKilled } from "./controls.js";
+import {
+  agentKindStatus, checkCandidate, draftsToday, followUpStatus, gate, loadControls, loadInquiry, readGlobalKilled,
+} from "./controls.js";
 import { costSpent, effectiveCostCap } from "./cost.js";
 import { loadDecision, loadRun } from "./records.js";
-import { qOne, recordSkip, requireOpenRun, resolveNewDecision, resolveRun, resolveSettings, staleRevision } from "./shared.js";
+import {
+  qOne, recordSkip, requireOpenRun, resolveNewDecision, resolveRun, resolveSettings, staleRevision, toggleKill,
+} from "./shared.js";
 
-const UPDATE_SETTINGS = "agent.settings.update";
-const KILL = "agent.kill";
-const RESUME = "agent.resume";
-const UPDATE_KIND_SETTINGS = "agent.kind.settings.update";
-const KILL_KIND = "agent.kind.kill";
-const RESUME_KIND = "agent.kind.resume";
-export const START_RUN_ACTION = "agent.run.start";
-export const FINISH_RUN_ACTION = "agent.run.finish";
-export const SKIP_ACTION = "agent.followup.skip";
-export const DRAFT_ACTION = "agent.followup.draft";
-export const STALL_RUN_ACTION = "agent.run.stall";
-export const COST_WARN_ACTION = "agent.cost.warn";
-
+const UPDATE_SETTINGS = "agent.settings.update", KILL = "agent.kill", RESUME = "agent.resume";
+const UPDATE_KIND_SETTINGS = "agent.kind.settings.update", KILL_KIND = "agent.kind.kill", RESUME_KIND = "agent.kind.resume";
+export const START_RUN_ACTION = "agent.run.start", FINISH_RUN_ACTION = "agent.run.finish";
+export const SKIP_ACTION = "agent.followup.skip", DRAFT_ACTION = "agent.followup.draft";
+export const STALL_RUN_ACTION = "agent.run.stall", COST_WARN_ACTION = "agent.cost.warn";
 export const AGENT_COMMON_ACTIONS: readonly string[] = Object.freeze([STALL_RUN_ACTION, COST_WARN_ACTION]);
 export const AGENT_KIND_ACTIONS: Readonly<Record<AgentKind, readonly string[]>> = Object.freeze({
   inquiry_followup: Object.freeze([START_RUN_ACTION, FINISH_RUN_ACTION, SKIP_ACTION, DRAFT_ACTION]),
@@ -81,16 +76,10 @@ const switchHandler = (
     const tid = binding.tenantId;
     await requireMember(tx, tid, binding.actorId, kill ? "inbox.drafts" : "agents");
     const { kind, note } = parse(command);
-    if (kill) {
-      await tx.query("INSERT INTO agent_settings (tenant_id, agent_kind, config, updated_at) VALUES ($1,$2,$3,$4)" +
-        " ON CONFLICT (tenant_id, agent_kind) DO NOTHING", [tid, kind, JSON.stringify(agentKindConfigSchemas[kind].parse({})), now]);
-      if (!(await loadControls(tx, tid, true, kind)).killed)
-        await tx.query("UPDATE agent_settings SET killed_at=$3, killed_by=$4, kill_note=$5 WHERE tenant_id=$1 AND agent_kind=$2",
-          [tid, kind, now, binding.actorId, note]);
-    } else if ((await loadControls(tx, tid, true, kind)).killed) {
-      await tx.query("UPDATE agent_settings SET killed_at=NULL, killed_by=NULL, kill_note=NULL WHERE tenant_id=$1 AND agent_kind=$2",
-        [tid, kind]);
-    }
+    if (kill) await tx.query("INSERT INTO agent_settings (tenant_id, agent_kind, config, updated_at) VALUES ($1,$2,$3,$4)" +
+      " ON CONFLICT (tenant_id, agent_kind) DO NOTHING", [tid, kind, JSON.stringify(agentKindConfigSchemas[kind].parse({})), now]);
+    await toggleKill(tx, "agent_settings", "tenant_id=$1 AND agent_kind=$2", [tid, kind],
+      kill, (await loadControls(tx, tid, true, kind)).killed !== null, now, binding.actorId, note);
     return { result: await statusFor(tx, tid, kind, now) };
   },
 });
@@ -161,7 +150,7 @@ export const agentHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
     },
   },
   [KILL]: switchHandler(true, (c) => ({ kind: "inquiry_followup", note: parseOrFail(killFollowUpCommandSchema, c).payload.note ?? null })),
-  [RESUME]: switchHandler(false, (c) => { parseOrFail(resumeFollowUpCommandSchema, c); return { kind: "inquiry_followup", note: null }; }),
+  [RESUME]: switchHandler(false, (c) => (parseOrFail(resumeFollowUpCommandSchema, c), { kind: "inquiry_followup", note: null })),
   [UPDATE_KIND_SETTINGS]: {
     resolveTarget: resolveAgentSettings,
     async handle({ tx, command, binding, now }) {
@@ -184,24 +173,22 @@ export const agentHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
   },
   [KILL_KIND]: switchHandler(true, (c) => {
     const { payload: p } = parseOrFail(killAgentKindCommandSchema, c);
-    requireOtherKind(p.agentKind);
-    return { kind: p.agentKind, note: p.note ?? null };
+    return requireOtherKind(p.agentKind), { kind: p.agentKind, note: p.note ?? null };
   }),
   [RESUME_KIND]: switchHandler(false, (c) => {
     const { payload: p } = parseOrFail(resumeAgentKindCommandSchema, c);
-    requireOtherKind(p.agentKind);
-    return { kind: p.agentKind, note: null };
+    return requireOtherKind(p.agentKind), { kind: p.agentKind, note: null };
   }),
   [START_RUN_ACTION]: {
     resolveTarget: (tx, t) => resolveRun(tx, t, loadRun, "The run ID is already in use"),
     async handle({ tx, command, binding, now }) {
-      const { payload: p } = parseOrFail(startFollowUpRunCommandSchema, command);
-      const c = await loadControls(tx, binding.tenantId, false);
-      let stop: FollowUpStopReason | null = gate(c, await readGlobalKilled(tx, false), now);
-      if (!stop && (await draftsToday(tx, binding.tenantId, now)) >= c.settings.maxDraftsPerDay) stop = "daily_cap";
-      if (!stop && (await costSpent(tx, binding.tenantId, "inquiry_followup", now)) >=
-        await effectiveCostCap(tx, binding.tenantId, "inquiry_followup", c.maxCostMicrosPerDay, now)) stop = "cost_cap";
-      return insertAgentRun(tx, binding.tenantId, "inquiry_followup", p, stop, now);
+      const { payload: p } = parseOrFail(startFollowUpRunCommandSchema, command), tid = binding.tenantId;
+      const c = await loadControls(tx, tid, false);
+      const stop: FollowUpStopReason | null = gate(c, await readGlobalKilled(tx, false), now)
+        ?? ((await draftsToday(tx, tid, now)) >= c.settings.maxDraftsPerDay ? "daily_cap"
+          : (await costSpent(tx, tid, "inquiry_followup", now)) >=
+            await effectiveCostCap(tx, tid, "inquiry_followup", c.maxCostMicrosPerDay, now) ? "cost_cap" : null);
+      return insertAgentRun(tx, tid, "inquiry_followup", p, stop, now);
     },
   },
   [FINISH_RUN_ACTION]: {
@@ -221,12 +208,10 @@ export const agentHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
   [COST_WARN_ACTION]: {
     resolveTarget: resolveAgentSettings,
     async handle({ tx, command, binding, now }) {
-      const { payload: p } = parseOrFail(costWarnCommandSchema, command);
-      const c = await loadControls(tx, binding.tenantId, false, p.agentKind);
-      const result = {
-        agentKind: p.agentKind, localDate: p.localDate, spentMicros: await costSpent(tx, binding.tenantId, p.agentKind, now),
-        capMicros: await effectiveCostCap(tx, binding.tenantId, p.agentKind, c.maxCostMicrosPerDay, now),
-      };
+      const { payload: p } = parseOrFail(costWarnCommandSchema, command), tid = binding.tenantId;
+      const c = await loadControls(tx, tid, false, p.agentKind);
+      const result = { agentKind: p.agentKind, localDate: p.localDate, spentMicros: await costSpent(tx, tid, p.agentKind, now),
+        capMicros: await effectiveCostCap(tx, tid, p.agentKind, c.maxCostMicrosPerDay, now) };
       return { result, event: { type: "agent.cost_warning", payload: result } };
     },
   },
@@ -234,18 +219,15 @@ export const agentHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
     resolveTarget: resolveNewFollowUp,
     async handle({ tx, command, binding, now }) {
       const { payload: p } = parseOrFail(skipFollowUpCommandSchema, command);
-      await requireOpenRunAndInquiry(tx, binding.tenantId, p);
-      return skipFollowUp(tx, binding.tenantId, p, p.reason, now);
+      return await requireOpenRunAndInquiry(tx, binding.tenantId, p), skipFollowUp(tx, binding.tenantId, p, p.reason, now);
     },
   },
   // G-3..G-8, A-16: lock global -> settings -> run -> contact, read clock, re-check, write reply + approval + decision.
   [DRAFT_ACTION]: {
     resolveTarget: resolveNewFollowUp,
     async handle({ tx, command, binding, clock }) {
-      const { payload: p } = parseOrFail(draftFollowUpCommandSchema, command);
-      const tid = binding.tenantId;
-      const globalKilled = await readGlobalKilled(tx, true);
-      const controls = await loadControls(tx, tid, true);
+      const { payload: p } = parseOrFail(draftFollowUpCommandSchema, command), tid = binding.tenantId;
+      const globalKilled = await readGlobalKilled(tx, true), controls = await loadControls(tx, tid, true);
       const inquiry = await requireOpenRunAndInquiry(tx, tid, p);
       await tx.query("SELECT 1 FROM crm_contacts WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [tid, p.contactId]);
       const now = clock();
@@ -256,17 +238,18 @@ export const agentHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
       if (await qOne(tx, "SELECT 1 FROM inbox_replies WHERE tenant_id=$1 AND id=$2", [tid, p.replyId])) throw idInUse("reply");
       await tx.query("INSERT INTO inbox_replies (tenant_id,id,contact_id,channel,subject,body,drafted_by,created_at)" +
         " VALUES ($1,$2,$3,'email',$4,$5,$6,$7)", [tid, p.replyId, p.contactId, p.subject, p.body, binding.actorId, now]);
-      await tx.query(`INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
-        VALUES ($1,$2,$3,'inbox_reply',$4,$5,$6,$7,$8,$9)`,
-      [tid, p.approvalId, SEND_REPLY_ACTION, p.replyId, JSON.stringify(await replySendPayload(tx, tid, p.replyId)),
-        `Send the follow-up "${p.subject}"`.slice(0, 500), binding.actorId, now,
-        new Date(now.getTime() + APPROVAL_DEFAULT_MINUTES * 60_000)]);
-      await tx.query(`INSERT INTO agent_followups (tenant_id, id, run_id, intake_item_id, contact_id, outcome, reply_id, approval_id, created_at)
-        VALUES ($1,$2,$3,$4,$5,'drafted',$6,$7,$8)`,
-      [tid, p.followupId, p.runId, p.intakeItemId, p.contactId, p.replyId, p.approvalId, now]);
-      return { result: (await loadDecision(tx, tid, p.followupId))!,
-        event: { type: "agent.followup.drafted",
-          payload: { runId: p.runId, followupId: p.followupId, replyId: p.replyId, approvalId: p.approvalId } } };
+      await tx.query(
+        `INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
+         VALUES ($1,$2,$3,'inbox_reply',$4,$5,$6,$7,$8,$9)`,
+        [tid, p.approvalId, SEND_REPLY_ACTION, p.replyId, JSON.stringify(await replySendPayload(tx, tid, p.replyId)),
+          `Send the follow-up "${p.subject}"`.slice(0, 500), binding.actorId, now,
+          new Date(now.getTime() + APPROVAL_DEFAULT_MINUTES * 60_000)]);
+      await tx.query(
+        `INSERT INTO agent_followups (tenant_id, id, run_id, intake_item_id, contact_id, outcome, reply_id, approval_id, created_at)
+         VALUES ($1,$2,$3,$4,$5,'drafted',$6,$7,$8)`,
+        [tid, p.followupId, p.runId, p.intakeItemId, p.contactId, p.replyId, p.approvalId, now]);
+      return { result: (await loadDecision(tx, tid, p.followupId))!, event: { type: "agent.followup.drafted",
+        payload: { runId: p.runId, followupId: p.followupId, replyId: p.replyId, approvalId: p.approvalId } } };
     },
   },
 });

@@ -48,11 +48,11 @@ export function draftProblem(draft: Draft, baseline: string | null): string | nu
     [draft.sections.some((s) => s.body.trim().length > LIMITS.body),
       `Shorten each section's text to ${LIMITS.body.toLocaleString("en-US")} characters.`],
   ];
-  for (const [bad, msg] of checks) if (bad) return msg;
+  const hit = checks.find(([bad]) => bad);
+  if (hit) return hit[1];
   // Multi-byte UTF-8 text can exceed the 64 KiB body cap even when every UTF-16 limit passes.
   const bytes = encoder.encode(JSON.stringify({ spec: specFrom(draft), expectedCurrentReleaseId: baseline })).byteLength;
   return bytes > MAX_REQUEST_BYTES
     ? "This page holds more text than one publish can carry. Shorten or remove a section. " +
-      "Accented letters and other scripts take more room than plain letters."
-    : null;
+      "Accented letters and other scripts take more room than plain letters." : null;
 }

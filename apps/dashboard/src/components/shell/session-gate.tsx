@@ -21,32 +21,25 @@ const COPY: Record<SignedOutReason, { title: string; body: string; action: strin
   },
 };
 
-function GateScreen({ id, testId, title, children }: { id: string; testId: string; title: string; children: ReactNode }) {
-  return (
-    <section aria-labelledby={id} data-testid={testId} className="mx-auto max-w-md py-12 text-center">
-      <span aria-hidden className="mx-auto mb-4 flex size-12 items-center justify-center rounded-pill bg-inset text-muted">
-        <SignOut size={24} />
-      </span>
-      <h1 id={id} className="text-2xl leading-tight font-extrabold tracking-display">{title}</h1>
-      {children}
-    </section>
-  );
-}
+const GateScreen = ({ id, testId, title, children }: { id: string; testId: string; title: string; children: ReactNode }) => (
+  <section aria-labelledby={id} data-testid={testId} className="mx-auto max-w-md py-12 text-center">
+    <span aria-hidden className="mx-auto mb-4 flex size-12 items-center justify-center rounded-pill bg-inset text-muted">
+      <SignOut size={24} />
+    </span>
+    <h1 id={id} className="text-2xl leading-tight font-extrabold tracking-display">{title}</h1>{children}
+  </section>
+);
 
 /** Pages render only for a known tenant; otherwise a real signed-out or loading state. */
 export function SessionGate({ children }: { children: ReactNode }) {
-  const { session, retry } = useSession();
-  const { mode } = useApiRuntime();
-  const pathname = usePathname();
+  const [{ session, retry }, { mode }, pathname] = [useSession(), useApiRuntime(), usePathname()];
   if (session.status === "signed_in") return <>{children}</>;
   if (session.status === "loading") return <LoadingRows rows={4} label="Checking your session" />;
   if (session.status === "unavailable") {
-    return session.misconfigured
-      ? (
-        <ErrorNote error={null}
-          message="Sign-in is not set up on this server yet. Ask whoever runs it to set the Supabase URL and anon key." />
-      )
-      : <ErrorNote error={null} message="We could not check who is signed in. Try again in a moment." retry={retry} />;
+    return session.misconfigured ? (
+      <ErrorNote error={null}
+        message="Sign-in is not set up on this server yet. Ask whoever runs it to set the Supabase URL and anon key." />
+    ) : <ErrorNote error={null} message="We could not check who is signed in. Try again in a moment." retry={retry} />;
   }
   if (session.status === "signing_out") return <SigningOut failed={session.failed} />;
   const copy = COPY[session.reason];
@@ -60,8 +53,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
 }
 
 function SigningOut({ failed }: { failed: boolean }) {
-  const { signOut } = useSession();
-  const pending = !failed;
+  const [{ signOut }, pending] = [useSession(), !failed];
   return (
     <GateScreen id="signing-out-title" testId="signing-out" title="Signing out">
       {failed ? (
@@ -69,9 +61,7 @@ function SigningOut({ failed }: { failed: boolean }) {
           <WarningCircle size={20} aria-hidden className="mt-px shrink-0 text-danger" />
           <span>Sign-out did not finish. Try again.</span>
         </p>
-      ) : (
-        <p role="status" className="mt-2 text-sm text-muted">Ending your session…</p>
-      )}
+      ) : <p role="status" className="mt-2 text-sm text-muted">Ending your session…</p>}
       {/* aria-disabled keeps focus on the button while the retry runs. */}
       <Button type="button" className="mt-6 aria-disabled:cursor-progress aria-disabled:opacity-50"
         aria-disabled={pending} aria-busy={pending} onClick={() => !pending && signOut("signed_out")}>

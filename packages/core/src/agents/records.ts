@@ -1,6 +1,6 @@
 // M6 run and decision records (agents.md G-10, G-11).
 import type {
-  FollowUpDecision, FollowUpRun, FollowUpRunDetail, FollowUpRunPage,
+  AgentKind, FollowUpDecision, FollowUpRun, FollowUpRunDetail, FollowUpRunPage,
   FollowUpSkipReason, FollowUpStopReason, ListFollowUpRunsQuery,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
@@ -34,13 +34,16 @@ export const loadDecision = async (tx: Transaction, tid: string, id: string) => 
   const r = await qOne<DecisionRow>(tx, `SELECT ${DEC_COLS} FROM agent_followups WHERE tenant_id=$1 AND id=$2`, [tid, id]);
   return r ? decisionRecord(r) : null;
 };
-export const getRun = async (tx: Transaction, tid: string, runId: string): Promise<FollowUpRunDetail | null> => {
+export async function loadRunWithDecisions<R extends object, D>(
+  tx: Transaction, tid: string, runId: string, kind: AgentKind, table: string, cols: string, map: (r: R) => D,
+): Promise<(FollowUpRun & { decisions: D[] }) | null> {
   const run = await loadRun(tx, tid, runId);
-  if (!run || run.agent !== "inquiry_followup") return null;
-  const decisions = (await qRows<DecisionRow>(tx,
-    `SELECT ${DEC_COLS} FROM agent_followups WHERE tenant_id=$1 AND run_id=$2 ORDER BY created_at, id`, [tid, runId])).map(decisionRecord);
-  return { ...run, decisions };
-};
+  if (!run || run.agent !== kind) return null;
+  const rows = await qRows<R>(tx, `SELECT ${cols} FROM ${table} WHERE tenant_id=$1 AND run_id=$2 ORDER BY created_at, id`, [tid, runId]);
+  return { ...run, decisions: rows.map(map) };
+}
+export const getRun = (tx: Transaction, tid: string, runId: string): Promise<FollowUpRunDetail | null> =>
+  loadRunWithDecisions(tx, tid, runId, "inquiry_followup", "agent_followups", DEC_COLS, decisionRecord);
 export async function listRuns(tx: Transaction, tid: string, q: ListFollowUpRunsQuery): Promise<FollowUpRunPage> {
   const after = decodeCursor("agents.runs", q);
   const rows = await qRows<RunRow & { position: string }>(tx,

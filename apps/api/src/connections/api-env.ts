@@ -1,6 +1,6 @@
 // API connections variables (connections.md C-3..C-5, C-30), all or none. API-safe leaf; never reads process.env.
 import { z } from "zod";
-import { formatIssues, secureUrlVariable, signingSecretVariable } from "../calendar/google-env.js";
+import { formatIssues, optPair, secureUrlVariable, signingSecretVariable } from "../calendar/google-env.js";
 
 const REQUIRED = "is required when any of its CONNECTIONS_ variables is set";
 const secret = () => signingSecretVariable(REQUIRED);
@@ -28,12 +28,9 @@ const SECRET_VARS = [
 export const CONNECTIONS_API_VARIABLES: readonly string[] = Object.freeze(Object.keys(apiSchema.shape));
 
 export interface ConnectionsApiEnv {
-  readonly workerUrl: string;
-  readonly env: "production" | "preview";
-  readonly internalSecret: string;
+  readonly workerUrl: string; readonly env: "production" | "preview"; readonly internalSecret: string;
   readonly stateSecrets: { readonly current: string; readonly previous?: string };
-  readonly returnUrl: string;
-  readonly embeddedAddressSecret: string | null;
+  readonly returnUrl: string; readonly embeddedAddressSecret: string | null;
 }
 
 export function parseConnectionsApiEnv(env: Readonly<Record<string, string | undefined>>): ConnectionsApiEnv | null {
@@ -41,21 +38,14 @@ export function parseConnectionsApiEnv(env: Readonly<Record<string, string | und
   if (given.length === 0) return null;
   const parsed = apiSchema.safeParse(Object.fromEntries(given.map((n) => [n, env[n]])));
   if (!parsed.success) throw new Error(formatIssues(parsed.error));
-  const d = parsed.data;
+  const d = parsed.data, secrets = SECRET_VARS.filter((n) => d[n] !== undefined);
   // C-6: every configured secret must be distinct across roles and rotation slots.
-  const secrets = SECRET_VARS.filter((n) => d[n] !== undefined);
   for (const [i, first] of secrets.entries())
     for (const second of secrets.slice(i + 1))
       if (d[first] === d[second]) throw new Error(`Invalid environment: ${second} must differ from ${first}`);
   return {
-    workerUrl: d.CONNECTIONS_WORKER_URL,
-    env: d.CONNECTIONS_ENV,
-    internalSecret: d.CONNECTIONS_INTERNAL_SECRET,
-    stateSecrets: {
-      current: d.CONNECTIONS_STATE_SECRET,
-      ...(d.CONNECTIONS_STATE_PREVIOUS_SECRET === undefined ? {} : { previous: d.CONNECTIONS_STATE_PREVIOUS_SECRET }),
-    },
-    returnUrl: d.CONNECTIONS_RETURN_URL,
-    embeddedAddressSecret: d.CONNECTIONS_EMBEDDED_ADDRESS_SECRET ?? null,
+    workerUrl: d.CONNECTIONS_WORKER_URL, env: d.CONNECTIONS_ENV, internalSecret: d.CONNECTIONS_INTERNAL_SECRET,
+    stateSecrets: optPair(d.CONNECTIONS_STATE_SECRET, d.CONNECTIONS_STATE_PREVIOUS_SECRET),
+    returnUrl: d.CONNECTIONS_RETURN_URL, embeddedAddressSecret: d.CONNECTIONS_EMBEDDED_ADDRESS_SECRET ?? null,
   };
 }

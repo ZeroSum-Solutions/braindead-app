@@ -25,7 +25,7 @@ export interface ActivepiecesRunnerEnv {
   readonly allowLoopback: boolean; readonly workerId: string; readonly budgetMs: number;
   readonly claimLimit: number; readonly requestTimeoutMs: number; readonly maxAttempts: number; readonly intervalMs: number;
 }
-export type ActivepiecesWorkerEnv = CronEnv<ActivepiecesRunnerEnv>;
+type ActivepiecesWorkerEnv = CronEnv<ActivepiecesRunnerEnv>;
 export const assertActivepiecesCronFits = (r: ActivepiecesRunnerEnv | null) =>
   assertCronBudgetFits("ACTIVEPIECES_RUN_BUDGET_MS", r);
 

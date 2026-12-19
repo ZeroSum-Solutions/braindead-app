@@ -1,8 +1,8 @@
 // Model lanes (agents.md G-18). Personal data stays on Cerebras/fake; never DeepSeek.
 import { ValidationFailed, type AgentKind, type AgentLane } from "@zs/contracts";
-import { CEREBRAS_DEFAULT_MODEL, createCerebrasModel } from "./adapters/cerebras.js";
-import { DEEPSEEK_DEFAULT_MODEL, createDeepSeekModel } from "./adapters/deepseek.js";
-import type { FetchLike } from "./adapters/chat-completions.js";
+import {
+  CEREBRAS_DEFAULT_MODEL, DEEPSEEK_DEFAULT_MODEL, createCerebrasModel, createDeepSeekModel, type FetchLike,
+} from "./adapters/chat-completions.js";
 import { FAKE_MODEL_PRICES, priceFor, type ModelPrices } from "./cost.js";
 import { createFakeTextModel, type TextModel, type TextModelRequest } from "./model.js";
 

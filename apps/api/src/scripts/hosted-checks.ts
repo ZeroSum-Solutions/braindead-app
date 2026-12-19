@@ -29,6 +29,9 @@ async function check(name: string, run: () => Promise<{ ok: boolean; detail?: un
   try { const { ok, detail } = await run(); results.push({ name, ok, detail: detail ?? null }); }
   catch (e) { results.push({ name, ok: false, detail: `threw: ${errMsg(e)}` }); }
 }
+const statusOf = async (url: string, init?: RequestInit) => (await fetch(url, init)).status;
+const rowsOf = async <T extends object = Record<string, unknown>>(p: typeof runtime, sql: string, args?: unknown[]) =>
+  (await p.query<T>(sql, args)).rows;
 
 const runtime = hostedPool(runtimeTarget, 10), observer = hostedPool(runtimeTarget, 2);
 const migrator = hostedPool(migratorTarget, 1), service = hostedPool(serviceTarget, 1);
@@ -38,22 +41,20 @@ const scopedOptions = { onResetFailure: (e: unknown) => { resetFailures.push(red
 const minted = (tenantId: string, actorId: string, issuer = env.JWT_ISSUER) =>
   signDevToken(env.JWT_SECRET ?? "", { tenantId, actorId, sessionId: randomUUID() }, clock, 300, issuer);
 const api = async (path: string, token: string | null, init: RequestInit = {}) => {
-  const res = await fetch(apiUrl + path, {
-    ...init,
-    headers: {
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(init.body ? { "Content-Type": "application/json", "Idempotency-Key": randomUUID() } : {}),
-    },
-  });
+  const headers: Record<string, string> = {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(init.body ? { "Content-Type": "application/json", "Idempotency-Key": randomUUID() } : {}),
+  };
+  const res = await fetch(apiUrl + path, { ...init, headers });
   return { status: res.status, body: await res.json().catch(() => null) as Record<string, unknown> | null };
 };
-const TENANT_TABLES = (await runtime.query<{ name: string }>(
-  `SELECT c.relname AS name FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p')
-     AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='tenant_id' AND NOT a.attisdropped)
-   ORDER BY 1`)).rows.map((r) => r.name);
-const CATALOG_TABLES = (await runtime.query<DataApiTable>(
-  `SELECT n.nspname AS schema, c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-    WHERE n.nspname IN ('public','zs_internal') AND c.relkind IN ('r','p') ORDER BY 1, 2`)).rows;
+const TENANT_TABLES = (await rowsOf<{ name: string }>(runtime,
+  "SELECT c.relname AS name FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind IN ('r','p')"
+  + " AND EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attname='tenant_id' AND NOT a.attisdropped) ORDER BY 1"
+)).map((r) => r.name);
+const CATALOG_TABLES = await rowsOf<DataApiTable>(runtime,
+  "SELECT n.nspname AS schema, c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace"
+  + " WHERE n.nspname IN ('public','zs_internal') AND c.relkind IN ('r','p') ORDER BY 1, 2");
 
 const keysReply = await fetch(`https://api.supabase.com/v1/projects/${projectRef}/api-keys?reveal=true`, {
   headers: { Authorization: `Bearer ${env.SUPABASE_ACCESS_TOKEN}` }, redirect: "error",
@@ -63,8 +64,9 @@ if (!keysReply.ok || !Array.isArray(keys))
   throw new Error(`Management API refused to list the project's API keys: HTTP ${keysReply.status}`);
 const anonKey = keys.find((k) => k.name === "anon")?.api_key ?? "";
 if (!anonKey) throw new Error("the project has no anon key");
-const serviceKey = assertServiceKey(keys.find((k) => k.name === "service_role")?.api_key, projectRef);
-const admin = createSupabaseAuthAdmin({ projectRef, serviceKey });
+const admin = createSupabaseAuthAdmin({
+  projectRef, serviceKey: assertServiceKey(keys.find((k) => k.name === "service_role")?.api_key, projectRef),
+});
 const password = randomUUID() + randomUUID(), signIn = (email: string) => signInWithPassword({ projectRef, anonKey }, email, password);
 const emailA = `zs-check-a-${randomUUID()}@example.com`, emailB = `zs-check-b-${randomUUID()}@example.com`;
 const created: string[] = [], memberA = temporaryMember(service, tenantA, randomUUID);
@@ -79,18 +81,17 @@ try {
 try {
   await check("runtime URL uses the transport the deployment uses", async () => transportGate(runtimeTarget.port, expected));
   await check("runtime login is unprivileged and a member of authenticated only", async () => {
-    const row = (await runtime.query(
-      `SELECT r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb, r.rolreplication,
-              array(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid=m.roleid WHERE m.member=r.oid)
-                AS member_of FROM pg_roles r WHERE r.rolname=session_user`)).rows[0];
+    const [row] = await rowsOf(runtime, "SELECT r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb, r.rolreplication, "
+      + "array(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid=m.roleid WHERE m.member=r.oid) "
+      + "AS member_of FROM pg_roles r WHERE r.rolname=session_user");
     await assertRuntimeLogin(runtime);
-    const privs = [row.rolsuper, row.rolbypassrls, row.rolcreaterole, row.rolcreatedb, row.rolreplication];
-    return { ok: privs.every((v) => !v) && JSON.stringify(row.member_of) === '["authenticated"]', detail: row };
+    const privs = [row!.rolsuper, row!.rolbypassrls, row!.rolcreaterole, row!.rolcreatedb, row!.rolreplication];
+    return { ok: privs.every((v) => !v) && JSON.stringify(row!.member_of) === '["authenticated"]', detail: row };
   });
-  await check("API startup guard refuses the migrator login", async () =>
-    ({ ok: await assertRuntimeLogin(migrator).then(() => false, () => true) }));
-  await check("scoped transactions refuse the migrator login", async () =>
-    ({ ok: await createScopedDatabase(migrator, scopedOptions).tenant(tenantA, async () => true).then(() => false, () => true) }));
+  const refuses = async (p: Promise<unknown>) => ({ ok: await p.then(() => false, () => true) });
+  await check("API startup guard refuses the migrator login", () => refuses(assertRuntimeLogin(migrator)));
+  await check("scoped transactions refuse the migrator login", () =>
+    refuses(createScopedDatabase(migrator, scopedOptions).tenant(tenantA, async () => true)));
   await check("runtime cannot SET ROLE to owners or privileged roles", async () => {
     const roles = ["zs_migrator", "zs_dispatcher", "zs_function_owner", "zs_rate_limiter",
       "postgres", "service_role", "anon", "authenticator", "supabase_admin"];
@@ -105,10 +106,9 @@ try {
     return { ok: Object.values(out).every((v) => v.startsWith("refused")), detail: out };
   });
   await check("every tenant table is owned by zs_migrator, forces RLS, and grants anon nothing", async () => {
-    const rows = (await runtime.query(
-      `SELECT c.relname, pg_get_userbyid(c.relowner) AS owner, c.relrowsecurity AS rls, c.relforcerowsecurity AS forced,
-              has_table_privilege('anon', c.oid, 'SELECT,INSERT,UPDATE,DELETE') AS anon_any
-         FROM pg_class c WHERE c.relname = ANY($1) AND c.relnamespace='public'::regnamespace`, [TENANT_TABLES])).rows;
+    const rows = await rowsOf(runtime, "SELECT c.relname, pg_get_userbyid(c.relowner) AS owner, c.relrowsecurity AS rls, "
+      + "c.relforcerowsecurity AS forced, has_table_privilege('anon', c.oid, 'SELECT,INSERT,UPDATE,DELETE') AS anon_any "
+      + "FROM pg_class c WHERE c.relname = ANY($1) AND c.relnamespace='public'::regnamespace", [TENANT_TABLES]);
     const valid = rows.every((r) => r.owner === "zs_migrator" && r.rls && r.forced && !r.anon_any);
     return { ok: rows.length === TENANT_TABLES.length && rows.length >= 10 && valid, detail: rows };
   });
@@ -124,7 +124,7 @@ try {
         await c.query("ROLLBACK"); return out;
       } finally { c.release(); }
     };
-    const [a, b, none] = [await counts(tenantA), await counts(tenantB), await counts(null)];
+    const [a, b, none] = await Promise.all([counts(tenantA), counts(tenantB), counts(null)]);
     contactsA = a.crm_contacts ?? 0;
     const zero = (m: Record<string, number>) => Object.values(m).every((n) => n === 0);
     return { ok: contactsA >= 12 && zero(b) && zero(none), detail: { a, b, none } };
@@ -144,39 +144,37 @@ try {
     return { ok: Object.values(out).every((v) => v.startsWith("refused")), detail: out };
   });
   await check("pooled runtime connections keep tenants apart under 200 concurrent transactions", async () => {
-    const probe = await concurrentTenantProbe(createScopedDatabase(runtime, { ...scopedOptions, maxWaiting: 256 }),
+    const p = await concurrentTenantProbe(createScopedDatabase(runtime, { ...scopedOptions, maxWaiting: 256 }),
       [{ tenantId: tenantA, contacts: contactsA }, { tenantId: tenantB, contacts: 0 }]);
-    return { ok: probe.ok, detail: { transport, ...probe.detail } };
+    return { ok: p.ok, detail: { transport, ...p.detail } };
   });
   await check("pooled runtime sessions carry no session state into later transactions", async () => {
-    const probe = await sessionContaminationProbe(createScopedDatabase(runtime, scopedOptions), tenantB);
-    return { ok: probe.ok, detail: { transport, ...probe.detail } };
+    const p = await sessionContaminationProbe(createScopedDatabase(runtime, scopedOptions), tenantB);
+    return { ok: p.ok, detail: { transport, ...p.detail } };
   });
   await check("abandoned in-flight transactions leave no session state on reused backends", async () => {
     let reported = 0;
     const db = createScopedDatabase(runtime, { onResetFailure: () => { reported += 1; } });
-    const opts = abandonRounds === undefined ? {} : { rounds: abandonRounds };
-    const probe = await abandonedTransactionProbe(db, observer, tenantB, opts);
+    const probe = await abandonedTransactionProbe(db, observer, tenantB, abandonRounds === undefined ? {} : { rounds: abandonRounds });
     const gate = abandonGate(probe, expected);
     const unreported = reported === probe.detail.abandoned ? []
       : [`${probe.detail.abandoned} abandoned, ${reported} reported through onResetFailure`];
-    return { ok: gate.ok && unreported.length === 0, detail: { transport, verdict: gate.verdict, unreported, reported, ...probe.detail } };
+    return { ok: gate.ok && !unreported.length, detail: { transport, verdict: gate.verdict, unreported, reported, ...probe.detail } };
   });
   await check("no scoped transaction failed its session reset", async () =>
     ({ ok: resetFailures.length === 0, detail: { transport, failures: resetFailures.length, first: resetFailures.slice(0, 3) } }));
   await check("no cron job has an open failure alert", async () => {
     const open = await asService(service, async (tx) => {
-      const reg = await tx.query<{ present: string | null }>("SELECT to_regclass('public.cron_alerts') AS present");
-      if (reg.rows[0]?.present == null) return null;
+      if ((await tx.query<{ present: string | null }>("SELECT to_regclass('public.cron_alerts') AS present")).rows[0]?.present == null)
+        return null;
       return (await tx.query<{ job: string; failure_count: number; last_failed_at: Date; last_error: string }>(
         "SELECT job, failure_count, last_failed_at, last_error FROM public.cron_alerts "
-        + "WHERE resolved_at IS NULL ORDER BY last_failed_at DESC",
+        + "WHERE resolved_at IS NULL ORDER BY last_failed_at DESC"
       )).rows;
     });
     return open === null ? { ok: true, detail: "cron_alerts is not migrated yet" }
       : { ok: open.length === 0, detail: open.map((r) => ({ ...r, last_error: redactSecrets(r.last_error) })) };
   });
-
   await check("API: every JSON answer has nosniff and /v1 answers are no-store", async () => {
     const hdr = async (path: string, token: string | null) => {
       const res = await fetch(apiUrl + path, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
@@ -184,8 +182,7 @@ try {
       return { status: res.status, nosniff: res.headers.get("x-content-type-options"), cache: res.headers.get("cache-control") };
     };
     const seen = {
-      healthz: await hdr("/healthz", null),
-      unauthenticated: await hdr("/v1/crm/contacts", null),
+      healthz: await hdr("/healthz", null), unauthenticated: await hdr("/v1/crm/contacts", null),
       member: await hdr("/v1/crm/contacts", tokenA),
     };
     const ok = Object.values(seen).every((r) => r.nosniff === "nosniff")
@@ -228,7 +225,7 @@ try {
   });
   await check("API: missing, wrong-issuer, forged, sessionless and signed-out tokens get 401", async () => {
     const ended = await signIn(emailA);
-    const logout = await fetch(`${supabaseUrl}/auth/v1/logout?scope=local`, {
+    const logout = await statusOf(`${supabaseUrl}/auth/v1/logout?scope=local`, {
       method: "POST", headers: { apikey: anonKey, Authorization: `Bearer ${ended}` },
     });
     const forged = await signDevToken(
@@ -241,10 +238,7 @@ try {
       noSession: (await api("/v1/crm/contacts", await minted(tenantA, userA))).status,
       signedOut: (await api("/v1/crm/contacts", ended)).status,
     };
-    return {
-      ok: logout.status === 204 && Object.values(statuses).every((s) => s === 401),
-      detail: { logout: logout.status, ...statuses },
-    };
+    return { ok: logout === 204 && Object.values(statuses).every((s) => s === 401), detail: { logout, ...statuses } };
   });
   await check("API: 120 concurrent requests from tenant A's member and a non-member never cross", async () => {
     const rows = await Promise.all(Array.from({ length: 120 }, async (_, i) => {
@@ -256,19 +250,18 @@ try {
     return { ok: bad.length === 0, detail: { total: rows.length, bad: bad.slice(0, 5) } };
   });
   await check("API: the sign-in limit route is deployed, and refuses a call with no or a wrong secret (401, charges nothing)", async () => {
-    const call = async (headers: Record<string, string>) => (await fetch(apiUrl + SIGN_IN_ADMIT_PATH, {
+    const call = (headers: Record<string, string>) => statusOf(apiUrl + SIGN_IN_ADMIT_PATH, {
       method: "POST", headers: { "Content-Type": "application/json", ...headers },
       body: JSON.stringify({ address: "direct", perAddress: 5, global: 30 }),
-    })).status;
+    });
     const statuses = { none: await call({}), wrong: await call({ Authorization: `Bearer ${"x".repeat(48)}` }) };
     return { ok: Object.values(statuses).every((s) => s === 401), detail: statuses };
   });
   await check("dashboard proxy refuses anonymous, forged-cookie and bearer callers", async () => {
     const bypass: Record<string, string> = env.VERCEL_PROTECTION_BYPASS
       ? { "x-vercel-protection-bypass": env.VERCEL_PROTECTION_BYPASS } : {};
-    const reached = (await fetch(`${dashboardUrl}/sign-in`, { headers: bypass })).status;
-    const hit = async (path: string, h: Record<string, string> = {}) =>
-      (await fetch(`${dashboardUrl}${path}`, { headers: { ...bypass, ...h } })).status;
+    const hit = (path: string, h: Record<string, string> = {}) => statusOf(`${dashboardUrl}${path}`, { headers: { ...bypass, ...h } });
+    const reached = await hit("/sign-in");
     const statuses = {
       anonymous: await hit("/api/v1/crm/contacts"),
       forgedCookie: await hit("/api/v1/crm/contacts", { Cookie: "zs_dashboard_session=9999999999.abcdef.forged" }),

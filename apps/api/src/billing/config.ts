@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { shopifyBillingConfigSchema, type ShopifyBillingConfig } from "@zs/core";
 import {
-  assertCronBudgetFits, assertPinnedTls, caCertSchema, parseCronSwitch, workerBudget, type CronEnv,
+  assertCronBudgetFits, assertPinnedTls, caCertSchema, defined, parseCronSwitch, workerBudget, type CronEnv,
 } from "../delivery/worker-kit.js";
 import { int } from "../env-schema.js";
 
@@ -35,9 +35,7 @@ function parseShopify(src: Readonly<Record<string, string | undefined>>): Shopif
   catch { throw new Error("Invalid environment: BILLING_SHOPIFY_PLAN_HANDLES is not JSON"); }
   const parsed = shopifyBillingConfigSchema.safeParse({
     partnerId: src.BILLING_SHOPIFY_PARTNER_ID, token: src.BILLING_SHOPIFY_PARTNER_TOKEN, appId: src.BILLING_SHOPIFY_APP_ID,
-    planHandles,
-    ...(src.BILLING_SHOPIFY_API_VERSION === undefined ? {} : { apiVersion: src.BILLING_SHOPIFY_API_VERSION }),
-    ...(src.BILLING_SHOPIFY_BASE_URL === undefined ? {} : { baseUrl: src.BILLING_SHOPIFY_BASE_URL }),
+    planHandles, ...defined({ apiVersion: src.BILLING_SHOPIFY_API_VERSION, baseUrl: src.BILLING_SHOPIFY_BASE_URL }),
   });
   if (!parsed.success) {
     const msg = parsed.error.issues
@@ -54,7 +52,7 @@ export interface BillingRunnerEnv {
   readonly planGraceDays: number;
   readonly shopify: { readonly reader: ShopifyBillingConfig; readonly syncLimit: number } | null;
 }
-export type BillingEnv = CronEnv<BillingRunnerEnv>;
+type BillingEnv = CronEnv<BillingRunnerEnv>;
 export const assertBillingCronFits = (r: BillingRunnerEnv | null) => assertCronBudgetFits("BILLING_RUN_BUDGET_MS", r);
 
 export const parseBillingEnv = (env: Readonly<Record<string, string | undefined>>): BillingEnv =>
@@ -73,8 +71,7 @@ export const parseBillingEnv = (env: Readonly<Record<string, string | undefined>
       serviceDatabaseUrl: d.BILLING_DATABASE_URL, databaseCaCert: d.DATABASE_CA_CERT,
       claimLimit: d.BILLING_CLAIM_LIMIT, budgetMs: d.BILLING_RUN_BUDGET_MS, intervalMs: d.BILLING_INTERVAL_MS,
       stripeReader: d.BILLING_STRIPE_KEY === undefined ? null : {
-        secretKey: d.BILLING_STRIPE_KEY,
-        ...(d.BILLING_STRIPE_BASE_URL === undefined ? {} : { baseUrl: d.BILLING_STRIPE_BASE_URL }),
+        secretKey: d.BILLING_STRIPE_KEY, ...defined({ baseUrl: d.BILLING_STRIPE_BASE_URL }),
       },
       planGraceDays: d.BILLING_PLAN_GRACE_DAYS,
       shopify: shopify === null ? null : { reader: shopify, syncLimit: d.BILLING_SHOPIFY_SYNC_LIMIT },

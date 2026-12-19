@@ -4,7 +4,7 @@ import type { ScopedDatabase } from "@zs/db";
 import type { Pool } from "pg";
 import { serviceOf } from "../delivery/worker-kit.js";
 
-export interface OutreachRunSummary { readonly counts: OutreachRunCounts }
+interface OutreachRunSummary { readonly counts: OutreachRunCounts }
 export interface OutreachRunner { run(): Promise<OutreachRunSummary> }
 
 export function createOutreachRunner(deps: {

@@ -2,6 +2,7 @@ import { randomBytes, randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Pool } from "pg";
 import { DatabaseUnavailable, type ScopedDatabase, type Transaction } from "@zs/db";
+import { errMsg, pgCode } from "./hosted.js";
 import { withSavepoint } from "./script-utils.js";
 
 export type PoolerMode = "transaction" | "session";
@@ -27,8 +28,7 @@ export function hostedCheckArgs(argv: readonly string[]): { transport: PoolerMod
         throw new Error(`unsupported transport ${JSON.stringify(value)}: expected transaction (6543) or session (5432)`);
       args.transport = value;
     } else if (arg.startsWith(ABANDON_ROUNDS_FLAG)) {
-      const value = arg.slice(ABANDON_ROUNDS_FLAG.length);
-      const rounds = /^\d+$/.test(value) ? Number(value) : NaN;
+      const value = arg.slice(ABANDON_ROUNDS_FLAG.length), rounds = /^\d+$/.test(value) ? Number(value) : NaN;
       if (!(rounds >= 1 && rounds <= MAX_ABANDON_ROUNDS))
         throw new Error(`unsupported abandon rounds ${JSON.stringify(value)}: expected a whole number from 1 to ${MAX_ABANDON_ROUNDS}`);
       args.abandonRounds = rounds;
@@ -39,14 +39,10 @@ export function hostedCheckArgs(argv: readonly string[]): { transport: PoolerMod
 
 export function transportGate(port: string, expected: PoolerMode): { ok: boolean; detail: Record<string, unknown> } {
   const actual = poolerTransport(port);
-  if (actual.mode === "unknown")
-    return {
-      ok: false,
-      detail: { ...actual, expected, error: `unsupported transport: port ${port} is neither Supavisor transaction (6543) nor session (5432) mode` },
-    };
-  if (actual.mode !== expected)
-    return { ok: false, detail: { ...actual, expected, error: `runtime URL uses ${actual.mode} mode; the deployment uses ${expected} mode` } };
-  return { ok: true, detail: { ...actual, expected } };
+  const error = actual.mode === "unknown"
+    ? `unsupported transport: port ${port} is neither Supavisor transaction (6543) nor session (5432) mode`
+    : actual.mode !== expected ? `runtime URL uses ${actual.mode} mode; the deployment uses ${expected} mode` : undefined;
+  return { ok: error === undefined, detail: { ...actual, expected, ...(error ? { error } : {}) } };
 }
 
 const attempt = (tx: Transaction, sql: string, values: unknown[] = []) =>
@@ -56,6 +52,15 @@ const leftoverLines = (counts: Record<string, number>, subject: string) =>
   Object.entries(counts).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${subject} saw leftover ${k} state`);
 const sortedUnique = (values: Iterable<number>) => [...new Set(values)].sort((a, b) => a - b);
 const countBy = <T>(rows: readonly T[], pred: (r: T) => boolean) => rows.filter(pred).length;
+const bump = (map: Record<string, number>, key: string) => { map[key] = (map[key] ?? 0) + 1; };
+const txPid = async (tx: Transaction) => (await tx.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
+const countState = <T extends { custom: string | null; advisory: number }>(rows: readonly T[], prefix: string) => ({
+  custom: countBy(rows, (r) => (r.custom ?? "").startsWith(prefix)),
+  advisory: countBy(rows, (r) => r.advisory > 0),
+});
+const applySteps = async (
+  tx: Transaction, steps: readonly (readonly [string, string, readonly unknown[]])[], applied: Record<string, number>,
+) => { for (const [k, sql, p] of steps) if (await attempt(tx, sql, [...p])) applied[k] = (applied[k] ?? 0) + 1; };
 
 interface Read {
   pid: number; custom: string | null; app: string; tenant: string | null;
@@ -76,17 +81,19 @@ export async function sessionContaminationProbe(
     let pid = 0;
     try {
       await db.tenant(tenantId, async (tx) => {
-        pid = (await tx.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
+        pid = await txPid(tx);
         await tx.query("SELECT set_config('zs.contamination_probe', $1, false)", [marker]);
         await tx.query(`SET application_name = '${marker}'`);
-        if (await attempt(tx, "SELECT pg_advisory_lock(hashtext($1))", [marker])) applied.advisory += 1;
-        if (await attempt(tx, `CREATE TEMP TABLE ${name} AS SELECT 1 AS probe`)) applied.temp += 1;
-        if (await attempt(tx, `DECLARE ${name} CURSOR WITH HOLD FOR SELECT 1`)) applied.cursor += 1;
-        if (await attempt(tx, `LISTEN ${name}`)) applied.listen += 1;
+        await applySteps(tx, [
+          ["advisory", "SELECT pg_advisory_lock(hashtext($1))", [marker]],
+          ["temp", `CREATE TEMP TABLE ${name} AS SELECT 1 AS probe`, []],
+          ["cursor", `DECLARE ${name} CURSOR WITH HOLD FOR SELECT 1`, []],
+          ["listen", `LISTEN ${name}`, []],
+        ], applied);
         if (throws) throw probeError;
       });
       if (throws) unexpected.push("a throwing transaction committed");
-    } catch (error) { if (error !== probeError) unexpected.push(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { if (error !== probeError) unexpected.push(errMsg(error)); }
     if (pid) (throws ? dirtied.thrown : dirtied.committed).add(pid);
   };
   const read = () => db.tenant(tenantId, async (tx) => (await tx.query<Read>(
@@ -107,9 +114,8 @@ export async function sessionContaminationProbe(
     reads.push(...batch);
   }
   const contaminated = {
-    custom: countBy(reads, (r) => (r.custom ?? "").startsWith(MARKER)), app: countBy(reads, (r) => r.app.startsWith(MARKER)),
-    advisory: countBy(reads, (r) => r.advisory > 0), temp: countBy(reads, (r) => r.temp > 0),
-    cursor: countBy(reads, (r) => r.cursors > 0), listen: countBy(reads, (r) => r.listens > 0),
+    ...countState(reads, MARKER), app: countBy(reads, (r) => r.app.startsWith(MARKER)),
+    temp: countBy(reads, (r) => r.temp > 0), cursor: countBy(reads, (r) => r.cursors > 0), listen: countBy(reads, (r) => r.listens > 0),
   };
   const wrongTenant = countBy(reads, (r) => r.tenant !== tenantId);
   const failures = [
@@ -129,11 +135,8 @@ export async function sessionContaminationProbe(
   };
 }
 
-export function rejectionCode(error: unknown): string {
-  if (error instanceof DatabaseUnavailable) return error.reason;
-  if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") return error.code;
-  return error instanceof Error ? error.message : String(error);
-}
+export const rejectionCode = (error: unknown): string =>
+  error instanceof DatabaseUnavailable ? error.reason : pgCode(error) ?? errMsg(error);
 
 export async function concurrentTenantProbe(
   db: ScopedDatabase, targets: readonly [{ tenantId: string; contacts: number }, { tenantId: string; contacts: number }],
@@ -152,7 +155,7 @@ export async function concurrentTenantProbe(
   }));
   const rows = settled.flatMap((o) => (o.status === "fulfilled" ? [o.value] : []));
   const rejected: Record<string, number> = {};
-  for (const o of settled) if (o.status === "rejected") { const c = rejectionCode(o.reason); rejected[c] = (rejected[c] ?? 0) + 1; }
+  for (const o of settled) if (o.status === "rejected") bump(rejected, rejectionCode(o.reason));
   const bad = rows.filter((r) => r.setting !== r.tenant || r.foreign !== 0 || r.contacts !== r.expected);
   const failures = [
     ...Object.entries(rejected).map(([code, count]) => `${count} transactions rejected with ${code}`),
@@ -179,21 +182,22 @@ export async function abandonedTransactionProbe(
     (SELECT count(*)::int FROM pg_prepared_statements WHERE name LIKE 'zs\\_abandon\\_probe\\_%') AS prepared`;
 
   const abandon = async () => {
-    const marker = ABANDON_MARKER + randomBytes(6).toString("hex");
-    const key = randomInt(1, 2 ** 31 - 1);
+    const marker = ABANDON_MARKER + randomBytes(6).toString("hex"), key = randomInt(1, 2 ** 31 - 1);
     keys.push(key);
     const controller = new AbortController();
     let pid = 0, timer: ReturnType<typeof setTimeout> | undefined;
     const outcome = await db.tenant(tenantId, async (tx) => {
-      pid = (await tx.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
-      if (await attempt(tx, "SELECT pg_advisory_lock($1::int, $2::int)", [ABANDON_LOCK_SPACE, key])) applied.advisory += 1;
-      if (await attempt(tx, `PREPARE ${marker.replaceAll("-", "_")} AS SELECT 1`)) applied.prepared += 1;
-      if (await attempt(tx, "SELECT set_config('zs.abandon_probe', $1, false)", [marker])) applied.custom += 1;
+      pid = await txPid(tx);
+      await applySteps(tx, [
+        ["advisory", "SELECT pg_advisory_lock($1::int, $2::int)", [ABANDON_LOCK_SPACE, key]],
+        ["prepared", `PREPARE ${marker.replaceAll("-", "_")} AS SELECT 1`, []],
+        ["custom", "SELECT set_config('zs.abandon_probe', $1, false)", [marker]],
+      ], applied);
       const sleeping = tx.query("SELECT pg_sleep($1)", [sleepMs / 1000]);
       timer = setTimeout(() => controller.abort(), abandonAfterMs);
       await sleeping;
     }, { signal: controller.signal }).then(() => "completed", rejectionCode).finally(() => clearTimeout(timer));
-    outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+    bump(outcomes, outcome);
     if (pid) abandonedPids.add(pid);
   };
   const read = async () => {
@@ -220,8 +224,7 @@ export async function abandonedTransactionProbe(
 
   const abandoned = outcomes.aborted ?? 0;
   const leftovers = (rows: readonly AbandonRead[]) => ({
-    custom: countBy(rows, (r) => (r.custom ?? "").startsWith(ABANDON_MARKER)),
-    advisory: countBy(rows, (r) => r.advisory > 0), prepared: countBy(rows, (r) => r.prepared > 0),
+    ...countState(rows, ABANDON_MARKER), prepared: countBy(rows, (r) => r.prepared > 0),
   });
   const contaminated = { readers: leftovers(reads), observer: leftovers(observations) };
   const reused = reusedBy.readers + reusedBy.observer;

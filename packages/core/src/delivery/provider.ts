@@ -12,32 +12,26 @@ export type ProviderSendOutcome =
   | { readonly status: "rejected" | "failed" | "uncertain"; readonly code: string };
 export type ProviderLookupOutcome =
   | { readonly status: "accepted"; readonly providerMessageId: string }
-  | { readonly status: "not_found" }
-  | { readonly status: "unknown"; readonly code: string };
+  | { readonly status: "not_found" } | { readonly status: "unknown"; readonly code: string };
 export interface ProviderLookupOptions { readonly signal: AbortSignal; readonly tenantId: string; readonly deliveryId: string }
-
 export interface DeliveryProvider {
   readonly name: string;
   /** 0 = provider drops no repeats: worker never resends after an unknown outcome (D-8 rev 4). */
-  readonly dedupeWindowMs: number;
-  readonly outcomeWaitMs?: number;
+  readonly dedupeWindowMs: number; readonly outcomeWaitMs?: number;
   send(request: ProviderSendRequest, options: { readonly signal: AbortSignal }): Promise<ProviderSendOutcome>;
   lookup?(idempotencyKey: string, options: ProviderLookupOptions): Promise<ProviderLookupOutcome>;
 }
-
 export type ApprovalStanding = "approved" | "revoked" | "missing";
 export interface DeliveryApprovals {
   check(tx: Transaction, input: {
     readonly tenantId: string; readonly actionId: string; readonly messageId: string; readonly contentDigest: string;
   }): Promise<ApprovalStanding>;
 }
-
 type StoredStanding = "pending" | "approved" | "rejected" | "revoked" | "expired";
 export type ApprovalRecordCheck =
   | { readonly kind: "direct" }
   | { readonly kind: "stored"; readonly standing: StoredStanding; readonly contentMatches?: boolean }
   | { readonly kind: "standing"; readonly standing: StoredStanding; readonly current: boolean; readonly contentMatches: boolean };
-
 export const approvalsFromRecords = (
   approvalForAction: (
     tx: Transaction, tenantId: string, actionId: string, now: Date, content?: { messageId: string; contentDigest: string },

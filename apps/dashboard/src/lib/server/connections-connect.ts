@@ -15,7 +15,7 @@ import {
 } from "./http";
 import { isHttps, jsonAnswer, reportSetupProblem, trustProxyFromEnv, type LiveConfig, type LiveSetup } from "./live-config";
 import { isSameOrigin } from "./origin";
-import { relayResponse, requireLiveSession, type LiveSession } from "./supabase";
+import { relayResponse, withLiveSession, type LiveSession } from "./supabase";
 
 export const CONNECTIONS_RETURN_PATH = "/account/connections";
 const MAX_PARAM_LENGTH = 2048; const UNAVAILABLE = "unavailable"; const RELAY_HEADERS = ["content-type", "retry-after"];
@@ -35,33 +35,34 @@ const relayApi = async (
   ctx: LiveSession, path: string, method: string, headers: Record<string, string>,
   body?: Uint8Array<ArrayBuffer>, cookies?: (u: Response) => string[],
 ) => {
-  const upstream = await callApi(ctx, path, method, headers, body);
-  return upstream ? relayResponse(upstream, ctx.auth, RELAY_HEADERS, cookies?.(upstream)) : ctx.auth.finish(apiReply(502, "Internal"));
+  const res = await callApi(ctx, path, method, headers, body);
+  return res ? relayResponse(res, ctx.auth, RELAY_HEADERS, cookies?.(res)) : ctx.auth.finish(apiReply(502, "Internal"));
 };
+const withGrant = (req: Request, setup: LiveSetup | null, method: string, fn: (ctx: LiveSession, grant: string) => Promise<Response>) =>
+  withLiveSession(req, setup, method, (ctx) => {
+    const grant = grantOf(req); return grant === undefined ? ctx.auth.finish(apiReply(404, "NotFound")) : fn(ctx, grant);
+  });
 
-export async function startManagedConnect(
-  req: Request, setup: LiveSetup | null, toolkit: string, timing: BodyTiming = {},
-): Promise<Response> {
-  const ctx = await requireLiveSession(req, setup, "POST");
-  if (ctx instanceof Response) return ctx;
-  if (!toolkitSchema.safeParse(toolkit).success) return ctx.auth.finish(apiReply(404, "NotFound"));
-  const bytes = await readJsonBody(req, undefined, undefined, timing);
-  if (bytes instanceof Response) return ctx.auth.finish(bytes);
-  const bound = bindJsonBody(bytes, browserKeyOf(req));
-  if (!bound) return ctx.auth.finish(apiReply(400, "ValidationFailed"));
-  const upstream = await callApi(
-    ctx, `/v1/connections/${toolkit}/connect`, "POST", withIdem(req, { "Content-Type": "application/json" }), bound.body,
-  );
-  if (!upstream) return ctx.auth.finish(apiReply(502, "Internal"));
-  if (upstream.status !== 200) return relayResponse(upstream, ctx.auth, RELAY_HEADERS);
-  const attempt = upstream.headers.get(CONNECT_ATTEMPT_HEADER);
-  const answer = connectConnectionResponseSchema.safeParse(await upstream.json().catch(() => undefined));
-  if (attempt === null || !CONNECT_ATTEMPT_PATTERN.test(attempt) || !answer.success) return ctx.auth.finish(apiReply(502, "Internal"));
-  return ctx.auth.finish(withCookies(jsonAnswer(200, { authorizeUrl: answer.data.authorizeUrl }, API_HEADERS), [
-    connectCookie(BROWSER_COOKIE, bound.key, ctx.secure), connectCookie(ATTEMPT_COOKIE, attempt, ctx.secure),
-    expiredConnectCookie(GRANT_COOKIE, ctx.secure),
-  ]));
-}
+export const startManagedConnect = (req: Request, setup: LiveSetup | null, toolkit: string, timing: BodyTiming = {}) =>
+  withLiveSession(req, setup, "POST", async (ctx) => {
+    if (!toolkitSchema.safeParse(toolkit).success) return ctx.auth.finish(apiReply(404, "NotFound"));
+    const bytes = await readJsonBody(req, undefined, undefined, timing);
+    if (bytes instanceof Response) return ctx.auth.finish(bytes);
+    const bound = bindJsonBody(bytes, browserKeyOf(req));
+    if (!bound) return ctx.auth.finish(apiReply(400, "ValidationFailed"));
+    const upstream = await callApi(
+      ctx, `/v1/connections/${toolkit}/connect`, "POST", withIdem(req, { "Content-Type": "application/json" }), bound.body,
+    );
+    if (!upstream) return ctx.auth.finish(apiReply(502, "Internal"));
+    if (upstream.status !== 200) return relayResponse(upstream, ctx.auth, RELAY_HEADERS);
+    const attempt = upstream.headers.get(CONNECT_ATTEMPT_HEADER);
+    const answer = connectConnectionResponseSchema.safeParse(await upstream.json().catch(() => undefined));
+    if (attempt === null || !CONNECT_ATTEMPT_PATTERN.test(attempt) || !answer.success) return ctx.auth.finish(apiReply(502, "Internal"));
+    return ctx.auth.finish(withCookies(jsonAnswer(200, { authorizeUrl: answer.data.authorizeUrl }, API_HEADERS), [
+      connectCookie(BROWSER_COOKIE, bound.key, ctx.secure), connectCookie(ATTEMPT_COOKIE, attempt, ctx.secure),
+      expiredConnectCookie(GRANT_COOKIE, ctx.secure),
+    ]));
+  });
 
 export type CallbackOutcome =
   | { readonly connection: "connected" | "pending" }
@@ -100,22 +101,16 @@ export async function completeManagedConnect(req: Request, setup: LiveSetup | nu
   return connLanding(outcome, outcomeCookies(outcome, isHttps(req, setup.config.trustProxy)));
 }
 
-export async function managedConnectStatus(req: Request, setup: LiveSetup | null): Promise<Response> {
-  const ctx = await requireLiveSession(req, setup, "GET");
-  if (ctx instanceof Response) return ctx;
-  const outcome = await resolveCallback(ctx.config, req, "callback/status");
-  const payload = outcome.connection === "error" ? outcome : { connection: outcome.connection };
-  return ctx.auth.finish(withCookies(jsonAnswer(200, payload, API_HEADERS), outcomeCookies(outcome, ctx.secure)));
-}
+export const managedConnectStatus = (req: Request, setup: LiveSetup | null) =>
+  withLiveSession(req, setup, "GET", async (ctx) => {
+    const outcome = await resolveCallback(ctx.config, req, "callback/status");
+    const payload = outcome.connection === "error" ? outcome : { connection: outcome.connection };
+    return ctx.auth.finish(withCookies(jsonAnswer(200, payload, API_HEADERS), outcomeCookies(outcome, ctx.secure)));
+  });
 
-export async function readPendingConnection(req: Request, setup: LiveSetup | null): Promise<Response> {
-  const ctx = await requireLiveSession(req, setup, "GET");
-  if (ctx instanceof Response) return ctx;
-  const grant = grantOf(req);
-  if (grant === undefined) return ctx.auth.finish(apiReply(404, "NotFound"));
-  const drop = (u: Response) => (u.status === 404 ? [expiredConnectCookie(GRANT_COOKIE, ctx.secure)] : []);
-  return relayApi(ctx, "/v1/connections/pending", "GET", { [CONNECT_GRANT_HEADER]: grant }, undefined, drop);
-}
+export const readPendingConnection = (req: Request, setup: LiveSetup | null) =>
+  withGrant(req, setup, "GET", (ctx, grant) => relayApi(ctx, "/v1/connections/pending", "GET",
+    { [CONNECT_GRANT_HEADER]: grant }, undefined, (u) => (u.status === 404 ? [expiredConnectCookie(GRANT_COOKIE, ctx.secure)] : [])));
 
 export async function cancelPendingConnection(req: Request, setup: LiveSetup | null): Promise<Response> {
   if (!setup) return apiReply(404, "NotFound");
@@ -127,25 +122,19 @@ export async function cancelPendingConnection(req: Request, setup: LiveSetup | n
   const drop = dropAll(isHttps(req, trustProxy));
   const [attempt, grant] = [attemptOf(req), grantOf(req)];
   if (attempt === undefined && grant === undefined) return emptyNoStore(204, drop);
-  const ctx = await requireLiveSession(req, setup, "DELETE");
-  if (ctx instanceof Response) return ctx;
-  const headers: Record<string, string> = {
+  return withLiveSession(req, setup, "DELETE", (ctx) => relayApi(ctx, "/v1/connections/pending", "DELETE", {
     ...(grant !== undefined ? { [CONNECT_GRANT_HEADER]: grant } : {}),
     ...(attempt !== undefined ? { [CONNECT_ATTEMPT_HEADER]: attempt } : {}),
-  };
-  return relayApi(ctx, "/v1/connections/pending", "DELETE", headers, undefined, (u) => (u.ok || u.status === 404 ? drop : []));
+  }, undefined, (u) => (u.ok || u.status === 404 ? drop : [])));
 }
 
-export async function confirmManagedConnect(req: Request, setup: LiveSetup | null, timing: BodyTiming = {}): Promise<Response> {
-  const ctx = await requireLiveSession(req, setup, "POST");
-  if (ctx instanceof Response) return ctx;
-  const grant = grantOf(req);
-  if (grant === undefined) return ctx.auth.finish(apiReply(404, "NotFound"));
-  const bytes = await readJsonBody(req, undefined, undefined, timing);
-  if (bytes instanceof Response) return ctx.auth.finish(bytes);
-  const headers = withIdem(req, { "Content-Type": "application/json", [CONNECT_GRANT_HEADER]: grant });
-  // Keep attempt cookie so reloading the callback still answers "connected" (C-5).
-  const drop = (u: Response) => namesGrant(bytes, grant) && (u.ok || [403, 404, 409].includes(u.status))
-    ? [expiredConnectCookie(GRANT_COOKIE, ctx.secure)] : [];
-  return relayApi(ctx, "/v1/connections/confirm", "POST", headers, bytes, drop);
-}
+export const confirmManagedConnect = (req: Request, setup: LiveSetup | null, timing: BodyTiming = {}) =>
+  withGrant(req, setup, "POST", async (ctx, grant) => {
+    const bytes = await readJsonBody(req, undefined, undefined, timing);
+    if (bytes instanceof Response) return ctx.auth.finish(bytes);
+    const headers = withIdem(req, { "Content-Type": "application/json", [CONNECT_GRANT_HEADER]: grant });
+    // Keep attempt cookie so reloading the callback still answers "connected" (C-5).
+    const drop = (u: Response) => namesGrant(bytes, grant) && (u.ok || [403, 404, 409].includes(u.status))
+      ? [expiredConnectCookie(GRANT_COOKIE, ctx.secure)] : [];
+    return relayApi(ctx, "/v1/connections/confirm", "POST", headers, bytes, drop);
+  });

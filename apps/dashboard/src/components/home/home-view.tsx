@@ -3,20 +3,20 @@
 import { ArrowRight, CalendarBlank, ChatCircleDots, CheckCircle, Clock, Globe, MinusCircle, WarningCircle } from "@phosphor-icons/react";
 import Link from "next/link";
 import { type ReactNode, useMemo, useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Avatar } from "@/components/ui/avatar";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle, Tray, TrayBody, TrayHeader, TrayTitle } from "@/components/ui/card";
 import { KpiTile } from "@/components/ui/kpi-tile";
 import { EmptyState, ErrorNote, LoadingRows, Skeleton } from "@/components/ui/states";
 import { isPaused, LINK_CLS, OFFLINE, queryFallback } from "@/components/account/shared";
 import { bookingCustomerName, type HomeResults } from "@/lib/api";
-import { ORIGIN_LABELS, revenueSourceLabel } from "@/lib/lead-sources";
 import { useConnectionChecklist, type ChecklistStatus } from "@/lib/connection-checklist";
+import { greetingLine } from "@/lib/greeting";
+import { ORIGIN_LABELS, revenueSourceLabel } from "@/lib/lead-sources";
 import { plural } from "@/lib/plural";
 import { useBookings, useDisplayZone, useInboxCount, useResources, useResults, useThreads, useWallet } from "@/lib/queries";
 import { bookingTitle, resourceLabel } from "@/lib/resources";
-import { greetingLine } from "@/lib/greeting";
 import { READ_BILLING, READ_RESULTS, useCan } from "@/lib/session";
 import { addDays, formatDateKey, formatDay, formatRange, formatTime, weekdayOf, zonedDateKey } from "@/lib/time";
 import { cn, currencyDigits, formatMinor, formatNumber, weekChange } from "@/lib/utils";
@@ -39,17 +39,18 @@ const CHECK: Record<ChecklistStatus, { tile: "neutral" | "warn"; icon: typeof Ch
 const LINK_CARD = "card card-live block p-4 lg:px-6 lg:py-5";
 const TRAY_LINK = "-my-2 inline-flex min-h-11 items-center gap-1 rounded-pill text-sm font-bold " +
   "text-accent-ink underline-offset-4 hover:underline";
+const SUBHEAD = "text-xs font-bold tracking-[0.06em] text-muted uppercase";
+const [BAR_PRI, BAR_PREV] = ["h-1.5 rounded-pill bg-primary", "h-1 rounded-pill bg-border-strong"] as const;
 
-const TrayLink = ({ href, children }: { href: string; children: ReactNode }) => (
-  <Link href={href} className={TRAY_LINK}>{children} <ArrowRight size={16} aria-hidden /></Link>
-);
 const HomeTray = ({ id, title, action, className, children }: {
   id: string; title: string; action?: ReactNode; className?: string | undefined; children: ReactNode;
 }) => (
   <Tray className={className} aria-labelledby={id}>
-    <TrayHeader><TrayTitle id={id}>{title}</TrayTitle>{action}</TrayHeader>
-    {children}
+    <TrayHeader><TrayTitle id={id}>{title}</TrayTitle>{action}</TrayHeader>{children}
   </Tray>
+);
+const TrayLink = ({ href, children }: { href: string; children: ReactNode }) => (
+  <Link href={href} className={TRAY_LINK}>{children} <ArrowRight size={16} aria-hidden /></Link>
 );
 const IconTile = ({ tone, children }: { tone: keyof typeof TILE_TONES; children: ReactNode }) => (
   <span aria-hidden className={cn("flex size-11 shrink-0 items-center justify-center rounded-md", TILE_TONES[tone])}>{children}</span>
@@ -62,17 +63,18 @@ const NeedsRow = ({ icon, tone, title, detail, foot, arrow = true }: {
     <span className="min-w-0 flex-1">
       <span className="tabular block text-body leading-6 font-bold text-fg">{title}</span>
       <span className="block text-caption text-muted">{detail}</span>{foot}
-    </span>
-    {arrow ? <ArrowRight size={18} aria-hidden className="mt-1 shrink-0 text-muted" /> : null}
+    </span>{arrow ? <ArrowRight size={18} aria-hidden className="mt-1 shrink-0 text-muted" /> : null}
   </span>
+);
+const Bar = ({ v, max, cls }: { v: number; max: number; cls: string }) => (
+  <span className={cn("block", cls)} style={{ width: `${(v / max) * 100}%` }} />
 );
 
 function WeekTile({ id, label, compare, format, valueTestId, step = 1, className, children }: {
   id: string; label: string; compare: { thisWeek: number; lastWeek: number }; format: (v: number) => string;
   valueTestId: string; step?: number; className?: string; children: ReactNode;
 }) {
-  const change = weekChange(compare.thisWeek, compare.lastWeek);
-  const max = Math.max(compare.thisWeek, compare.lastWeek, 1);
+  const [change, max] = [weekChange(compare.thisWeek, compare.lastWeek), Math.max(compare.thisWeek, compare.lastWeek, 1)];
   const bars = [["This week", compare.thisWeek, "bg-primary"], ["Same time last week", compare.lastWeek, "bg-border-strong"]] as const;
   return (
     <KpiTile scrub={false} testId={`tile-${id}`} valueTestId={valueTestId} label={label} value={compare.thisWeek}
@@ -84,16 +86,14 @@ function WeekTile({ id, label, compare, format, valueTestId, step = 1, className
           <li key={n} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
             <span className="text-meta">{n}</span><span className="tabular text-fg-2">{format(v)}</span>
             <span aria-hidden className="col-span-2 h-1.5 overflow-hidden rounded-pill bg-tray">
-              <span className={cn("block h-full rounded-pill", bar)} style={{ width: `${(v / max) * 100}%` }} />
+              <Bar v={v} max={max} cls={cn("h-full rounded-pill", bar)} />
             </span>
           </li>
         ))}
-      </ul>
-      {children}
+      </ul>{children}
     </KpiTile>
   );
 }
-
 const SourceRows = ({ label, bySource }: {
   label: string; bySource: { source: keyof typeof ORIGIN_LABELS; thisWeek: number; lastWeek: number }[];
 }) => (
@@ -108,14 +108,11 @@ const SourceRows = ({ label, bySource }: {
     ))}
   </ul>
 );
-
 function RevenueTile({ data }: { data: HomeResults }) {
-  const [main, ...others] = data.revenue;
-  const won = data.wonDeals;
+  const [[main, ...others], won] = [data.revenue, data.wonDeals];
   if (!main) {
     const none = won.thisWeek + won.lastWeek === 0;
-    const msg = none
-      ? "Revenue shows here once a deal with a value moves to a won stage."
+    const msg = none ? "Revenue shows here once a deal with a value moves to a won stage."
       : `${formatNumber(won.thisWeek)} won this week and ${formatNumber(won.lastWeek)} last week. ` +
         "Add a value on the pipeline board to count them.";
     return (
@@ -132,45 +129,34 @@ function RevenueTile({ data }: { data: HomeResults }) {
       valueTestId="revenue-value" step={main.thisWeek % scale === 0 ? scale : 1} className="col-span-2 lg:col-span-1 lg:self-stretch">
       <p className="tabular text-xs text-meta">{formatNumber(won.thisWeek)} won this week, {formatNumber(won.lastWeek)} last week.</p>
       <div className="border-t border-border pt-3">
-        <h3 className="mb-2 text-xs font-bold tracking-[0.06em] text-muted uppercase">By lead source</h3>
+        <h3 className={cn("mb-2", SUBHEAD)}>By lead source</h3>
         <ul className="grid gap-3 sm:grid-cols-3 sm:gap-5">
           {main.bySource.map((i) => (
             <li key={i.source} data-source={i.source}>
               <div className="flex items-baseline justify-between gap-3 text-sm">
                 <span className="text-fg-2">{revenueSourceLabel(i.source)}</span>
-                <span className="tabular font-medium text-fg">
-                  {formatMinor(i.thisWeek, main.currency)}{" "}
-                  <span className="text-xs font-normal text-meta">last {formatMinor(i.lastWeek, main.currency)}</span>
-                </span>
+                <span className="tabular font-medium text-fg">{formatMinor(i.thisWeek, main.currency)}{" "}
+                  <span className="text-xs font-normal text-meta">last {formatMinor(i.lastWeek, main.currency)}</span></span>
               </div>
               <div className="mt-1 space-y-0.5" aria-hidden>
-                <div className="h-1.5 rounded-pill bg-primary" style={{ width: `${(i.thisWeek / maxSrc) * 100}%` }} />
-                <div className="h-1 rounded-pill bg-border-strong" style={{ width: `${(i.lastWeek / maxSrc) * 100}%` }} />
+                <Bar v={i.thisWeek} max={maxSrc} cls={BAR_PRI} /><Bar v={i.lastWeek} max={maxSrc} cls={BAR_PREV} />
               </div>
             </li>
           ))}
         </ul>
         <p className="mt-3 flex items-center gap-4 text-xs text-meta">
-          <span className="inline-flex items-center gap-1.5">
-            <span aria-hidden className="h-1.5 w-4 rounded-pill bg-primary" />This week
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span aria-hidden className="h-1 w-4 rounded-pill bg-border-strong" />Last week
-          </span>
+          {[[BAR_PRI, "This week"], [BAR_PREV, "Last week"]].map(([cls, word]) => (
+            <span key={word} className="inline-flex items-center gap-1.5"><span aria-hidden className={cn("w-4", cls)} />{word}</span>
+          ))}
         </p>
       </div>
       {others.length > 0 ? (
-        <div className="border-t border-border pt-3">
-          <h3 className="text-xs font-bold tracking-[0.06em] text-muted uppercase">Other currencies</h3>
+        <div className="border-t border-border pt-3"><h3 className={SUBHEAD}>Other currencies</h3>
           <ul className="mt-1 space-y-1 text-sm">
             {others.map((o) => (
-              <li key={o.currency} className="flex justify-between gap-3">
-                <span className="text-fg-2">{o.currency}</span>
-                <span className="tabular text-fg">
-                  {formatMinor(o.thisWeek, o.currency)}{" "}
-                  <span className="text-xs text-meta">last week {formatMinor(o.lastWeek, o.currency)}</span>
-                </span>
-              </li>
+              <li key={o.currency} className="flex justify-between gap-3"><span className="text-fg-2">{o.currency}</span>
+                <span className="tabular text-fg">{formatMinor(o.thisWeek, o.currency)}{" "}
+                  <span className="text-xs text-meta">last week {formatMinor(o.lastWeek, o.currency)}</span></span></li>
             ))}
           </ul>
         </div>
@@ -178,67 +164,56 @@ function RevenueTile({ data }: { data: HomeResults }) {
     </WeekTile>
   );
 }
-
 function ResultsSection() {
-  const resources = useResources();
-  const zone = useDisplayZone();
+  const [resources, zone] = [useResources(), useDisplayZone()];
   const query = useMemo(() => (resources.isPending ? null : { zone, weekStart: "monday" as const }), [resources.isPending, zone]);
   const results = useResults(query);
   const ranges = results.isSuccess
     ? `This week: ${formatRange(results.data.thisWeek.from, results.data.thisWeek.to, results.data.zone)}. ` +
       "Compared with the same span of last week: " +
       `${formatRange(results.data.lastWeek.from, results.data.lastWeek.to, results.data.zone)}. ` +
-      `Times in ${results.data.zone.replaceAll("_", " ")}.`
-    : "";
+      `Times in ${results.data.zone.replaceAll("_", " ")}.` : "";
   return (
     <HomeTray id="results-title" title="Results" className="lg:col-span-12" action={results.isSuccess ? (
       <p className="text-caption text-muted" title={ranges}>
-        <span aria-hidden>
-          Since {formatDay(results.data.thisWeek.from, results.data.zone)}, compared with the same time last week
-        </span>
+        <span aria-hidden>Since {formatDay(results.data.thisWeek.from, results.data.zone)}, compared with the same time last week</span>
         <span className="sr-only" data-testid="results-ranges">{ranges}</span>
       </p>
     ) : null}>
       {isPaused(resources) || isPaused(results) ? (
         <ErrorNote error={OFFLINE} retry={() => (resources.isPending ? resources.refetch() : results.refetch())} />
       ) : results.isPending ? (
-        <div aria-busy="true" aria-label="Loading results"
-          className="grid grid-cols-2 gap-1.5 lg:grid-cols-[2fr_1fr_1fr] lg:gap-2">
+        <div aria-busy="true" aria-label="Loading results" className="grid grid-cols-2 gap-1.5 lg:grid-cols-[2fr_1fr_1fr] lg:gap-2">
           <Skeleton className="col-span-2 h-40 lg:col-span-1" /><Skeleton className="h-40" /><Skeleton className="h-40" />
         </div>
       ) : results.isError ? <ErrorNote error={results.error} retry={() => results.refetch()} /> : (
         <TrayBody className="grid-cols-2 items-stretch lg:grid-cols-[2fr_1fr_1fr]">
           <RevenueTile data={results.data} />
           <WeekTile id="leads" label="New leads" compare={results.data.leads} format={formatNumber} valueTestId="tile-value">
-            <SourceRows label="New leads" bySource={results.data.leads.bySource} />
-          </WeekTile>
+            <SourceRows label="New leads" bySource={results.data.leads.bySource} /></WeekTile>
           <WeekTile id="bookings" label="Bookings" compare={results.data.bookings} format={formatNumber} valueTestId="tile-value">
-            <SourceRows label="Bookings" bySource={results.data.bookings.bySource} />
-          </WeekTile>
+            <SourceRows label="Bookings" bySource={results.data.bookings.bySource} /></WeekTile>
         </TrayBody>
       )}
     </HomeTray>
   );
 }
-
 function WalletCard({ className }: { className?: string }) {
   const wallet = useWallet(true);
   const fallback = queryFallback(wallet, { rows: 2, label: "Loading the wallet" });
+  const w = wallet.data;
   return (
     <HomeTray id="wallet-title" title="Wallet" className={className}>
-      {fallback ? <Card>{fallback}</Card> : wallet.data!.balance === 0 ? (
+      {fallback ? <Card>{fallback}</Card> : w!.balance === 0 ? (
         <EmptyState title="No money in the wallet yet">{WALLET_CAPTION}</EmptyState>
       ) : (
         <TrayBody><Card data-testid="wallet-balance">
           <p className="text-sm font-bold text-muted">Available</p>
           <p className="tabular mt-1 text-[32px] leading-none font-extrabold tracking-display text-fg">
-            {walletAmount(wallet.data!.available, wallet.data!.currency)}
-          </p>
-          {wallet.data!.reserved > 0 ? (
+            {walletAmount(w!.available, w!.currency)}</p>
+          {w!.reserved > 0 ? (
             <p className="tabular mt-2 text-caption text-fg-2">
-              {walletAmount(wallet.data!.reserved, wallet.data!.currency)} held for jobs in progress, of{" "}
-              {walletAmount(wallet.data!.balance, wallet.data!.currency)}
-            </p>
+              {walletAmount(w!.reserved, w!.currency)} held for jobs in progress, of {walletAmount(w!.balance, w!.currency)}</p>
           ) : null}
           <p className="mt-3 text-caption text-muted">{WALLET_CAPTION}</p>
         </Card></TrayBody>
@@ -246,6 +221,12 @@ function WalletCard({ className }: { className?: string }) {
     </HomeTray>
   );
 }
+const CustomerTag = ({ name }: { name: string | null }) => (
+  <><Avatar name={name} size="sm" /><span className="min-w-0 truncate text-caption text-fg-2">{name ?? "No customer linked"}</span></>
+);
+const ItemCopy = ({ label, detail }: { label: string; detail: string }) => (
+  <><p className="text-sm font-bold text-fg">{label}</p><p className="text-caption text-muted">{detail}</p></>
+);
 
 function ChecklistCard({ checklist, className }: { checklist: Needs["checklist"]; className?: string }) {
   const open = checklist.data?.filter((item) => item.status === "action").length ?? 0;
@@ -261,27 +242,21 @@ function ChecklistCard({ checklist, className }: { checklist: Needs["checklist"]
               {(checklist.data ?? []).map((item) => {
                 const c = CHECK[item.status];
                 return (
-                  <li key={item.id} data-testid={`checklist-${item.id}`}
-                    className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
+                  <li key={item.id} data-testid={`checklist-${item.id}`} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
                     <IconTile tone={c.tile}><c.icon size={20} /></IconTile>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-bold text-fg">{item.label}</p><p className="text-caption text-muted">{item.detail}</p>
-                    </div>
+                    <div className="min-w-0 flex-1"><ItemCopy label={item.label} detail={item.detail} /></div>
                     <Badge tone={c.badge} className="shrink-0">{item.badge}</Badge>
                   </li>
                 );
               })}
             </ul>
-            {checklist.isError ? (
-              <div className="mt-3"><ErrorNote error={checklist.error} retry={() => checklist.refetch()} /></div>
-            ) : null}
+            {checklist.isError ? <div className="mt-3"><ErrorNote error={checklist.error} retry={() => checklist.refetch()} /></div> : null}
           </>
         )}
       </Card>
     </HomeTray>
   );
 }
-
 function NextAppointments({ needs, className }: { needs: Needs; className?: string }) {
   const { now, zone, bookings, resources } = needs;
   const upcoming = bookings.data?.items ?? [];
@@ -297,13 +272,12 @@ function NextAppointments({ needs, className }: { needs: Needs; className?: stri
         <TrayBody className="flex-1 content-start">
           {groupByDay(upcoming, now, zone).map((day) => (
             <Card key={day.key}>
-              <p className="mb-2 flex justify-between gap-3 text-xs font-bold tracking-[0.06em] text-muted uppercase">
+              <p className={cn("mb-2 flex justify-between gap-3", SUBHEAD)}>
                 <span>{day.heading}</span><span>{formatDateKey(day.key)}</span>
               </p>
               <ul className="divide-y divide-border">
                 {day.items.map((b) => {
-                  const res = resources.data?.find((r) => r.id === b.resourceId);
-                  const customer = bookingCustomerName(b);
+                  const [res, customer] = [resources.data?.find((r) => r.id === b.resourceId), bookingCustomerName(b)];
                   const title = bookingTitle(b, res);
                   return (
                     <li key={b.id} className="flex gap-3 py-3 last:pb-0 sm:gap-4">
@@ -311,8 +285,7 @@ function NextAppointments({ needs, className }: { needs: Needs; className?: stri
                       <div className="min-w-0 flex-1">
                         <h3 className="truncate text-body font-semibold text-fg">{title.text}</h3>
                         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <Avatar name={customer} size="sm" />
-                          <span className="min-w-0 truncate text-caption text-fg-2">{customer ?? "No customer linked"}</span>
+                          <CustomerTag name={customer} />
                           {res && !title.fromService ? (
                             <Badge className="ml-auto" tone={resourceTone(res.id, resources.data)}>{resourceLabel(res)}</Badge>
                           ) : b.source === "website" ? (
@@ -333,16 +306,12 @@ function NextAppointments({ needs, className }: { needs: Needs; className?: stri
 }
 
 function useNeeds() {
-  const waiting = useInboxCount();
-  const threads = useThreads();
-  const checklist = useConnectionChecklist();
-  const now = useNowMinute();
-  const zone = useDisplayZone();
+  const [waiting, threads, checklist] = [useInboxCount(), useThreads(), useConnectionChecklist()];
+  const [now, zone] = [useNowMinute(), useDisplayZone()];
   const [cutoff, setCutoff] = useState(() => new Date().toISOString());
   const from = nextCutoff(cutoff, now, zone);
   if (from !== cutoff) setCutoff(from);
-  const bookings = useBookings({ from, limit: 4 });
-  const resources = useResources();
+  const [bookings, resources] = [useBookings({ from, limit: 4 }), useResources()];
   const reads = [threads, checklist, bookings, resources];
   const today = now ?? Date.parse(from);
   const model = needsModel({
@@ -354,47 +323,38 @@ function useNeeds() {
 }
 type Needs = ReturnType<typeof useNeeds>;
 
-function peopleLine(names: string[]): string {
+const peopleLine = (names: string[]) => {
   const short = names.map((n) => {
     const first = n.split(/\s+/)[0] ?? n;
     return n.includes("@") || first.length <= 2 || first.endsWith(".") ? n : first;
   });
   return short.length <= 4 ? short.join(", ") : `${short.slice(0, 3).join(", ")} and ${short.length - 3} more`;
-}
-function settledConnections(items: readonly { label: string }[]): string {
+};
+const settledConnections = (items: readonly { label: string }[]) => {
   const labels = items.map((i) => i.label);
-  if (labels.length === 0) return "Open Connections to see them";
+  if (!labels.length) return "Open Connections to see them";
   const list = labels.length === 1 ? labels[0] : `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
   return `${list} ${labels.length === 1 ? "is" : "are"} in Connections`;
-}
+};
+const readFail = (q: { isPending: boolean; isError: boolean; fetchStatus: string }) =>
+  isPaused(q) ? { title: "Couldn't check", detail: "You look offline" }
+    : q.isPending ? { title: "Checking…", detail: "Loading" }
+    : q.isError ? { title: "Couldn't check", detail: "Open to try again" } : null;
 
 function NeedsYou({ needs, className }: { needs: Needs; className?: string }) {
   const { waiting, threads, checklist, bookings, resources, next, now, zone, actions, people, count, state } = needs;
   const open = actions.length;
-  const unknown = (q: { isPending: boolean; isError: boolean; fetchStatus: string }) =>
-    isPaused(q) ? { title: "Couldn't check", detail: "You look offline" }
-      : q.isPending ? { title: "Checking…", detail: "Loading" }
-      : q.isError ? { title: "Couldn't check", detail: "Open to try again" } : null;
-  const inbox = unknown(threads);
-  const calendar = unknown(bookings) ?? (next ? unknown(resources) : null);
-  const connections = open > 0 ? null : unknown(checklist);
-  const resource = resources.data?.find((r) => r.id === next?.resourceId);
-  const customer = next ? bookingCustomerName(next) : null;
-
-  const inboxTitle = inbox?.title ??
-    (waiting > 0
-      ? `${formatNumber(waiting)} waiting for you`
-      : threads.hasNextPage ? "No recent replies waiting" : "Inbox clear");
-  const inboxDetail = inbox?.detail ??
-    (waiting > 0
-      ? "Replies and reviews in Inbox"
-      : threads.hasNextPage ? "Older conversations not checked" : "No replies or reviews waiting");
+  const [inbox, calendar] = [readFail(threads), readFail(bookings) ?? (next ? readFail(resources) : null)];
+  const connections = open > 0 ? null : readFail(checklist);
+  const [resource, customer] = [resources.data?.find((r) => r.id === next?.resourceId), next ? bookingCustomerName(next) : null];
+  const inboxTitle = inbox?.title ?? (waiting > 0 ? `${formatNumber(waiting)} waiting for you`
+    : threads.hasNextPage ? "No recent replies waiting" : "Inbox clear");
+  const inboxDetail = inbox?.detail ?? (waiting > 0 ? "Replies and reviews in Inbox"
+    : threads.hasNextPage ? "Older conversations not checked" : "No replies or reviews waiting");
   const calendarTitle = calendar?.title ?? (next ? nextTitle(next.startsAt, now, zone) : "No appointments coming up");
   const calendarDetail = calendar?.detail ?? (next ? (next.title ?? customer ?? "Next appointment") : "Open slots are on the calendar");
-  const connTitle = connections?.title ??
-    (open > 0
-      ? `${formatNumber(open)} connection${open === 1 ? "" : "s"} need${open === 1 ? "s" : ""} you`
-      : "No connection needs you");
+  const connTitle = connections?.title ?? (open > 0
+    ? `${formatNumber(open)} connection${open === 1 ? "" : "s"} need${open === 1 ? "s" : ""} you` : "No connection needs you");
   const connDetail = connections?.detail ?? (open > 0
     ? (checklist.isError ? "Couldn't check the others. Open Connections to try again." : "Open Connections to fix them.")
     : settledConnections(checklist.data ?? []));
@@ -403,8 +363,7 @@ function NeedsYou({ needs, className }: { needs: Needs; className?: string }) {
   return (
     <Tray className={className} aria-label="Needs you now">
       <TrayHeader>
-        <TrayTitle className="flex items-center gap-2">
-          Needs you
+        <TrayTitle className="flex items-center gap-2">Needs you
           {state === "settled" ? <span className={badgeCls} aria-label={plural(count, "item", "items")}>{count}</span> : null}
         </TrayTitle>
       </TrayHeader>
@@ -429,9 +388,7 @@ function NeedsYou({ needs, className }: { needs: Needs; className?: string }) {
           <NeedsRow icon={<CalendarBlank size={22} />} tone={calendar ? "neutral" : "accent"}
             title={calendarTitle} detail={calendarDetail}
             foot={!calendar && next ? (
-              <span className="mt-2.5 flex flex-wrap items-center gap-2">
-                <Avatar name={customer} size="sm" />
-                <span className="min-w-0 truncate text-caption text-fg-2">{customer ?? "No customer linked"}</span>
+              <span className="mt-2.5 flex flex-wrap items-center gap-2"><CustomerTag name={customer} />
                 {resource ? <Badge tone={resourceTone(resource.id, resources.data)}>{resourceLabel(resource)}</Badge> : null}
               </span>
             ) : undefined} />
@@ -442,9 +399,7 @@ function NeedsYou({ needs, className }: { needs: Needs; className?: string }) {
             <ul className="mt-4 divide-y divide-border rounded-md bg-inset px-3.5">
               {actions.map((item, i) => (
                 <li key={item.id} className="flex flex-wrap items-center gap-3 py-3">
-                  <div className="min-w-0 flex-1 basis-48">
-                    <p className="text-sm font-bold text-fg">{item.label}</p><p className="text-caption text-muted">{item.detail}</p>
-                  </div>
+                  <div className="min-w-0 flex-1 basis-48"><ItemCopy label={item.label} detail={item.detail} /></div>
                   {item.actionLabel ? (
                     <Button asChild variant={i === 0 ? "primary" : "secondary"} className="shrink-0">
                       <Link href="/account/connections">{item.actionLabel}</Link>
@@ -466,20 +421,18 @@ function NeedsYou({ needs, className }: { needs: Needs; className?: string }) {
 }
 
 function WeekStrip({ now, className }: { now: number | null; className?: string }) {
-  const zone = useDisplayZone();
-  const resources = useResources();
+  const [zone, resources] = [useDisplayZone(), useResources()];
   if (isPaused(resources)) {
     return <div className={cn("tray p-1.5!", className)}><ErrorNote error={OFFLINE} retry={() => resources.refetch()} /></div>;
   }
-  if (now === null || resources.isPending) return <div aria-hidden className={cn("h-[102px]", className)} />;
-  return <WeekDays now={now} zone={zone} className={className} />;
+  return now === null || resources.isPending ? <div aria-hidden className={cn("h-[102px]", className)} />
+    : <WeekDays now={now} zone={zone} className={className} />;
 }
 
 function WeekDays({ now, zone, className }: { now: number; zone: string; className?: string | undefined }) {
   const today = zonedDateKey(now, zone);
   const monday = addDays(today, 1 - weekdayOf(today));
-  const query = useMemo(() => weekStripQuery(monday, zone), [monday, zone]);
-  const bookings = useBookings(query);
+  const bookings = useBookings(useMemo(() => weekStripQuery(monday, zone), [monday, zone]));
   if (bookings.isError || isPaused(bookings)) {
     return (
       <div className={cn("tray p-1.5!", className)}>
@@ -488,15 +441,14 @@ function WeekDays({ now, zone, className }: { now: number; zone: string; classNa
       </div>
     );
   }
-  const weekKeys = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
-  const days = weekStripDays(bookings.data ?? { items: [], incomplete: false, loaded: 0 }, weekKeys, zone);
+  const days = weekStripDays(bookings.data ?? { items: [], incomplete: false, loaded: 0 },
+    Array.from({ length: 7 }, (_, i) => addDays(monday, i)), zone);
   const loading = bookings.isPending;
   return (
     <div className={className}>
       <ol aria-label="Days this week" aria-busy={loading || undefined} className="tray grid grid-cols-7 gap-0.5 p-1.5!">
         {days.map((day) => {
-          const isToday = day.key === today;
-          const past = day.key < today;
+          const [isToday, past] = [day.key === today, day.key < today];
           const [weekday = "", rest = ""] = formatDateKey(day.key, "long").split(", ");
           const dot = loading ? "skeleton"
             : day.known === "unknown" ? "ring-1 ring-border-strong ring-inset" : day.count > 0 ? "bg-primary" : "bg-transparent";
@@ -523,9 +475,7 @@ function WeekDays({ now, zone, className }: { now: number; zone: string; classNa
 }
 
 export function HomeView() {
-  const reports = useCan(READ_RESULTS);
-  const billing = useCan(READ_BILLING);
-  const needs = useNeeds();
+  const [reports, billing, needs] = [useCan(READ_RESULTS), useCan(READ_BILLING), useNeeds()];
   const { clock: now, zone, count, state, retry } = needs;
   return (
     <>
@@ -543,11 +493,9 @@ export function HomeView() {
         </div>
         <WeekStrip now={now} className="hidden lg:grid" />
       </header>
-      <SetupLine />
-      <ReconnectNotice />
+      <SetupLine /><ReconnectNotice />
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-flow-dense lg:grid-cols-12 lg:gap-4">
-        <NeedsYou needs={needs} className="lg:col-span-7" />
-        <WeekStrip now={needs.clock} className="lg:hidden" />
+        <NeedsYou needs={needs} className="lg:col-span-7" /><WeekStrip now={needs.clock} className="lg:hidden" />
         <NextAppointments needs={needs} className="lg:col-span-5 lg:self-stretch" />
         {reports ? <ResultsSection /> : null}
         <ChecklistCard checklist={needs.checklist} className="lg:col-span-5 lg:col-start-8" />

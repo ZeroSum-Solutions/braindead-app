@@ -9,12 +9,10 @@ import { runHostedMigrate } from "../hosted-migrate-run.js";
 import { describeHosted, hostedPool } from "../hosted.js";
 import { consoleIo, hostedTarget, runCli, sysClock } from "./cli-kit.js";
 
-const { values } = parseArgs({
-  options: {
-    "dry-run": { type: "boolean", default: false }, apply: { type: "boolean", default: false },
-    backup: { type: "string" }, receipt: { type: "string" }, migrations: { type: "string" },
-  },
-});
+const { values } = parseArgs({ options: {
+  "dry-run": { type: "boolean", default: false }, apply: { type: "boolean", default: false },
+  backup: { type: "string" }, receipt: { type: "string" }, migrations: { type: "string" },
+} });
 if (values["dry-run"] === values.apply) throw new Error("Pass exactly one of --dry-run or --apply");
 if (values.apply && (!values.backup || !values.receipt)) throw new Error("--apply needs --backup <file> and --receipt <file>");
 

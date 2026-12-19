@@ -12,7 +12,6 @@ export const [
   "catalog.intake.result", "catalog.intake.fail",
 ] as const;
 export const DOCUMENT_INTAKE_JOB_TARGET = "document_intake_job";
-export const DOCUMENT_INTAKE_KEY_PREFIX = "document-intake:";
 export const [
   INTAKE_MAX_BYTES, INTAKE_MAX_PAGES, INTAKE_MAX_ROWS, INTAKE_MAX_CELL, INTAKE_MAX_SNIPPET,
   INTAKE_MAX_COLUMNS, INTAKE_MAX_TABLES, INTAKE_MAX_ATTEMPTS, INTAKE_LEASE_MS, INTAKE_FILE_RETENTION_MS,

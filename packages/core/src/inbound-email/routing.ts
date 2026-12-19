@@ -11,8 +11,7 @@ const recipientsSchema = z.array(z.string()).max(1000).nullish().transform((list
 export const inboundEmailEventSchema = z.object({
   type: z.literal(INBOUND_EMAIL_EVENT_TYPE),
   data: z.object({
-    email_id: providerEmailIdSchema,
-    from: z.unknown(), // Read only after routing so unrouted mail returns 200 (IE-4, IE-8).
+    email_id: providerEmailIdSchema, from: z.unknown(), // Read only after routing so unrouted mail returns 200 (IE-4, IE-8).
     to: z.array(z.string()).max(1000), cc: recipientsSchema, bcc: recipientsSchema,
     received_for: recipientsSchema, subject: z.string().nullish(),
   }),
@@ -20,7 +19,6 @@ export const inboundEmailEventSchema = z.object({
 export type InboundEmailEvent = z.infer<typeof inboundEmailEventSchema>;
 export interface RoutedRecipient { readonly handle: string; readonly replyRef: string | null }
 export interface RecipientRouting { readonly recipients: readonly RoutedRecipient[]; readonly receivedForUnrouted: number }
-
 export const addressOf = (entry: string): string => (/<([^<>]*)>\s*$/.exec(entry)?.[1] ?? entry).trim();
 const splitAddress = (entry: string) => {
   const addr = addressOf(entry).toLowerCase(), at = addr.lastIndexOf("@");
@@ -28,14 +26,11 @@ const splitAddress = (entry: string) => {
 };
 /** IE-3: route up to 50 entries from to/cc/bcc at hub domain; received_for never routes (counted only). */
 export function routeRecipients(event: InboundEmailEvent, domain: string): RecipientRouting {
-  const hub = domain.toLowerCase();
-  const read = [...event.data.to, ...event.data.cc, ...event.data.bcc].slice(0, INBOUND_RECIPIENT_LIMIT);
-  const recipients: RoutedRecipient[] = [];
-  for (const entry of read) {
-    const parts = splitAddress(entry);
-    const local = parts?.domain === hub ? INBOUND_LOCAL_PART_PATTERN.exec(parts.local) : null;
-    if (local) recipients.push({ handle: local[1]!, replyRef: local[2] ?? null });
-  }
+  const hub = domain.toLowerCase(), read = [...event.data.to, ...event.data.cc, ...event.data.bcc].slice(0, INBOUND_RECIPIENT_LIMIT);
+  const recipients = read.flatMap((entry) => {
+    const parts = splitAddress(entry), local = parts?.domain === hub ? INBOUND_LOCAL_PART_PATTERN.exec(parts.local) : null;
+    return local ? [{ handle: local[1]!, replyRef: local[2] ?? null }] : [];
+  });
   const seen = new Set(read.map((e) => addressOf(e).toLowerCase()));
   const receivedForUnrouted = new Set(event.data.received_for
     .map((e) => addressOf(e).toLowerCase()).filter((a) => splitAddress(a)?.domain === hub && !seen.has(a))).size;

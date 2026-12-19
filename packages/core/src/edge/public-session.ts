@@ -9,23 +9,21 @@ import { PUBLIC_REQUEST_ACTION } from "../intake/public-request.js";
 import { findSlots } from "../reads/booking.js";
 import { loadPublishedPage, pageHasResource, publicPage } from "../reads/intake.js";
 import { confirmBooking, confirmBudget } from "./confirm-booking.js";
-import { directCommand, only } from "./dispatch-util.js";
+import { directCommand, only, parseInput, serviceActor } from "./dispatch-util.js";
 import { derivedId } from "./ids.js";
-import { directDispatch, parseInput, type EdgeDependencies } from "./session.js";
+import { directDispatch, type EdgeDependencies } from "./session.js";
 
-export const publicIntakeActorId = (tId: string) => derivedId(tId, "public-intake", "actor");
+export const publicIntakeActorId = serviceActor("public-intake");
 export function createPublicSession(deps: EdgeDependencies, ref: BookingPageRef) {
   const tenantId = C.uuidSchema.parse(ref.tenantId), pageId = C.uuidSchema.parse(ref.pageId);
-  const manage = deps.bookingKeys
-    ? { manage: { secret: deps.bookingKeys.secret, publicBaseUrl: deps.bookingKeys.publicBaseUrl } } : {};
+  const manage = deps.bookingKeys ? { manage: { secret: deps.bookingKeys.secret, publicBaseUrl: deps.bookingKeys.publicBaseUrl } } : {};
   const run = directDispatch(deps, tenantId, publicIntakeActorId(tenantId),
     only(PUBLIC_REQUEST_ACTION, C.CONFIRMATION_SEND_ACTION), manage);
   const read = <T>(work: (tx: Transaction) => Promise<T>) => deps.db.tenant(tenantId, work);
   /** P-4: unpublished page and unlinked resource match forged-key 404. */
   const requirePage = async (tx: Transaction, resourceId?: string) => {
     const row = await loadPublishedPage(tx, tenantId, pageId);
-    if (!row || (resourceId !== undefined && !(await pageHasResource(tx, tenantId, pageId, resourceId))))
-      throw new C.NotFound();
+    if (!row || (resourceId !== undefined && !(await pageHasResource(tx, tenantId, pageId, resourceId)))) throw new C.NotFound();
     return row;
   };
   return {
@@ -38,18 +36,14 @@ export function createPublicSession(deps: EdgeDependencies, ref: BookingPageRef)
       const key = parseInput(C.publicIdempotencyKeySchema, rawKey, "Idempotency-Key");
       const { website: _honeypot, botToken: _token, ...input } = parseInput(C.publicBookingRequestBodySchema, body);
       const k = `public:${pageId}:${key}`, bookingId = derivedId(tenantId, k, "booking");
-      const cmd = directCommand(tenantId, k, PUBLIC_REQUEST_ACTION, "booking", bookingId, {
-        ...input, bookingId, intakeItemId: derivedId(tenantId, k, "intake"),
-        contactId: derivedId(tenantId, k, "contact"), pageId,
-      });
-      const { result: r } = await requestPublicBooking(cmd, { dispatch: run });
+      const { result: r } = await requestPublicBooking(directCommand(tenantId, k, PUBLIC_REQUEST_ACTION, "booking", bookingId, {
+        ...input, bookingId, intakeItemId: derivedId(tenantId, k, "intake"), contactId: derivedId(tenantId, k, "contact"), pageId,
+      }), { dispatch: run });
       if (deps.bookingKeys && linkOrigin(deps.bookingKeys.publicBaseUrl))
         await confirmBooking(run, tenantId, bookingId, "booked", confirmBudget(deps.timeLeft));
       // P-6: omit outcome and contact from public reply.
-      return {
-        requestId: r.intakeItemId, status: "confirmed" as const,
-        resourceId: r.resourceId, startsAt: r.startsAt, endsAt: r.endsAt,
-      };
+      return { requestId: r.intakeItemId, status: "confirmed" as const,
+        resourceId: r.resourceId, startsAt: r.startsAt, endsAt: r.endsAt };
     },
   };
 }

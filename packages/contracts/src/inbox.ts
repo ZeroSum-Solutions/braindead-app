@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  actionOutSchema, emptyObjectSchema, idCmdSchema, idSchema, nonnegInt, obj, pageQuerySchema, pageSchema, postgresText,
+  actionOutSchema, emptyObjectSchema, idSchema, nonnegInt, obj, pageQuerySchema, pageSchema, postgresText, targetCmd,
 } from "./primitives.js";
 import { bookingInstantSchema } from "./booking.js";
 import { crmInstantSchema } from "./crm.js";
@@ -22,8 +22,7 @@ export const threadIdSchema = z.string()
   .transform((v) => v.toLowerCase());
 export const threadKindSchema = z.enum(["customer", "visitor", "sender"]);
 
-const replyCmd = <A extends string, P extends z.ZodObject<{ replyId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, "inbox_reply", p, "replyId");
+const replyCmd = targetCmd("inbox_reply", "replyId");
 export const draftReplyInputSchema = obj({
   replyId: idSchema, contactId: idSchema, subject: replySubjectSchema.nullable(), body: replyBodySchema,
 });
@@ -48,10 +47,8 @@ export const replyOutputSchema = actionOutSchema(replyRecordSchema);
 export const draftReplyRequestSchema = obj({
   contactId: idSchema, subject: replySubjectSchema.nullable().default(null), body: replyBodySchema,
 });
-export type DraftReplyRequest = z.input<typeof draftReplyRequestSchema>;
 export const replyStepRequestSchema = emptyObjectSchema;
 export const approveReplyRequestSchema = obj({ destination: z.lazy(() => sendDestinationSchema).optional() });
-export type ApproveReplyRequest = z.infer<typeof approveReplyRequestSchema>;
 
 export const threadSummarySchema = obj({
   id: z.string(), kind: threadKindSchema, contactId: idSchema.nullable(), intakeItemId: idSchema.nullable(),

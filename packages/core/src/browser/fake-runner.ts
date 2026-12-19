@@ -3,7 +3,7 @@ import type { BrowserStopReason } from "@zs/contracts";
 import { z } from "zod";
 import { createFakeTextModel, type TextModel, type TextModelRequest } from "../agents/model.js";
 import { createRequestPolicy, type BrowserResourceType } from "./policy.js";
-import { refuseWriteTasks, type BrowserPlanCommand, type BrowserPlanOutcome, type BrowserRunner } from "./port.js";
+import { refuseWriteTasks, type BrowserPlanCommand, type BrowserPlanOutcome, type BrowserRunner } from "./profile.js";
 import { createSecretRedactor } from "./redact.js";
 
 export const BROWSER_PLANNER_SYSTEM = [
@@ -150,9 +150,8 @@ export function createFakeBrowserRunner(options: FakeRunnerOptions): FakeBrowser
           const res = track(await request("POST", (eventUrl = resolve(form.action)), "form", body));
           if (!("denied" in res) && res.status === 401) return stopped("needs_owner");
           if (!("denied" in res)) page = parsePage(res.url, new TextDecoder().decode(res.bytes));
-        } else if (act.action === "open") {
-          track(await load((eventUrl = real(act.url))));
-        } else if (act.action === "click_link" || act.action === "click_button") {
+        } else if (act.action === "open") track(await load((eventUrl = real(act.url))));
+        else if (act.action === "click_link" || act.action === "click_button") {
           eventAction = "click_link";
           const el = act.action === "click_link"
             ? matchRedacted((cur?.elements ?? []).filter((e) => e.href !== null), (e) => e.href!, act.href)
@@ -161,17 +160,16 @@ export function createFakeBrowserRunner(options: FakeRunnerOptions): FakeBrowser
           eventUrl = el.href ? resolve(el.href) : cur?.url;
           for (const line of el.requests) {
             const [verb, path] = line.split(/\s+/, 2);
-            const res = track(await request(verb ?? "GET", resolve(path ?? "/"), "fetch"));
-            if ("denied" in res) { eventUrl = resolve(path ?? "/"); break; }
+            if ("denied" in track(await request(verb ?? "GET", resolve(path ?? "/"), "fetch"))) {
+              eventUrl = resolve(path ?? "/"); break;
+            }
           }
           if (!denied && el.href) track(await load(resolve(el.href)));
         } else if (act.action === "set_date_filter") {
           const form = cur?.forms.find((f) => f.fields.includes("month"));
           if (!form) return stopped("runner_error");
-          const t = new URL(resolve(form.action));
-          t.searchParams.set("month", act.month);
-          eventAction = "set_date_filter";
-          track(await load((eventUrl = t.href)));
+          const t = new URL(resolve(form.action)); t.searchParams.set("month", act.month);
+          eventAction = "set_date_filter"; track(await load((eventUrl = t.href)));
         } else if (act.action === "download") {
           eventAction = "download";
           const res = track(await request("GET", (eventUrl = resolve(real(act.href))), "document"));
@@ -185,9 +183,10 @@ export function createFakeBrowserRunner(options: FakeRunnerOptions): FakeBrowser
           eventAction = "click_link";
           track(await request(form.method, (eventUrl = resolve(form.action)), "form", new URLSearchParams()));
         }
-        if (denied) { await record({ action: "stop", ...(eventUrl ? { url: eventUrl } : {}), usage }); return stopped(denied); }
+        const loc = eventUrl ? { url: eventUrl } : {};
+        if (denied) return await record({ action: "stop", ...loc, usage }), stopped(denied);
         history.push({ action: act.action, ...(eventUrl ? { url: redact.url(eventUrl) } : {}) });
-        const recorded = await record({ action: eventAction, ...(eventUrl ? { url: eventUrl } : {}), usage });
+        const recorded = await record({ action: eventAction, ...loc, usage });
         steps += 1;
         if (recorded.stop) return stopped(recorded.stop);
       }

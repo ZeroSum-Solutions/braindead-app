@@ -16,6 +16,7 @@ export function LoadingRows({ rows = 3, label = "Loading" }: { rows?: number; la
   );
 }
 
+const NOTE_CLS = "flex items-start rounded-md text-sm text-fg-2";
 const ACTION = "mt-2 min-h-11 font-bold text-accent-ink underline-offset-4 hover:underline";
 
 export function ErrorNote({ error, retry, message: override }: {
@@ -25,7 +26,7 @@ export function ErrorNote({ error, retry, message: override }: {
   const signedOut = isApiError(error) && error.kind === "unauthorized";
   const onClick = signedOut ? () => window.location.assign(readEnvConfig().mode === "live" ? "/sign-in" : "/") : retry;
   return (
-    <div role="alert" className="flex items-start gap-3 rounded-md bg-danger-tint p-4 text-sm text-fg-2">
+    <div role="alert" className={cn(NOTE_CLS, "gap-3 bg-danger-tint p-4")}>
       <WarningCircle size={20} aria-hidden className="mt-px shrink-0 text-danger" />
       <div className="flex-1">
         <p>{message}</p>
@@ -35,22 +36,17 @@ export function ErrorNote({ error, retry, message: override }: {
   );
 }
 
-export function IncompleteNote({ list }: { list: { incomplete: boolean; loaded: number } | undefined }) {
-  if (!list?.incomplete) return null;
-  return (
-    <p role="status" data-testid="list-incomplete" className="mb-3 flex items-start gap-2 rounded-md bg-warn-tint p-3 text-sm text-fg-2">
-      <WarningCircle size={20} aria-hidden className="mt-px shrink-0 text-warn" />
-      <span>List incomplete — showing first {list.loaded.toLocaleString("en-US")}.</span>
-    </p>
-  );
-}
+export const IncompleteNote = ({ list }: { list: { incomplete: boolean; loaded: number } | undefined }) => list?.incomplete ? (
+  <p role="status" data-testid="list-incomplete" className={cn(NOTE_CLS, "mb-3 gap-2 bg-warn-tint p-3")}>
+    <WarningCircle size={20} aria-hidden className="mt-px shrink-0 text-warn" />
+    <span>List incomplete — showing first {list.loaded.toLocaleString("en-US")}.</span>
+  </p>
+) : null;
 
-export function EmptyState({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
-  return (
-    <div className="rounded-lg border border-dashed border-border-strong bg-surface px-4 py-8 text-center">
-      <p className="font-bold text-fg">{title}</p>
-      {children ? <p className="mt-1 text-sm text-muted">{children}</p> : null}
-      {action ? <div className="mt-4">{action}</div> : null}
-    </div>
-  );
-}
+export const EmptyState = ({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) => (
+  <div className="rounded-lg border border-dashed border-border-strong bg-surface px-4 py-8 text-center">
+    <p className="font-bold text-fg">{title}</p>
+    {children ? <p className="mt-1 text-sm text-muted">{children}</p> : null}
+    {action ? <div className="mt-4">{action}</div> : null}
+  </div>
+);

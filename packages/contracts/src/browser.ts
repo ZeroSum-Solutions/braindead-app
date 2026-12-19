@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   actionOutSchema, cmdSchema, emptyObjectSchema, idSchema, instantSchema, int, intRange, listResponseSchema,
-  obj, str, tenantCmdSchema, unique,
+  obj, str, tenantCmd, unique,
 } from "./primitives.js";
 
 /** Browser tasks (browser-tasks.md BT-1..BT-13). */
@@ -107,7 +107,7 @@ export const browserStatusSchema = obj({
 });
 export type BrowserStatus = z.infer<typeof browserStatusSchema>;
 
-const settingsCmd = <A extends string, P extends z.ZodType>(a: A, p: P) => tenantCmdSchema(a, "browser_settings", p);
+const settingsCmd = tenantCmd("browser_settings");
 export const saveBrowserTargetCommandSchema = cmdSchema("browser.target.save", "browser_target", saveBrowserTargetRequestSchema);
 export const updateBrowserSettingsCommandSchema = settingsCmd("browser.settings.update", updateBrowserSettingsRequestSchema);
 export const killBrowserCommandSchema = settingsCmd("browser.kill", killBrowserRequestSchema);

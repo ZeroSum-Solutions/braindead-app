@@ -1,8 +1,10 @@
 // Shared primitives for connections/ and shopify/ (zero cycle): constants, bounded HTTP, HMAC,
-// limiter charging, signed worker RPC, and short-transaction DB/lease/lock/budget helpers.
+// limiter charging, signed worker RPC, and short-transaction DB/lease/lock helpers.
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { z } from "zod";
+import { Conflict } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
+import { asObj, qFirst, qHit as txHit, readBoundedText, tryJson } from "../common.js";
 import { ConnectionsRefused } from "../edge/errors.js";
 import type { ConnectionCharge, ConnectionLimiter, ConnectionReceipt } from "./limits.js";
 import type { ConnectorEnv } from "./signing.js";
@@ -14,26 +16,22 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 export const KEY_32_RE = /^[A-Za-z0-9_-]{43}$/;
 export const B64_32_RE = /^[A-Za-z0-9+/]{43}=$/;
 export const SHOP_GID_RE = /^gid:\/\/shopify\/Shop\/([0-9]{1,20})$/;
-export const TENANT_LIVE_SHOPIFY_SQL =
-  "SELECT 1 FROM connections WHERE tenant_id=$1 AND toolkit='shopify' AND status IN ('active','reauthorize','disconnecting')";
-export const INVALID_BODY = { status: 400 as const, body: { error: "invalid_body" } };
-
-export const asRecord = (v: unknown): Record<string, unknown> | undefined =>
-  typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
-export const safeReport = <T>(fn: ((event: T) => void) | undefined, event: T): void => {
-  try { fn?.(event); } catch { /* a reporter never breaks the caller */ }
-};
+export const hasLiveToolkit = (tx: Transaction, tenantId: string, toolkit: string) => txHit(tx,
+  `SELECT 1 FROM connections WHERE tenant_id=$1 AND toolkit=${toolkit === "shopify" ? "'shopify'" : "$2"}`
+  + " AND status IN ('active','reauthorize','disconnecting')", toolkit === "shopify" ? [tenantId] : [tenantId, toolkit]);
+export async function requireNotConnected(tx: Transaction, tenantId: string, toolkit: string): Promise<void> {
+  if (await hasLiveToolkit(tx, tenantId, toolkit)) {
+    throw new Conflict("This app is already connected", { reason: "already_connected" });
+  }
+}
 export const withDeadline = (signal: AbortSignal | undefined, ms = CONNECTOR_TIMEOUT_MS): AbortSignal => {
   const timeout = AbortSignal.timeout(ms);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
 };
 export const isAppUninstallPayloadConfirmed = (payload: unknown): boolean => {
-  const p = asRecord(payload);
+  const p = asObj(payload);
   return p !== undefined && Array.isArray(p["userErrors"]) && p["userErrors"].length === 0
-    && typeof asRecord(p["app"])?.["id"] === "string";
-};
-export const tryParseJson = (raw: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } => {
-  try { return { ok: true, value: JSON.parse(raw) }; } catch { return { ok: false }; }
+    && typeof asObj(p["app"])?.["id"] === "string";
 };
 export const sqlCols = (fields: readonly string[], alias?: string): string =>
   fields.map((f) => (alias ? `${alias}.${f}` : f)).join(", ");
@@ -53,29 +51,40 @@ export function verifyHmacTags(
   return valid;
 }
 
-/** Reads at most `maxBytes`; cancels the stream immediately on overflow or read error. */
-export async function readBoundedBody(
-  response: Response, maxBytes: number,
-): Promise<{ readonly ok: true; readonly text: string } | { readonly ok: false; readonly reason: "too_large" }> {
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    await response.body?.cancel().catch(() => undefined);
-    return { ok: false, reason: "too_large" };
+export type BoundedFetch =
+  | {
+    readonly ok: true; readonly status: number; readonly headers: Headers; readonly text: string;
+    readonly json: ReturnType<typeof tryJson>;
   }
-  if (!response.body) return { ok: true, text: "" };
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+  | { readonly ok: false; readonly reason: "timeout" | "network" | "status" | "too_large"; readonly status?: number };
+/** Runs a no-redirect request under timeout + bounded body reading (`maxErrorBytes` drops oversized error bodies). */
+export async function fetchBounded(
+  doFetch: typeof fetch, url: string, init: RequestInit,
+  opts: { timeoutMs: number; signal?: AbortSignal; maxBytes: number; maxErrorBytes?: number; acceptStatus?: number },
+): Promise<BoundedFetch> {
+  const timeout = AbortSignal.timeout(opts.timeoutMs);
+  const why = (e?: unknown): "timeout" | "network" =>
+    timeout.aborted || (e instanceof Error && e.name === "TimeoutError") ? "timeout" : "network";
+  let res: Response;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) { await reader.cancel().catch(() => undefined); return { ok: false, reason: "too_large" }; }
-      chunks.push(value);
+    res = await doFetch(url, {
+      ...init, redirect: "error", signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+    });
+  } catch (e) { return { ok: false, reason: why(e) }; }
+  if (opts.acceptStatus !== undefined && res.status !== opts.acceptStatus) {
+    await res.body?.cancel().catch(() => undefined);
+    return { ok: false, reason: "status", status: res.status };
+  }
+  const dropErr = !res.ok && opts.maxErrorBytes !== undefined;
+  try {
+    const read = await readBoundedText(res, dropErr ? opts.maxErrorBytes! : opts.maxBytes);
+    if (!read.ok) {
+      return dropErr
+        ? { ok: true, status: res.status, headers: res.headers, text: "", json: { ok: false } }
+        : { ok: false, reason: "too_large", status: res.status };
     }
-  } catch (error) { await reader.cancel().catch(() => undefined); throw error; }
-  return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
+    return { ok: true, status: res.status, headers: res.headers, text: read.text, json: read.text ? tryJson(read.text) : { ok: false } };
+  } catch (e) { return { ok: false, reason: why(e), status: res.status }; }
 }
 
 export class ConnectorUnavailable extends Error {
@@ -84,19 +93,14 @@ export class ConnectorUnavailable extends Error {
     this.name = "ConnectorUnavailable";
   }
 }
-
 export async function chargeLimiter(
   limiter: ConnectionLimiter, charges: readonly ConnectionCharge[], signal?: AbortSignal, withReceipt = false,
 ): Promise<ConnectionReceipt | undefined> {
   const opts = signal ? { signal } : {};
-  if (withReceipt && limiter.takeWithReceipt) {
-    const taken = await limiter.takeWithReceipt(charges, opts);
-    if (!taken.ok) throw new ConnectionsRefused("rate_limited", taken.retryAfterSeconds);
-    return taken.receipt;
-  }
-  const taken = await limiter.take(charges, opts);
+  const taken = withReceipt && limiter.takeWithReceipt
+    ? await limiter.takeWithReceipt(charges, opts) : await limiter.take(charges, opts);
   if (!taken.ok) throw new ConnectionsRefused("rate_limited", taken.retryAfterSeconds);
-  return undefined;
+  return "receipt" in taken ? (taken.receipt as ConnectionReceipt | undefined) : undefined;
 }
 export async function tryConnector<T>(work: Promise<T>, isExtra?: (e: unknown) => boolean): Promise<T> {
   try { return await work; } catch (error) {
@@ -116,8 +120,7 @@ export function createSignedRpcCaller(
     readonly path: string; readonly body: string; readonly now: Date;
   }) => Record<string, string>,
 ) {
-  const origin = new URL(config.workerUrl);
-  const doFetch = config.fetch ?? fetch;
+  const origin = new URL(config.workerUrl), doFetch = config.fetch ?? fetch;
   const timeoutMs = config.timeoutMs ?? CONNECTOR_TIMEOUT_MS;
   return async function call<Out>(
     operation: string, request: unknown, schema: z.ZodType<Out>,
@@ -127,35 +130,25 @@ export function createSignedRpcCaller(
     const headers = sign({
       secret: config.secrets.current, env: config.env, host: origin.host, path, body, now: config.clock.now(),
     });
-    const timeout = AbortSignal.timeout(timeoutMs);
-    let response: Response;
-    try {
-      response = await doFetch(`${origin.origin}${path}`, {
-        method: "POST", redirect: "error", headers: { ...headers, "content-type": "application/json" }, body,
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-    } catch { throw new ConnectorUnavailable(timeout.aborted ? "timeout" : "network"); }
-    try {
-      if (response.status !== 200) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new ConnectorUnavailable("status");
-      }
-      const read = await readBoundedBody(response, maxBytes);
-      if (!read.ok) throw new ConnectorUnavailable("too_large");
-      const json = tryParseJson(read.text);
-      const parsed = json.ok ? schema.safeParse(json.value) : null;
-      if (!parsed?.success) throw new ConnectorUnavailable("malformed");
-      return onHeaders ? onHeaders(response.headers, parsed.data) : parsed.data;
-    } catch (error) {
-      if (error instanceof ConnectorUnavailable) throw error;
-      throw new ConnectorUnavailable(timeout.aborted ? "timeout" : "network");
-    }
+    const res = await fetchBounded(doFetch, `${origin.origin}${path}`,
+      { method: "POST", headers: { ...headers, "content-type": "application/json" }, body },
+      { timeoutMs, ...(signal ? { signal } : {}), maxBytes, acceptStatus: 200 });
+    if (!res.ok) throw new ConnectorUnavailable(res.reason);
+    const parsed = res.json.ok ? schema.safeParse(res.json.value) : null;
+    if (!parsed?.success) throw new ConnectorUnavailable("malformed");
+    return onHeaders ? onHeaders(res.headers, parsed.data) : parsed.data;
   };
 }
-
-export class PassLimit extends Error {
-  constructor(readonly why: "time" | "calls" | "budget") { super(`pass limit ${why}`); }
+export async function dispatchRpc(
+  req: z.ZodType, run: (data: never, signal?: AbortSignal) => Promise<unknown>, rawBody: string, signal?: AbortSignal,
+): Promise<{ readonly status: 200 | 400; readonly body: unknown }> {
+  const json = tryJson(rawBody);
+  const parsed = json.ok ? req.safeParse(json.value) : null;
+  return parsed?.success ? { status: 200, body: await run(parsed.data as never, signal) }
+    : { status: 400 as const, body: { error: "invalid_body" } };
 }
+
+export class PassLimit extends Error { constructor(readonly why: "time" | "calls" | "budget") { super(`pass limit ${why}`); } }
 export interface PassContext { readonly deadline: number; calls: number; readonly maxCalls: number }
 
 /** Shared service-role DB, lease, and key-lock helpers (C-9, C-22): never hold a tx across external I/O. */
@@ -165,8 +158,8 @@ export function createWorkerStore(
   const q = <R extends object = Record<string, unknown>>(sql: string, params: readonly unknown[] = []) =>
     service((tx) => tx.query<R>(sql, [...params]));
   const qRow = <R extends object>(sql: string, params: readonly unknown[] = []) =>
-    q<R>(sql, params).then((r) => r.rows[0] ?? null);
-  const qHit = (sql: string, params: readonly unknown[] = []) => q(sql, params).then((r) => (r.rowCount ?? 0) > 0);
+    service((tx) => qFirst<R>(tx, sql, params)).then((r) => r ?? null);
+  const qHit = (sql: string, params: readonly unknown[] = []) => service((tx) => txHit(tx, sql, params));
   const qOne = (sql: string, params: readonly unknown[] = []) => q(sql, params).then((r) => r.rowCount === 1);
 
   /** MATERIALIZED CTE forces PG16+ to lock and update exactly one row under SKIP LOCKED. */

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  actionOutSchema, idCmdSchema, idSchema, instantSchema, int, listResponseSchema, obj, posInt, trimmedPgText,
+  actionOutSchema, idCmdSchema, idSchema, instantSchema, int, listResponseSchema, obj, posInt, targetCmd, trimmedPgText,
 } from "./primitives.js";
 
 /** Company enrichment with Treg (enrichment.md E-1..E-18). */
@@ -55,15 +55,13 @@ export const enrichmentProposalSchema = obj({
 });
 export type EnrichmentProposal = z.infer<typeof enrichmentProposalSchema>;
 export const enrichmentProposalListSchema = listResponseSchema(enrichmentProposalSchema);
-export type EnrichmentProposalList = z.infer<typeof enrichmentProposalListSchema>;
 export const createEnrichmentRequestSchema = obj({ op: enrichmentOpSchema, contactId: idSchema });
 export const enrichmentReasonSchema = trimmedPgText(1, 200);
 export const enrichmentRequestInputSchema = obj({ requestId: idSchema, op: enrichmentOpSchema, contactId: idSchema });
 export const enrichmentRequestCommandSchema = idCmdSchema(
   "enrichment.request", ENRICHMENT_REQUEST_TARGET, enrichmentRequestInputSchema, "requestId");
 export const enrichmentRequestOutputSchema = actionOutSchema(enrichmentRequestRecordSchema);
-const contactCmd = <A extends string, P extends z.ZodType & z.ZodObject<{ contactId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, "contact", p, "contactId");
+const contactCmd = targetCmd("contact", "contactId");
 export const blockEnrichmentCommandSchema = contactCmd(
   "contact.enrichment.block", obj({ contactId: idSchema, reason: enrichmentReasonSchema }),
 );
@@ -73,4 +71,3 @@ export const applyProfileCommandSchema = contactCmd("contact.profile.apply", obj
 export const profileOutputSchema = actionOutSchema(contactProfileRecordSchema);
 export const blockEnrichmentRequestSchema = obj({ reason: enrichmentReasonSchema });
 export type EnrichmentOp = z.infer<typeof enrichmentOpSchema>;
-export type EnrichmentRequestOutput = z.infer<typeof enrichmentRequestOutputSchema>;

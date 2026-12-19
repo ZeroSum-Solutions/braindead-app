@@ -1,7 +1,7 @@
 /** Demo document intake (document-intake.md DL-11..DL-14): three seeded jobs (review, applied, failed). */
 import * as C from "@zs/contracts";
 import { demoError } from "../errors";
-import type { DocumentIntakeApi } from "../types";
+import type { WriteOptions } from "../types";
 import * as S from "./shared";
 
 export const DEMO_REVIEW_JOB_ID = "5a0e7c11-3b2d-4c68-8e1f-6d9a2b4c7e01";
@@ -20,24 +20,23 @@ const row = (
   included: partial.diffOp === "insert" || partial.diffOp === "update", ...partial,
 });
 
-export function createDemoDocumentIntake(options: { clock?: S.DemoClock; latencyMs?: number } = {}): DocumentIntakeApi {
+export function createDemoDocumentIntake(options: { clock?: S.DemoClock; latencyMs?: number } = {}) {
   const clock = S.clockOf(options.clock), wait = S.createWait(options.latencyMs ?? 0);
   const ago = (ms: number) => S.isoAt(clock.now(), -ms);
   const jobs = new Map<string, C.IntakeJobDetail>();
+  const count = (rows: C.IntakeRow[], op: C.IntakeRow["diffOp"]) => rows.filter((r) => r.diffOp === op).length;
   const put = (job: Omit<C.IntakeJobDetail, "counts">) => jobs.set(job.id, C.intakeJobDetailSchema.parse({
     ...job,
-    counts: {
-      insert: job.rows.filter((r) => r.diffOp === "insert").length,
-      update: job.rows.filter((r) => r.diffOp === "update").length,
-      unchanged: job.rows.filter((r) => r.diffOp === "unchanged").length,
-      invalid: job.rows.filter((r) => r.diffOp === "invalid").length,
-    },
+    counts: { insert: count(job.rows, "insert"), update: count(job.rows, "update"),
+      unchanged: count(job.rows, "unchanged"), invalid: count(job.rows, "invalid") },
   }));
   const shirt = fields("HR-1001", "Linen shirt", "Relaxed fit", 4500, { Color: "Sand" });
   const scarf = fields("HR-2002", "Wool scarf", "Hand finished", 4200, { Color: "Grey" });
   const tote = fields("HR-3003", "Canvas tote", "Everyday bag", 2800, { Color: "Natural" });
   const silk = fields("HR-4004", "Silk scarf", "Printed", 6000);
-  const base = { targetKind: "catalog" as const, source: "upload", parserVersion: "demo-docling-1", failureReason: null, diffDigest: DIGEST };
+  const base = {
+    targetKind: "catalog" as const, source: "upload", parserVersion: "demo-docling-1", failureReason: null, diffDigest: DIGEST,
+  };
   put({
     ...base, id: DEMO_REVIEW_JOB_ID, filename: "halden-rowe-price-list.pdf", byteLength: 184_320, pageCount: 2,
     status: "review", createdAt: ago(S.HOUR_MS), finishedAt: null,
@@ -66,19 +65,16 @@ export function createDemoDocumentIntake(options: { clock?: S.DemoClock; latency
     createdAt: ago(72 * S.HOUR_MS), finishedAt: ago(71 * S.HOUR_MS), rows: [],
   });
   const requireReview = (id: string) => {
-    const j = S.findOwned(jobs, id);
-    if (j.status !== "review") throw S.conflict("intake_not_in_review");
-    return j;
+    const j = S.findOwned(jobs, id); if (j.status !== "review") throw S.conflict("intake_not_in_review"); return j;
   };
   const approvals = new Map<string, { jobId: string; rowIds: string[]; digest: string }>();
   let seq = 0;
   return {
     listIntakeJobs: async () => {
-      await wait();
-      return [...jobs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(({ rows: _r, ...j }) => j);
+      await wait(); return [...jobs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(({ rows: _r, ...j }) => j);
     },
-    getIntakeJob: async (id) => { await wait(); return S.clone(S.findOwned(jobs, id)); },
-    async proposeIntakeApply(id, input) {
+    getIntakeJob: async (id: string) => { await wait(); return S.clone(S.findOwned(jobs, id)); },
+    async proposeIntakeApply(id: string, input: C.IntakeApplyRequest, _opts?: WriteOptions) {
       await wait();
       const job = requireReview(id);
       if (job.diffDigest !== input.diffDigest) throw S.conflict("intake_changed");
@@ -91,21 +87,18 @@ export function createDemoDocumentIntake(options: { clock?: S.DemoClock; latency
       approvals.set(approvalId, { jobId: id, rowIds: ids, digest: input.diffDigest });
       return { approvalId };
     },
-    async approveIntakeApply(approvalId) {
+    async approveIntakeApply(approvalId: string, _opts?: WriteOptions) {
       await wait();
-      const approval = approvals.get(approvalId);
-      if (!approval) throw S.notFound();
-      const job = requireReview(approval.jobId);
+      const approval = S.findOwned(approvals, approvalId), job = requireReview(approval.jobId);
       approvals.delete(approvalId);
       jobs.set(job.id, {
         ...job, status: "applied", finishedAt: clock.now().toISOString(),
         rows: job.rows.map((r) => ({ ...r, included: approval.rowIds.includes(r.id) })),
       });
     },
-    async discardIntakeJob(id) {
+    async discardIntakeJob(id: string, _opts?: WriteOptions) {
       await wait();
-      const job = requireReview(id);
-      jobs.set(id, { ...job, status: "discarded", finishedAt: clock.now().toISOString() });
+      jobs.set(id, { ...requireReview(id), status: "discarded", finishedAt: clock.now().toISOString() });
     },
   };
 }

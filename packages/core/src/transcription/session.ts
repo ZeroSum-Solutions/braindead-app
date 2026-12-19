@@ -50,30 +50,26 @@ const memberUploads = (tenantId: string, actorId: string): Authorize => async (t
 
 export function createTranscriptionSession(deps: EdgeDependencies, config: TranscriptionConfig) {
   const now = () => clockNow(deps.clock);
-  const readOne = (tenantId: string, jobId: string) =>
-    deps.db.tenant(tenantId, (tx) => one<JobRow>(tx, `${JOB_SELECT} WHERE j.tenant_id=$1 AND j.id=$2`, [tenantId, jobId]));
+  const readOne = (tid: string, jobId: string) =>
+    deps.db.tenant(tid, (tx) => one<JobRow>(tx, `${JOB_SELECT} WHERE j.tenant_id=$1 AND j.id=$2`, [tid, jobId]));
   async function lease(jobId: string, token: string): Promise<Lease | null> {
     const found = await findLeaseRow<{
       tenant_id: string; attempts: number; status: string; source_kind: Lease["sourceKind"]; source_id: string | null;
-    }>(deps, "transcription worker", "transcription_jobs",
-      "tenant_id, attempts, status, source_kind, source_id", jobId, token);
+    }>(deps, "transcription worker", "transcription_jobs", "tenant_id, attempts, status, source_kind, source_id", jobId, token);
     if (!found) return null;
     const { row } = found;
-    return {
-      tenantId: row.tenant_id, jobId: found.id, attempt: row.attempts,
-      status: row.status, sourceKind: row.source_kind, sourceId: row.source_id,
-    };
+    return { tenantId: row.tenant_id, jobId: found.id, attempt: row.attempts,
+      status: row.status, sourceKind: row.source_kind, sourceId: row.source_id };
   }
-  const enqueue = (tenantId: string, run: ReturnType<typeof directDispatch>, jobId: string, key: string, payload: unknown) =>
-    run(actionCommand(tenantId, TRANSCRIPTION_ENQUEUE_ACTION, TRANSCRIPTION_JOB_TARGET, jobId, key, toJson(payload)));
+  const enqueue = (tid: string, run: ReturnType<typeof directDispatch>, jobId: string, key: string, payload: unknown) =>
+    run(actionCommand(tid, TRANSCRIPTION_ENQUEUE_ACTION, TRANSCRIPTION_JOB_TARGET, jobId, key, toJson(payload)));
   const workerDispatch = async (
     jobId: string, token: string, actionType: string, keySuffix: string, payload: (h: Lease) => unknown,
   ) => {
     const held = await lease(jobId, token);
     if (!held) throw leaseLost();
-    const key = `transcript:${held.jobId}:${held.attempt}${keySuffix}`;
     const done = await dispatchAs(deps, held.tenantId, transcriptionActorId(held.tenantId), [actionType],
-      actionType, TRANSCRIPTION_JOB_TARGET, held.jobId, key, payload(held));
+      actionType, TRANSCRIPTION_JOB_TARGET, held.jobId, `transcript:${held.jobId}:${held.attempt}${keySuffix}`, payload(held));
     return { held, result: done.result };
   };
   const dropAudio = async (l: Pick<Lease, "sourceKind" | "tenantId" | "jobId">) => {
@@ -83,19 +79,16 @@ export function createTranscriptionSession(deps: EdgeDependencies, config: Trans
 
   return {
     forMember(principal: Principal) {
-      const tenantId = uuidSchema.parse(principal.tenantId), actorId = uuidSchema.parse(principal.actorId);
-      const asMember = memberTx(deps, tenantId, actorId, "inbox.drafts");
-      const run = directDispatch(deps, tenantId, actorId, memberUploads(tenantId, actorId), { voicemails: config.voicemails });
+      const tid = uuidSchema.parse(principal.tenantId), actorId = uuidSchema.parse(principal.actorId);
+      const asMember = memberTx(deps, tid, actorId, "inbox.drafts");
+      const run = directDispatch(deps, tid, actorId, memberUploads(tid, actorId), { voicemails: config.voicemails });
       return {
         async createUpload(body: unknown, key: string): Promise<UploadTicket> {
           parseInput(createUploadRequestSchema, body);
           await asMember(async () => undefined);
-          const jobId = derivedId(tenantId, key, "transcription_upload"), path = audioPath(tenantId, jobId);
-          const signed = await config.audio.signUpload({ path, maxBytes: MAX_AUDIO_BYTES, now: now() });
-          return {
-            jobId, path, uploadUrl: signed.uploadUrl, method: signed.method,
-            expiresAt: iso(signed.expiresAt), maxBytes: MAX_AUDIO_BYTES,
-          };
+          const jobId = derivedId(tid, key, "transcription_upload"), path = audioPath(tid, jobId);
+          const s = await config.audio.signUpload({ path, maxBytes: MAX_AUDIO_BYTES, now: now() });
+          return { jobId, path, uploadUrl: s.uploadUrl, method: s.method, expiresAt: iso(s.expiresAt), maxBytes: MAX_AUDIO_BYTES };
         },
         async enqueue(body: unknown, key: string): Promise<ActionResult & { result: EnqueueResult }> {
           const loose = parseInput(enqueueRequestSchema, body);
@@ -104,47 +97,37 @@ export function createTranscriptionSession(deps: EdgeDependencies, config: Trans
           if (loose.sourceKind === "voicemail") throw new TenantDenied();
           if (loose.sourceKind !== "media_upload") throw new NotFound();
           if (loose.containsHealthData !== false) throw new Refused(422, "health_data_forbidden", "No health or medical audio");
-          if (loose.rightsConfirmed !== true) {
-            throw validationError("Invalid request", [
-              { path: ["rightsConfirmed"], message: "Confirm you have the right to transcribe this audio" },
-            ]);
-          }
+          if (loose.rightsConfirmed !== true) throw validationError("Invalid request",
+            [{ path: ["rightsConfirmed"], message: "Confirm you have the right to transcribe this audio" }]);
           if (typeof loose.declaredBytes === "number" && loose.declaredBytes > MAX_AUDIO_BYTES)
             throw new Refused(413, "audio_too_large", "Audio is over the size limit");
           const payload = parseInput(enqueuePayloadSchema, loose);
           if (payload.sourceKind !== "media_upload") throw new TenantDenied();
           await asMember(async () => undefined);
-          if (!(await readOne(tenantId, payload.jobId))) {
-            const stored = await config.audio.head(audioPath(tenantId, payload.jobId));
+          if (!(await readOne(tid, payload.jobId))) {
+            const stored = await config.audio.head(audioPath(tid, payload.jobId));
             if (!stored) throw new NotFound();
             if (stored.bytes > MAX_AUDIO_BYTES || stored.bytes > payload.declaredBytes)
               throw new Refused(413, "audio_too_large", "Audio is over the size limit");
           }
-          return await enqueue(tenantId, run, payload.jobId, key, payload) as ActionResult & { result: EnqueueResult };
+          return await enqueue(tid, run, payload.jobId, key, payload) as ActionResult & { result: EnqueueResult };
         },
         list: (limit: number): Promise<TranscriptionSummary[]> => asMember(async (tx) =>
-          (await many<JobRow>(tx,
-            `${JOB_SELECT} WHERE j.tenant_id=$1 ORDER BY j.created_at DESC, j.id DESC LIMIT $2`,
-            [tenantId, limit])).map((r) => ({
-            ...jobFields(r),
-            transcript: r.t_id === null ? null : {
-              id: r.t_id, language: r.t_language!, durationMs: r.t_duration_ms!, speakerCount: r.t_speaker_count!,
-              segmentCount: r.t_segments.length, createdAt: iso(r.t_created_at!), expiresAt: iso(r.t_expires_at!),
-            },
-          }))),
+          (await many<JobRow>(tx, `${JOB_SELECT} WHERE j.tenant_id=$1 ORDER BY j.created_at DESC, j.id DESC LIMIT $2`,
+            [tid, limit])).map((r) => ({ ...jobFields(r), transcript: r.t_id === null ? null : {
+            id: r.t_id, language: r.t_language!, durationMs: r.t_duration_ms!, speakerCount: r.t_speaker_count!,
+            segmentCount: r.t_segments.length, createdAt: iso(r.t_created_at!), expiresAt: iso(r.t_expires_at!),
+          } }))),
         async get(jobId: string): Promise<TranscriptionDetail> {
           const id = uuidSchema.safeParse(jobId);
           if (!id.success) throw new NotFound();
-          const r = await asMember((tx) => one<JobRow>(tx, `${JOB_SELECT} WHERE j.tenant_id=$1 AND j.id=$2`, [tenantId, id.data]));
+          const r = await asMember((tx) => one<JobRow>(tx, `${JOB_SELECT} WHERE j.tenant_id=$1 AND j.id=$2`, [tid, id.data]));
           if (!r) throw new NotFound();
-          return {
-            ...jobFields(r),
-            transcript: r.t_id === null ? null : {
-              id: r.t_id, modelIds: r.t_model_ids, language: r.t_language!, durationMs: r.t_duration_ms!,
-              speakers: speakersOf(r.t_segments), segments: r.t_segments,
-              createdAt: iso(r.t_created_at!), expiresAt: iso(r.t_expires_at!),
-            },
-          };
+          return { ...jobFields(r), transcript: r.t_id === null ? null : {
+            id: r.t_id, modelIds: r.t_model_ids, language: r.t_language!, durationMs: r.t_duration_ms!,
+            speakers: speakersOf(r.t_segments), segments: r.t_segments,
+            createdAt: iso(r.t_created_at!), expiresAt: iso(r.t_expires_at!),
+          } };
         },
       };
     },
@@ -164,8 +147,8 @@ export function createTranscriptionSession(deps: EdgeDependencies, config: Trans
                AND attempts >= $2 ORDER BY lease_expires_at, id LIMIT 20 FOR UPDATE SKIP LOCKED`,
             [stamp, TRANSCRIPTION_MAX_ATTEMPTS]);
           for (const j of rows) await tx.query(
-            `UPDATE transcription_jobs SET status='dead_letter', last_error_code='lease_expired', updated_at=$3
-              WHERE tenant_id=$1 AND id=$2`, [j.tenant_id, j.id, stamp]);
+            "UPDATE transcription_jobs SET status='dead_letter', last_error_code='lease_expired', updated_at=$3" +
+              " WHERE tenant_id=$1 AND id=$2", [j.tenant_id, j.id, stamp]);
           const due = await one<{ tenant_id: string; id: string }>(tx,
             `SELECT tenant_id, id FROM transcription_jobs WHERE (status IN ('queued','failed') AND next_attempt_at <= $1)
                OR (status='running' AND lease_expires_at <= $1 AND attempts < $2)
@@ -173,13 +156,10 @@ export function createTranscriptionSession(deps: EdgeDependencies, config: Trans
           if (!due) return { lapsed: rows, claimed: null };
           const leaseToken = deps.generateId(), expires = iso(new Date(at.getTime() + TRANSCRIPTION_LEASE_MS));
           const row = (await one<{
-            tenant_id: string; id: string; source_kind: ClaimedJob["sourceKind"];
-            declared_bytes: number | null; attempts: number;
-          }>(tx,
-            `UPDATE transcription_jobs SET status='running', attempts=attempts+1, lease_token=$3,
-               lease_expires_at=$4, updated_at=$5 WHERE tenant_id=$1 AND id=$2
-             RETURNING tenant_id, id, source_kind, declared_bytes, attempts`,
-            [due.tenant_id, due.id, leaseToken, expires, stamp]))!;
+            tenant_id: string; id: string; source_kind: ClaimedJob["sourceKind"]; declared_bytes: number | null; attempts: number;
+          }>(tx, `UPDATE transcription_jobs SET status='running', attempts=attempts+1, lease_token=$3,
+              lease_expires_at=$4, updated_at=$5 WHERE tenant_id=$1 AND id=$2
+            RETURNING tenant_id, id, source_kind, declared_bytes, attempts`, [due.tenant_id, due.id, leaseToken, expires, stamp]))!;
           return { lapsed: rows, claimed: { row, leaseToken, expires } };
         });
         for (const j of lapsed) await dropAudio({ sourceKind: j.source_kind, tenantId: j.tenant_id, jobId: j.id });
@@ -215,16 +195,14 @@ export function createTranscriptionSession(deps: EdgeDependencies, config: Trans
         const transcript = parseInput(transcriptBodySchema, body, "transcript");
         const { held, result } = await workerDispatch(jobId, token, TRANSCRIPTION_COMPLETE_ACTION, "",
           (h) => completePayloadSchema.parse({ jobId: h.jobId, attempt: h.attempt, leaseToken: token, transcript }));
-        await dropAudio(held);
-        return result as CompleteResult;
+        return await dropAudio(held), result as CompleteResult;
       },
       async fail(jobId: string, token: string, body: unknown): Promise<FailResult> {
         const { errorCode } = parseInput(failRequestSchema, body);
         const { held, result } = await workerDispatch(jobId, token, TRANSCRIPTION_FAIL_ACTION, ":fail",
           (h) => failPayloadSchema.parse({ jobId: h.jobId, attempt: h.attempt, leaseToken: token, errorCode }));
         const out = result as FailResult;
-        if (out.status === "dead_letter") await dropAudio(held);
-        return out;
+        return out.status === "dead_letter" ? (await dropAudio(held), out) : out;
       },
     },
   };

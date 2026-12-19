@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  actionOutSchema, idCmdSchema, idSchema, instantSchema, int, intRange, jsonValueSchema, listResponseSchema,
-  nonnegInt, obj, posInt, sha256Schema, trimmedPgText, unique, type JsonValue,
+  actionOutSchema, idSchema, instantSchema, int, intRange, jsonValueSchema, listResponseSchema,
+  nonnegInt, obj, posInt, sha256Schema, targetCmd, trimmedPgText, unique, type JsonValue,
 } from "./primitives.js";
 
 /** M4b site releases and Worker edge objects (hub-access.md H-15, H-16). */
@@ -45,16 +45,14 @@ export async function siteReleaseDigest(files: readonly Pick<SiteFile, "path" | 
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const siteCmd = <A extends string, P extends z.ZodType & z.ZodObject<{ siteId: z.ZodType }>>(
-  a: A, p: P,
-) => idCmdSchema(a, "site", p, "siteId");
+const siteCmd = targetCmd("site", "siteId");
 export const createSiteInputSchema = obj({ siteId: idSchema, name: siteNameSchema });
 export const createSiteCommandSchema = siteCmd("site.create", createSiteInputSchema);
 export const publishSiteReleaseInputSchema = obj({
   siteId: idSchema, releaseId: idSchema, spec: siteSpecSchema, entry: sitePathSchema, digest: sha256HexSchema,
   files: siteFilesSchema, expectedCurrentReleaseId: idSchema.nullable().optional(),
 }).refine((v) => v.files.some((f) => f.path === v.entry), "The entry must be one of the files");
-export const publishSiteReleaseCommandSchema = idCmdSchema("site.release.publish", "site", publishSiteReleaseInputSchema, "siteId");
+export const publishSiteReleaseCommandSchema = siteCmd("site.release.publish", publishSiteReleaseInputSchema);
 export const activateSiteReleaseInputSchema = obj({
   siteId: idSchema, releaseId: idSchema, expectedCurrentReleaseId: idSchema.nullable(),
 });
@@ -133,6 +131,5 @@ export type PublishSiteReleaseCommand = z.infer<typeof publishSiteReleaseCommand
 export type SiteBlob = z.infer<typeof siteBlobSchema>; export type SiteBlobType = z.infer<typeof siteBlobTypeSchema>;
 export type SiteHostLivePointer = z.infer<typeof siteHostLivePointerSchema>; export type SiteOutput = z.infer<typeof siteOutputSchema>;
 export type SiteReleaseDetail = z.infer<typeof siteReleaseDetailSchema>;
-export type SiteReleaseOutput = z.infer<typeof siteReleaseOutputSchema>;
 export type SiteReleaseResponse = z.infer<typeof siteReleaseResponseSchema>;
 export type SiteSyncResponse = z.infer<typeof siteSyncResponseSchema>;

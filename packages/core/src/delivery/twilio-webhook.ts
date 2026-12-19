@@ -9,13 +9,9 @@ export const twilioAuthTokenSchema = z.string().regex(/^[0-9a-f]{32}$/i, "A Twil
 export const twilioAccountSidSchema = z.string().regex(/^AC[0-9a-f]{32}$/, "A Twilio account SID is AC and 32 hex characters");
 const messageSidSchema = z.string().regex(/^(SM|MM)[0-9a-f]{32}$/);
 export interface TwilioAuthTokens { readonly current: string; readonly previous?: string | undefined }
-
-const signedText = (url: string, params: URLSearchParams) =>
-  url + [...params.entries()]
-    .sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0))
-    .map(([k, v]) => k + v).join("");
+const signedText = (url: string, params: URLSearchParams) => url + [...params.entries()]
+  .sort(([a, x], [b, y]) => (a < b ? -1 : a > b ? 1 : x < y ? -1 : x > y ? 1 : 0)).map(([k, v]) => k + v).join("");
 const sign = (token: string, text: string) => createHmac("sha1", token).update(text, "utf8").digest();
-
 export const signTwilioRequest = (authToken: string, url: string, params: URLSearchParams) =>
   sign(authToken, signedText(url, params)).toString("base64");
 export function verifyTwilioSignature(input: {
@@ -35,7 +31,6 @@ export const formFields = (params: URLSearchParams): Record<string, string> => {
   for (const [k, v] of params) if (!(k in out)) out[k] = v;
   return out;
 };
-
 export const twilioStatusCallbackSchema = z.object({
   AccountSid: twilioAccountSidSchema, MessageSid: messageSidSchema,
   MessageStatus: z.string().transform((v) => v.toLowerCase()).pipe(z.string().regex(/^[a-z_]{1,40}$/)),
@@ -48,9 +43,7 @@ export const twilioInboundSchema = z.object({
   From: z.string().min(1).max(64), To: z.string().min(1).max(64), Body: z.string().max(1600).default(""),
 });
 export type TwilioInbound = z.infer<typeof twilioInboundSchema>;
-
 const XML_ESC: Readonly<Record<string, string>> = { "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" };
-export const twiml = (reply: string | null): string => {
-  const body = reply === null ? "<Response/>" : `<Response><Message>${reply.replace(/[<>&"']/g, (c) => XML_ESC[c]!)}</Message></Response>`;
-  return `<?xml version="1.0" encoding="UTF-8"?>${body}`;
-};
+export const twiml = (reply: string | null): string =>
+  `<?xml version="1.0" encoding="UTF-8"?>${reply === null
+    ? "<Response/>" : `<Response><Message>${reply.replace(/[<>&"']/g, (c) => XML_ESC[c]!)}</Message></Response>`}`;

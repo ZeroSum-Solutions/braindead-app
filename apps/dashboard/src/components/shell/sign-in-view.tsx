@@ -24,11 +24,8 @@ const TITLE_CLS = "text-2xl leading-tight font-extrabold tracking-display";
 
 export function SignInView() {
   const { mode } = useApiRuntime();
-  const [email, setEmail] = useState("");
-  const [pending, setPending] = useState(false);
-  const [sentTo, setSentTo] = useState<string | null>(null);
-  const [problem, setProblem] = useState<Problem | null>(null);
-
+  const [[email, setEmail], [pending, setPending]] = [useState(""), useState(false)];
+  const [[sentTo, setSentTo], [problem, setProblem]] = [useState<string | null>(null), useState<Problem | null>(null)];
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("error") === "link") setProblem({ kind: "link" });
   }, []);
@@ -37,8 +34,7 @@ export function SignInView() {
     event.preventDefault();
     const address = email.trim();
     if (!address || pending) return;
-    setPending(true);
-    setProblem(null);
+    setPending(true); setProblem(null);
     try {
       const next = new URLSearchParams(window.location.search).get("next") ?? undefined;
       const res = await fetch("/api/sign-in", {
@@ -51,9 +47,7 @@ export function SignInView() {
         const waitMinutes = kind === "limited" ? Math.max(1, Math.ceil(Number(res.headers.get("retry-after") ?? 900) / 60)) : undefined;
         setProblem(waitMinutes ? { kind, waitMinutes } : { kind });
       }
-    } catch {
-      setProblem({ kind: "offline" });
-    }
+    } catch { setProblem({ kind: "offline" }); }
     setPending(false);
   };
 

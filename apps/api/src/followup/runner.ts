@@ -3,11 +3,11 @@ import { TEMPLATED_KINDS, isTemplatedKind, type TemplatedKind } from "@zs/contra
 import { dueFollowUpTenants, dueKindTenants, scheduleSlot, stalledRuns, type FollowUpAgent, type TemplatedAgents } from "@zs/core";
 import type { Transaction } from "@zs/db";
 
-export interface TemplatedKindSummary {
+interface TemplatedKindSummary {
   readonly due: number; readonly finished: number; readonly queued: number;
   readonly skipped: number; readonly stopped: number; readonly errors: number;
 }
-export interface ScheduledFollowUpSummary {
+interface ScheduledFollowUpSummary {
   readonly slot: string; readonly globalKilled: boolean; readonly due: number;
   readonly finished: number; readonly drafted: number; readonly skipped: number;
   readonly stopped: number; readonly errors: number; readonly budgetSpent: boolean;

@@ -21,24 +21,20 @@ export interface ConnectionLimiter {
 }
 
 export const CONNECTION_LIMITS = Object.freeze({
-  connect: { limit: 10, windowMs: HOUR },
-  connectRefund: { limit: 3, windowMs: HOUR }, // C-4: caps refunds for pre-provider refusals.
-  callback: { limit: 30, windowMs: HOUR },
-  callbackStatus: { limit: 120, windowMs: HOUR },
+  connect: { limit: 10, windowMs: HOUR }, connectRefund: { limit: 3, windowMs: HOUR }, // C-4: caps pre-provider refunds.
+  callback: { limit: 30, windowMs: HOUR }, callbackStatus: { limit: 120, windowMs: HOUR },
   callbackStatusAttempt: { limit: 5, windowMs: HOUR },
-  runMinute: { limit: 60, windowMs: MINUTE },
-  runDay: { limit: 2000, windowMs: DAY },
+  runMinute: { limit: 60, windowMs: MINUTE }, runDay: { limit: 2000, windowMs: DAY },
 });
-
 const ch = (key: string, rule: ConnectionRateRule): ConnectionCharge => ({ key, rule });
-export const connectCharges = (tenantId: string) => [ch(`conn-connect:${tenantId}`, CONNECTION_LIMITS.connect)];
-export const connectRefundCharges = (tenantId: string) => [ch(`conn-connect-refund:${tenantId}`, CONNECTION_LIMITS.connectRefund)];
-export const callbackCharges = (tenantId: string) => [ch(`conn-callback:${tenantId}`, CONNECTION_LIMITS.callback)];
-export const runCharges = (tenantId: string) => [
-  ch(`conn-minute:${tenantId}`, CONNECTION_LIMITS.runMinute), ch(`conn-day:${tenantId}`, CONNECTION_LIMITS.runDay),
+export const connectCharges = (t: string) => [ch(`conn-connect:${t}`, CONNECTION_LIMITS.connect)];
+export const connectRefundCharges = (t: string) => [ch(`conn-connect-refund:${t}`, CONNECTION_LIMITS.connectRefund)];
+export const callbackCharges = (t: string) => [ch(`conn-callback:${t}`, CONNECTION_LIMITS.callback)];
+export const runCharges = (t: string) => [
+  ch(`conn-minute:${t}`, CONNECTION_LIMITS.runMinute), ch(`conn-day:${t}`, CONNECTION_LIMITS.runDay),
 ];
 /** C-5, C-12: status calls read Composio, so they also spend both run buckets. */
-export const callbackStatusCharges = (tenantId: string, attemptId: string) => [
-  ch(`conn-status:${tenantId}`, CONNECTION_LIMITS.callbackStatus),
-  ch(`conn-status-attempt:${attemptId}`, CONNECTION_LIMITS.callbackStatusAttempt), ...runCharges(tenantId),
+export const callbackStatusCharges = (t: string, attemptId: string) => [
+  ch(`conn-status:${t}`, CONNECTION_LIMITS.callbackStatus),
+  ch(`conn-status-attempt:${attemptId}`, CONNECTION_LIMITS.callbackStatusAttempt), ...runCharges(t),
 ];

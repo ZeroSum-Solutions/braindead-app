@@ -17,8 +17,7 @@ export const expiredCookies = (req: Request, secure: boolean): string[] => [
     .map((c) => serializeCookieHeader(c.name, "", { path: "/", sameSite: "strict", httpOnly: true, secure, maxAge: 0 })),
   ...expiredCalendarCookies(req, secure), ...expiredConnectionCookies(secure),
 ];
-export const hasSessionCookie = (req: Request): boolean =>
-  parseCookieHeader(req.headers.get("cookie") ?? "").some((c) => isAuthCookie(c.name));
+export const hasSessionCookie = (req: Request) => parseCookieHeader(req.headers.get("cookie") ?? "").some((c) => isAuthCookie(c.name));
 
 export interface AuthContext {
   readonly client: SupabaseClient; readonly hadSession: boolean;
@@ -28,8 +27,7 @@ export function authFor(req: Request, config: LiveConfig): AuthContext {
   const forced: CookieOptions = { path: "/", sameSite: "strict", httpOnly: true, secure: isHttps(req, config.trustProxy) };
   const sent = parseCookieHeader(req.headers.get("cookie") ?? "");
   const jar = new Map(sent.filter((c) => isAuthCookie(c.name)).map((c) => [c.name, c.value ?? ""]));
-  const writes = new Map<string, string>();
-  const headers: Record<string, string> = {};
+  const writes = new Map<string, string>(), headers: Record<string, string> = {};
   const expire = (name: string) => { writes.set(name, serializeCookieHeader(name, "", { ...forced, maxAge: 0 })); jar.delete(name); };
   const hadPilot = sent.some((c) => c.name === PILOT_COOKIE);
   if (hadPilot) writes.set(PILOT_COOKIE, serializeCookieHeader(PILOT_COOKIE, "", { ...forced, maxAge: 0 }));
@@ -74,23 +72,33 @@ export function authFor(req: Request, config: LiveConfig): AuthContext {
 export type SessionLookup = { status: "signed_in"; session: Session } | { status: "signed_out" } | { status: "unavailable" };
 export async function lookupSession(auth: AuthContext): Promise<SessionLookup> {
   const { data, error } = await auth.client.auth.getSession();
-  if (data.session) return { status: "signed_in", session: data.session };
-  return error && isAuthRetryableFetchError(error) ? { status: "unavailable" } : { status: "signed_out" };
+  return data.session ? { status: "signed_in", session: data.session }
+    : error && isAuthRetryableFetchError(error) ? { status: "unavailable" } : { status: "signed_out" };
 }
 
 export interface LiveSession { readonly config: LiveConfig; readonly auth: AuthContext; readonly bearer: string; readonly secure: boolean }
-export async function requireLiveSession(req: Request, setup: LiveSetup | null, method?: string): Promise<LiveSession | Response> {
-  if (!setup) return apiReply(404, "NotFound");
+export async function requireLiveSession(
+  req: Request, setup: LiveSetup | null, opts?: string | { missing?: number; check?: () => Response | null },
+): Promise<LiveSession | Response> {
+  const cfg: { method?: string; missing?: number; check?: () => Response | null } =
+    typeof opts === "string" ? { method: opts } : (opts ?? {});
+  if (!setup) return cfg.missing === 503 ? apiReply(503, "Internal") : apiReply(404, "NotFound");
   if (!setup.ok) { reportSetupProblem(setup.problem); return apiReply(503, "Internal"); }
   const { config } = setup;
-  if (method !== undefined && req.method !== method) return apiReply(405, "NotFound", { Allow: method });
+  if (cfg.method !== undefined && req.method !== cfg.method) return apiReply(405, "NotFound", { Allow: cfg.method });
+  const refused = cfg.check?.();
+  if (refused) return refused;
   if (!isSameOrigin(req, config.trustProxy)) return apiReply(403, "Forbidden");
-  const auth = authFor(req, config);
-  const lookup = await lookupSession(auth);
+  const auth = authFor(req, config), lookup = await lookupSession(auth);
   if (lookup.status === "unavailable") return auth.finish(apiReply(502, "Internal"));
   if (lookup.status === "signed_out") return auth.finish(apiReply(401, "Unauthorized"));
   return { config, auth, bearer: lookup.session.access_token, secure: isHttps(req, config.trustProxy) };
 }
+
+export const withLiveSession = async (
+  req: Request, setup: LiveSetup | null, opts: string | { missing?: number; check?: () => Response | null },
+  fn: (ctx: LiveSession) => Response | Promise<Response>,
+) => { const ctx = await requireLiveSession(req, setup, opts); return ctx instanceof Response ? ctx : fn(ctx); };
 
 /** Relays an upstream API response safely; clears session cookies on 401. */
 export async function relayResponse(

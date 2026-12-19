@@ -1,11 +1,8 @@
 // Client IP canonicalization, trusted proxy parsing, and IPv6 /64 bucketing (public-intake.md P-10).
 import { BlockList, isIP } from "node:net";
 
-export interface ClientIpConfig {
-  readonly header?: string | undefined;
-  readonly trustedProxies?: readonly string[] | undefined;
-}
-export type HeaderReader = (name: string) => string | undefined;
+export interface ClientIpConfig { readonly header?: string | undefined; readonly trustedProxies?: readonly string[] | undefined }
+type HeaderReader = (name: string) => string | undefined;
 export const UNKNOWN_ADDRESS = "unknown";
 
 const IPV4_MAPPED = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/;
@@ -19,10 +16,8 @@ export function canonicalIp(raw: string): string | null {
   const zone = value.indexOf("%");
   if (zone !== -1) value = value.slice(0, zone);
   const version = isIP(value);
-  if (version === 4) return value;
-  if (version !== 6) return null;
-  const compressed = new URL(`http://[${value}]/`).hostname.slice(1, -1);
-  const mapped = IPV4_MAPPED.exec(compressed);
+  if (version !== 6) return version === 4 ? value : null;
+  const compressed = new URL(`http://[${value}]/`).hostname.slice(1, -1), mapped = IPV4_MAPPED.exec(compressed);
   if (!mapped) return compressed;
   const hi = Number.parseInt(mapped[1]!, 16), lo = Number.parseInt(mapped[2]!, 16);
   return [hi >> 8, hi & 255, lo >> 8, lo & 255].join(".");

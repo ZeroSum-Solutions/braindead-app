@@ -1,6 +1,7 @@
-// Shared OpenAI-style chat-completions adapter (agents.md G-18). Errors never echo vendor body.
+// Shared OpenAI-style chat-completions adapter & vendor lanes (agents.md G-18). Errors never echo vendor body.
 import type { AgentLane } from "@zs/contracts";
 import { z } from "zod";
+import { tryJson } from "../../common.js";
 import { abortable, type TextModel, type TextModelRequest, type TextModelResult } from "../model.js";
 
 export type FetchLike = (url: string, init: {
@@ -9,6 +10,8 @@ export type FetchLike = (url: string, init: {
 export interface VendorModelConfig {
   readonly apiKey: string; readonly fetch: FetchLike; readonly model?: string; readonly baseUrl?: string;
 }
+export type CerebrasConfig = VendorModelConfig;
+export type DeepSeekConfig = VendorModelConfig;
 export interface ChatCompletionsConfig<L extends AgentLane> {
   readonly lane: L; readonly vendor: string; readonly baseUrl: string; readonly apiKey: string;
   readonly model: string; readonly fetch: FetchLike;
@@ -21,10 +24,6 @@ const completionSchema = z.object({
   choices: z.array(z.object({ message: z.object({ content: z.string().nullable() }) })).min(1),
   usage: z.object({ prompt_tokens: z.number().int().min(0), completion_tokens: z.number().int().min(0) }),
 });
-const parseContent = (c: string | null): unknown => {
-  if (c === null) return null;
-  try { return JSON.parse(c); } catch { return c; }
-};
 const closeObjects = (node: unknown): unknown => {
   if (Array.isArray(node)) return node.map(closeObjects);
   if (node === null || typeof node !== "object") return node;
@@ -68,10 +67,31 @@ export function createChatCompletionsModel<L extends AgentLane>(cfg: ChatComplet
       if (!res.ok) throw new Error(`${cfg.vendor} request failed with status ${res.status}`);
       const parsed = completionSchema.safeParse(await abortable(res.json(), signal));
       if (!parsed.success) throw new Error(`${cfg.vendor} answered in an unexpected shape`);
-      const { id, choices, usage } = parsed.data;
-      return { output: parseContent(choices[0]!.message.content),
+      const { id, choices, usage } = parsed.data, raw = choices[0]!.message.content;
+      const json = raw === null ? null : tryJson(raw);
+      return { output: json === null ? null : json.ok ? json.value : raw,
         usage: { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens },
         model: cfg.model, ...(id ? { providerRequestId: id } : {}) };
     },
   };
 }
+export const CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1", CEREBRAS_DEFAULT_MODEL = "gpt-oss-120b";
+export const DEEPSEEK_BASE_URL = "https://api.deepseek.com", DEEPSEEK_DEFAULT_MODEL = "deepseek-flash";
+/** G-18: personal-data lane on Cerebras (prepaid, US); host-pinned so customer data never leaves. */
+export function createCerebrasModel(config: CerebrasConfig): TextModel<"personal_data"> {
+  const model = config.model ?? CEREBRAS_DEFAULT_MODEL;
+  // gpt-oss reasoning counts against max_completion_tokens; low effort prevents 600-token truncation.
+  return createChatCompletionsModel({
+    lane: "personal_data", vendor: "Cerebras", allowedHost: "api.cerebras.ai",
+    baseUrl: config.baseUrl ?? CEREBRAS_BASE_URL, apiKey: config.apiKey, model, fetch: config.fetch,
+    maxTokensParameter: "max_completion_tokens", jsonMode: jsonSchemaMode(true),
+    ...(model.startsWith("gpt-oss-") ? { extraBody: { reasoning_effort: "low" } } : {}),
+  });
+}
+/** G-18: no-personal-data lane on DeepSeek Flash (never for personal data). */
+export const createDeepSeekModel = (config: DeepSeekConfig): TextModel<"no_personal_data"> =>
+  createChatCompletionsModel({
+    lane: "no_personal_data", vendor: "DeepSeek", baseUrl: config.baseUrl ?? DEEPSEEK_BASE_URL,
+    apiKey: config.apiKey, model: config.model ?? DEEPSEEK_DEFAULT_MODEL, fetch: config.fetch,
+    maxTokensParameter: "max_tokens", jsonMode: jsonSchemaMode(false),
+  });

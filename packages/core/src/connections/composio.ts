@@ -2,8 +2,9 @@
 // Sends only `x-api-key`, builds execute envelopes from 4 fixed fields, follows no redirects,
 // reads bounded bodies, drops credentials/state, and never leaks provider text in errors.
 import { z } from "zod";
+import { asObj } from "../common.js";
 import { OVERRIDE_KEYS } from "./catalog.js";
-import { asRecord, readBoundedBody, SECOND, tryParseJson } from "./shared.js";
+import { fetchBounded, SECOND } from "./shared.js";
 
 export const COMPOSIO_BASE_URL = "https://backend.composio.dev/api/v3.1";
 export const COMPOSIO_TIMEOUT_MS = 6 * SECOND;
@@ -38,8 +39,7 @@ export class ComposioError extends Error {
   }
 }
 
-const REFUSABLE_STATUSES = [400, 404, 422], TRANSIENT_STATUSES = [402, 408, 429];
-const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+const REFUSABLE = new Set([400, 404, 422]), TRANSIENT = new Set([402, 408, 429]);
 const ENVELOPE_KEYS = ["message", "status", "request_id", "suggested_fix"];
 const ACCOUNT_KEYS = ["connected_account_id", "connectedAccountId", "id"];
 const STATUS_FIELDS = ["status_code", "statusCode", "http_status", "httpStatus", "status"] as const;
@@ -48,13 +48,13 @@ const safeId = (v: unknown, max: number): string | undefined =>
 
 /** Strict documented envelope only: root `{error}`, error `{message, status, request_id, suggested_fix?}`. */
 function strictEnvelope(body: unknown): { status: number; requestId: string | undefined } | undefined {
-  const root = asRecord(body);
-  const error = root && Object.keys(root).length === 1 ? asRecord(root["error"]) : undefined;
-  if (!error || !Object.keys(error).every((k) => ENVELOPE_KEYS.includes(k))) return undefined;
-  const { message, status, request_id: requestId, suggested_fix: fix } = error;
+  const root = asObj(body);
+  const err = root && Object.keys(root).length === 1 ? asObj(root["error"]) : undefined;
+  if (!err || !Object.keys(err).every((k) => ENVELOPE_KEYS.includes(k))) return undefined;
+  const { message, status, request_id: requestId, suggested_fix: fix } = err;
   if (typeof message !== "string" || !message || typeof status !== "number" || !Number.isInteger(status)) return undefined;
   if ((fix !== undefined && typeof fix !== "string") || typeof requestId !== "string") return undefined;
-  return { status, requestId: REQUEST_ID_RE.test(requestId) ? requestId : undefined };
+  return { status, requestId: /^[A-Za-z0-9._:-]{1,128}$/.test(requestId) ? requestId : undefined };
 }
 /** Bounded scan (depth 6, 200 nodes) for any account id field inside an error body. */
 function scanForAccountId(body: unknown): string | undefined {
@@ -62,7 +62,7 @@ function scanForAccountId(body: unknown): string | undefined {
   const walk = (v: unknown, d: number): string | undefined => {
     if (d > 6 || budget-- <= 0) return undefined;
     if (Array.isArray(v)) { for (const x of v) { const id = walk(x, d + 1); if (id) return id; } return undefined; }
-    const rec = asRecord(v);
+    const rec = asObj(v);
     if (!rec) return undefined;
     for (const k of ACCOUNT_KEYS) { const id = safeId(rec[k], 128); if (id) return id; }
     for (const x of Object.values(rec)) { const id = walk(x, d + 1); if (id) return id; }
@@ -78,9 +78,8 @@ export function classifyHttpError(status: number, body: unknown): ComposioErrorI
   const base = {
     ...(body === undefined ? {} : { body }), ...(requestId ? { requestId } : {}), ...(namedAccountId ? { namedAccountId } : {}),
   };
-  if (status >= 500 || TRANSIENT_STATUSES.includes(status)) return { errorClass: "transient", ...base };
-  const refused = REFUSABLE_STATUSES.includes(status) && env?.status === status
-    && requestId !== undefined && namedAccountId === undefined;
+  if (status >= 500 || TRANSIENT.has(status)) return { errorClass: "transient", ...base };
+  const refused = REFUSABLE.has(status) && env?.status === status && requestId !== undefined && namedAccountId === undefined;
   return { errorClass: refused ? "provider_refused" : "unknown", ...base };
 }
 
@@ -133,10 +132,10 @@ export interface ComposioClientConfig {
   readonly timeoutMs?: number; readonly maxBodyBytes?: number; readonly maxErrorBodyBytes?: number;
 }
 
+const slugObj = z.object({ slug: z.string().max(200).nullish() }).nullish();
 const accountSchema = z.object({
   id: z.string().min(1).max(128), status: z.unknown().optional(), user_id: z.string().max(256).nullish(),
-  toolkit: z.object({ slug: z.string().max(100).nullish() }).nullish(),
-  auth_config: z.object({ id: z.string().max(128).nullish() }).nullish(),
+  toolkit: slugObj, auth_config: z.object({ id: z.string().max(128).nullish() }).nullish(),
 });
 const linkSchema = z.object({
   redirect_url: z.url({ protocol: /^https$/ }).max(2048),
@@ -146,8 +145,8 @@ const completeSchema = z.object({ connected_account_id: z.string().min(1).max(12
 const executeSchema = z.object({ successful: z.boolean(), data: z.unknown().optional(), error: z.unknown().optional() });
 const proxySchema = z.object({ status: z.number().int().min(100).max(599), data: z.unknown().optional() });
 const toolSchema = z.object({
-  slug: z.string().min(1).max(200), toolkit: z.object({ slug: z.string().max(200).nullish() }).nullish(),
-  version: z.string().max(100).nullish(), available_versions: z.array(z.string().max(100)).max(1000).nullish(), is_deprecated: z.boolean(),
+  slug: z.string().min(1).max(200), toolkit: slugObj, version: z.string().max(100).nullish(),
+  available_versions: z.array(z.string().max(100)).max(1000).nullish(), is_deprecated: z.boolean(),
 });
 
 /** C-3: builds execute body from pinned fields only and rejects override keys. */
@@ -158,130 +157,100 @@ export function buildExecuteEnvelope(input: ExecuteInput): ExecuteEnvelope {
 }
 /** C-10, C-14: classifies `successful: false` from numeric status fields only (401 outranks 403). */
 export function classifyExecuteFailure(envelope: { readonly error?: unknown; readonly data?: unknown }): ExecuteFailure {
-  const s: number[] = [];
-  for (const part of [envelope.error, envelope.data]) {
-    const rec = asRecord(part);
-    if (!rec) continue;
-    for (const f of STATUS_FIELDS) if (typeof rec[f] === "number" && Number.isInteger(rec[f])) s.push(rec[f]);
-  }
+  const s = [envelope.error, envelope.data].flatMap((part) => {
+    const rec = asObj(part);
+    return rec ? STATUS_FIELDS.map((f) => rec[f]).filter((v): v is number => typeof v === "number" && Number.isInteger(v)) : [];
+  });
   return s.includes(429) ? "rate_limited" : s.includes(401) ? "auth" : s.includes(403) ? "forbidden" : "unavailable";
 }
 // A-5: 401/403/410 on Composio's own HTTP status mean our key/project was refused, never the store grant.
-const kindOf = (status: number): ComposioErrorKind =>
-  status === 429 || status === 402 ? "rate_limited" : status === 401 || status === 403 || status === 410 ? "key_refused"
-    : status === 404 ? "not_found" : status >= 400 && status < 500 ? "bad_request" : "unavailable";
-const trimSlashes = (url: string): string => {
-  let e = url.length;
-  while (e > 0 && url.charCodeAt(e - 1) === 47) e--;
-  return url.slice(0, e);
-};
+const STATUS_KIND: Record<number, ComposioErrorKind> = { 429: "rate_limited", 402: "rate_limited", 404: "not_found" };
+const kindOf = (s: number): ComposioErrorKind =>
+  STATUS_KIND[s] ?? (s === 401 || s === 403 || s === 410 ? "key_refused" : s >= 400 && s < 500 ? "bad_request" : "unavailable");
 
 export function createComposioClient(config: ComposioClientConfig): ComposioClient {
-  const base = trimSlashes(config.baseUrl ?? COMPOSIO_BASE_URL);
+  const base = (config.baseUrl ?? COMPOSIO_BASE_URL).replace(/\/+$/, ""), enc = encodeURIComponent;
   const doFetch = config.fetch ?? fetch, timeoutMs = config.timeoutMs ?? COMPOSIO_TIMEOUT_MS;
-  const maxBody = config.maxBodyBytes ?? COMPOSIO_MAX_BODY_BYTES, maxErr = config.maxErrorBodyBytes ?? COMPOSIO_MAX_ERROR_BODY_BYTES;
-  const enc = encodeURIComponent;
+  const maxBytes = config.maxBodyBytes ?? COMPOSIO_MAX_BODY_BYTES;
+  const maxErrorBytes = config.maxErrorBodyBytes ?? COMPOSIO_MAX_ERROR_BODY_BYTES;
 
-  async function call(
-    method: string, path: string, body: unknown, signal: AbortSignal | undefined,
-  ): Promise<{ status: number; json: unknown }> {
-    const timeout = AbortSignal.timeout(timeoutMs);
-    let res: Response;
-    try {
-      const hasBody = body !== undefined;
-      res = await doFetch(`${base}${path}`, {
-        method, redirect: "error",
-        headers: { "x-api-key": config.apiKey, accept: "application/json", ...(hasBody ? { "content-type": "application/json" } : {}) },
-        ...(hasBody ? { body: JSON.stringify(body) } : {}),
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-    } catch (e) {
-      const isTimeout = timeout.aborted || (e instanceof Error && e.name === "TimeoutError");
-      throw new ComposioError("unavailable", undefined, isTimeout ? "timeout" : "network");
-    }
-    try {
-      if (!res.ok) {
-        let errBody: unknown;
-        try {
-          const read = await readBoundedBody(res, maxErr);
-          const parsed = read.ok && read.text ? tryParseJson(read.text) : null;
-          errBody = parsed?.ok ? parsed.value : undefined;
-        } catch {
-          const detail = timeout.aborted ? "timeout" : "network";
-          throw new ComposioError(kindOf(res.status), res.status, detail, undefined, { errorClass: "transient" });
-        }
-        throw new ComposioError(kindOf(res.status), res.status, undefined, undefined, classifyHttpError(res.status, errBody));
+  async function call(method: string, path: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+    const hasBody = body !== undefined;
+    const res = await fetchBounded(doFetch, `${base}${path}`, {
+      method,
+      headers: { "x-api-key": config.apiKey, accept: "application/json", ...(hasBody ? { "content-type": "application/json" } : {}) },
+      ...(hasBody ? { body: JSON.stringify(body) } : {}),
+    }, { timeoutMs, ...(signal ? { signal } : {}), maxBytes, maxErrorBytes });
+    if (!res.ok) {
+      const detail = res.reason === "status" ? undefined : res.reason;
+      if (res.status !== undefined && (res.status < 200 || res.status >= 300)) {
+        throw new ComposioError(kindOf(res.status), res.status, detail, undefined, { errorClass: "transient" });
       }
-      const read = await readBoundedBody(res, maxBody);
-      if (!read.ok) throw new ComposioError("unavailable", res.status, "too_large");
-      if (!read.text) return { status: res.status, json: undefined };
-      const parsed = tryParseJson(read.text);
-      if (!parsed.ok) throw new ComposioError("unavailable", res.status, "malformed");
-      return { status: res.status, json: parsed.value };
-    } catch (e) {
-      if (e instanceof ComposioError) throw e;
-      throw new ComposioError("unavailable", res.status, timeout.aborted ? "timeout" : "network");
+      throw new ComposioError("unavailable", res.status, detail);
     }
+    if (res.status < 200 || res.status >= 300) {
+      throw new ComposioError(kindOf(res.status), res.status, undefined, undefined,
+        classifyHttpError(res.status, res.json.ok ? res.json.value : undefined));
+    }
+    if (!res.text) return undefined;
+    if (!res.json.ok) throw new ComposioError("unavailable", res.status, "malformed");
+    return res.json.value;
   }
   const parse = <T>(schema: z.ZodType<T>, json: unknown): T => {
     const p = schema.safeParse(json);
     if (!p.success) throw new ComposioError("unavailable", undefined, "malformed");
     return p.data;
   };
+  const post = <T>(path: string, body: unknown, schema: z.ZodType<T>, signal?: AbortSignal) =>
+    call("POST", path, body, signal).then((j) => parse(schema, j));
   const on404 = async <T>(work: Promise<T>, fallback: T): Promise<T> => {
     try { return await work; } catch (e) { if (e instanceof ComposioError && e.kind === "not_found") return fallback; throw e; }
   };
 
   return {
     async link(input, signal) {
-      const { json } = await call("POST", "/connected_accounts/link",
+      const json = await call("POST", "/connected_accounts/link",
         { auth_config_id: input.authConfigId, user_id: input.userId, callback_url: input.callbackUrl }, signal);
       const p = linkSchema.safeParse(json);
       if (!p.success) {
         // B-7: surface the created account ID on malformed responses so callers can clean it up.
-        const named = asRecord(json)?.["connected_account_id"];
+        const named = asObj(json)?.["connected_account_id"];
         const accountId = typeof named === "string" && named.length > 0 && named.length <= 128 ? named : undefined;
         throw new ComposioError("unavailable", undefined, "malformed", accountId);
       }
       return { redirectUrl: p.data.redirect_url, connectedAccountId: p.data.connected_account_id, expiresAt: p.data.expires_at ?? null };
     },
-    completeAuth: async (input, signal) => {
-      const out = parse(completeSchema, (await call("POST", "/connected_accounts/complete_auth",
-        { session_uri: input.sessionUri, user_id: input.userId }, signal)).json);
-      return { connectedAccountId: out.connected_account_id, toolkit: out.toolkit_slug ?? null };
-    },
-    getAccount: (id, signal) => on404((async () => {
-      const out = parse(accountSchema, (await call("GET", `/connected_accounts/${enc(id)}`, undefined, signal)).json);
+    completeAuth: (input, signal) => post("/connected_accounts/complete_auth",
+      { session_uri: input.sessionUri, user_id: input.userId }, completeSchema, signal)
+      .then((out) => ({ connectedAccountId: out.connected_account_id, toolkit: out.toolkit_slug ?? null })),
+    getAccount: (id, signal) => on404(call("GET", `/connected_accounts/${enc(id)}`, undefined, signal).then((j) => {
+      const out = parse(accountSchema, j);
       return {
         id: out.id, status: normalizeStatus(out.status), userId: out.user_id ?? null,
         toolkit: out.toolkit?.slug?.toLowerCase() ?? null, authConfigId: out.auth_config?.id ?? null,
       };
-    })(), null),
+    }), null),
     async proxy(input, signal) {
       const { endpoint, method, body } = input.request;
-      if (!/^\/[A-Za-z0-9._/-]*$/.test(endpoint) || endpoint.startsWith("//") || endpoint.includes(".."))
+      if (!/^\/[A-Za-z0-9._/-]*$/.test(endpoint) || endpoint.startsWith("//") || endpoint.includes("..")) {
         throw new Error("A proxy request needs a path relative to the base URL");
-      const payload = {
-        connected_account_id: input.connectedAccountId, user_id: input.userId,
-        endpoint, method, ...(body === undefined ? {} : { body }),
-      };
-      const out = parse(proxySchema, (await call("POST", "/tools/execute/proxy", payload, signal)).json);
-      return { status: out.status, data: out.data };
+      }
+      return post("/tools/execute/proxy", {
+        connected_account_id: input.connectedAccountId, user_id: input.userId, endpoint, method, ...(body === undefined ? {} : { body }),
+      }, proxySchema, signal).then((out) => ({ status: out.status, data: out.data }));
     },
     deleteAccount: (id, signal) =>
       on404(call("DELETE", `/connected_accounts/${enc(id)}`, undefined, signal).then(() => undefined), undefined),
-    getTool: (slug, signal, version) => on404((async () => {
-      const query = version === undefined ? "" : `?toolkit_versions=${enc(version)}`;
-      const out = parse(toolSchema, (await call("GET", `/tools/${enc(slug)}${query}`, undefined, signal)).json);
+    getTool: (slug, signal, version) => on404(call("GET",
+      `/tools/${enc(slug)}${version === undefined ? "" : `?toolkit_versions=${enc(version)}`}`, undefined, signal).then((j) => {
+      const out = parse(toolSchema, j);
       return {
         slug: out.slug, toolkit: out.toolkit?.slug?.toLowerCase() ?? null, version: out.version ?? null,
         versions: [...new Set([...(out.available_versions ?? []), ...(out.version ? [out.version] : [])])], deprecated: out.is_deprecated,
       };
-    })(), null),
-    async execute(input, signal) {
-      const out = parse(executeSchema, (await call("POST", `/tools/execute/${enc(input.slug)}`, buildExecuteEnvelope(input), signal)).json);
-      if (!out.successful) return { kind: "failed", reason: classifyExecuteFailure(out) };
-      return out.data == null ? { kind: "failed", reason: "unavailable" } : { kind: "ok", data: out.data };
-    },
+    }), null),
+    execute: (input, signal) => post(`/tools/execute/${enc(input.slug)}`, buildExecuteEnvelope(input), executeSchema, signal)
+      .then((out): ExecuteOutcome => !out.successful ? { kind: "failed", reason: classifyExecuteFailure(out) }
+        : out.data == null ? { kind: "failed", reason: "unavailable" } : { kind: "ok", data: out.data }),
   };
 }

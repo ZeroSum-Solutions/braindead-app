@@ -11,7 +11,7 @@ import { clientAddress, type Admission, type SignInLimiter } from "./rate-limit"
 import { authFor, expiredCookies, hasSessionCookie, lookupSession } from "./supabase";
 
 const SignInBody = z.object({ email: contactEmailInputSchema, next: z.string().max(512).optional() });
-const MAX_BODY_BYTES = 2048; const BODY_DEADLINE_MS = 10_000; const LINK_TYPES = new Set(["email", "magiclink"]);
+const MAX_BODY_BYTES = 2048, BODY_DEADLINE_MS = 10_000, LINK_TYPES = new Set(["email", "magiclink"]);
 const BODY_ERROR = { too_large: [413, "too_large"], timeout: [408, "timeout"], failed: [400, "bad_request"] } as const;
 
 const nextPath = (next: string | null | undefined): string => {
@@ -39,10 +39,10 @@ export async function requestSignInLink(
   const parsed = SignInBody.safeParse(parseJsonObject(raw.bytes));
   if (!parsed.success) return jsonAnswer(400, { error: "invalid_email" });
   const auth = authFor(req, config);
-  const emailRedirectTo = `${publicOrigin(req, config.trustProxy)}/auth/confirm?next=${encodeURIComponent(nextPath(parsed.data.next))}`;
-  const { error } = await auth.client.auth.signInWithOtp({
-    email: parsed.data.email, options: { shouldCreateUser: false, emailRedirectTo },
-  });
+  const { error } = await auth.client.auth.signInWithOtp({ email: parsed.data.email, options: {
+    shouldCreateUser: false,
+    emailRedirectTo: `${publicOrigin(req, config.trustProxy)}/auth/confirm?next=${encodeURIComponent(nextPath(parsed.data.next))}`,
+  } });
   if (error && (isAuthRetryableFetchError(error) || (error.status ?? 500) >= 500)) {
     return auth.finish(jsonAnswer(502, { error: "unavailable" }));
   }

@@ -12,15 +12,11 @@ import { getContact, listContacts, listDeals, listPipelines } from "../reads/crm
 import { homeResults } from "../reads/home.js";
 import { getThread, listThreads } from "../reads/inbox.js";
 import type { AutomationPrincipal } from "./inbound.js";
-import { guardToken } from "./guard.js";
-import { loadToken } from "./records.js";
+import { guardToken, loadToken } from "./records.js";
 import { clockNow, many } from "./worker-loop.js";
 
 const HOUR_MS = 3_600_000;
-export const USAGE_RETENTION_DAYS = 30;
-export const USAGE_READ_HOURS = 168;
-export const USAGE_PRUNE_BATCH = 1_000;
-export const USAGE_PRUNE_MAX_BATCHES = 5;
+export const USAGE_RETENTION_DAYS = 30, USAGE_READ_HOURS = 168, USAGE_PRUNE_BATCH = 1_000, USAGE_PRUNE_MAX_BATCHES = 5;
 const hourOf = (instant: Date) => new Date(Math.floor(instant.getTime() / HOUR_MS) * HOUR_MS);
 
 /** H-3: shared lock on token row, clock read after lock, scope checked before any business row is read. */
@@ -68,54 +64,39 @@ export async function recordTokenUsage(
 ): Promise<void> {
   const hour = hourOf(clockNow(deps.clock));
   await deps.db.tenant(principal.tenantId, (tx) => tx.query(
-    `INSERT INTO automation_token_usage (tenant_id,token_id,hour,requests,reads,proposals,refusals)
-     VALUES ($1,$2,$3,$4,$5,$6,$7)
+    `INSERT INTO automation_token_usage (tenant_id,token_id,hour,requests,reads,proposals,refusals) VALUES ($1,$2,$3,$4,$5,$6,$7)
      ON CONFLICT (tenant_id,token_id,hour) DO UPDATE SET
        requests=automation_token_usage.requests+EXCLUDED.requests, reads=automation_token_usage.reads+EXCLUDED.reads,
        proposals=automation_token_usage.proposals+EXCLUDED.proposals, refusals=automation_token_usage.refusals+EXCLUDED.refusals`,
     [principal.tenantId, principal.tokenId, hour, delta.requests, delta.reads, delta.proposals, delta.refusals]), options);
 }
-
 interface UsageRow { hour: Date; requests: number; reads: number; proposals: number; refusals: number }
-
-export async function readTokenUsage(
-  tx: Transaction, tenantId: string, tokenId: string, now: Date,
-): Promise<AutomationUsage | null> {
-  if (!(await loadToken(tx, tenantId, tokenId))) return null;
-  const current = hourOf(now);
-  const from = new Date(current.getTime() - (USAGE_READ_HOURS - 1) * HOUR_MS);
-  const rows = await many<UsageRow>(tx,
-    `SELECT hour, requests, reads, proposals, refusals FROM automation_token_usage
-      WHERE tenant_id=$1 AND token_id=$2 AND hour >= $3 AND hour <= $4 ORDER BY hour`,
-    [tenantId, tokenId, from, current]);
+export async function readTokenUsage(tx: Transaction, tid: string, tokenId: string, now: Date): Promise<AutomationUsage | null> {
+  if (!(await loadToken(tx, tid, tokenId))) return null;
+  const current = hourOf(now), from = new Date(current.getTime() - (USAGE_READ_HOURS - 1) * HOUR_MS);
+  const rows = await many<UsageRow>(tx, `SELECT hour, requests, reads, proposals, refusals FROM automation_token_usage
+    WHERE tenant_id=$1 AND token_id=$2 AND hour >= $3 AND hour <= $4 ORDER BY hour`, [tid, tokenId, from, current]);
   const sum = (f: keyof Omit<UsageRow, "hour">) => rows.reduce((n, r) => n + r[f], 0);
-  return {
-    tokenId, from: iso(from), to: iso(now),
-    hours: rows.map((r) => ({
-      hour: iso(r.hour), requests: r.requests, reads: r.reads, proposals: r.proposals, refusals: r.refusals,
-    })),
-    totals: { requests: sum("requests"), reads: sum("reads"), proposals: sum("proposals"), refusals: sum("refusals") },
-  };
+  return { tokenId, from: iso(from), to: iso(now),
+    hours: rows.map((r) => ({ hour: iso(r.hour), requests: r.requests, reads: r.reads, proposals: r.proposals, refusals: r.refusals })),
+    totals: { requests: sum("requests"), reads: sum("reads"), proposals: sum("proposals"), refusals: sum("refusals") } };
 }
-
 export async function pruneUsageRows(
-  now: Date, batch: (before: Date, limit: number) => Promise<number>,
-  limit = USAGE_PRUNE_BATCH, maxBatches = USAGE_PRUNE_MAX_BATCHES,
+  now: Date, batch: (before: Date, limit: number) => Promise<number>, limit = USAGE_PRUNE_BATCH, maxBatches = USAGE_PRUNE_MAX_BATCHES,
 ): Promise<number> {
   const before = new Date(hourOf(now).getTime() - USAGE_RETENTION_DAYS * 24 * HOUR_MS);
   let total = 0;
   for (let pass = 0; pass < maxBatches; pass += 1) {
     const deleted = await batch(before, limit);
-    total += deleted;
-    if (deleted < limit) break;
+    if ((total += deleted, deleted < limit)) break;
   }
   return total;
 }
 
+export const pruneUsageBatch = async (tx: Transaction, before: Date, limit: number) =>
+  (await tx.query<{ count: number }>("SELECT public.prune_automation_token_usage($1,$2) AS count", [before, limit])).rows[0]!.count;
 export const pruneTokenUsage = (
   deps: Pick<EdgeDependencies, "db" | "clock">, options?: TransactionOptions,
   limit = USAGE_PRUNE_BATCH, maxBatches = USAGE_PRUNE_MAX_BATCHES,
-): Promise<number> => pruneUsageRows(clockNow(deps.clock), (before, size) => deps.db.withoutTenant(async (tx) =>
-  (await tx.query<{ count: number }>(
-    "SELECT public.prune_automation_token_usage($1,$2) AS count", [before, size])).rows[0]!.count,
-options), limit, maxBatches);
+): Promise<number> => pruneUsageRows(clockNow(deps.clock),
+  (before, size) => deps.db.withoutTenant((tx) => pruneUsageBatch(tx, before, size), options), limit, maxBatches);

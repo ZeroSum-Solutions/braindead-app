@@ -33,15 +33,8 @@ const THEME_OPTIONS = [
   { value: "light", label: "Light" }, { value: "dark", label: "Dark" }, { value: "system", label: "Match device" },
 ] as const satisfies readonly { value: Theme; label: string }[];
 
-export const STALE_BUSINESS_MESSAGE =
-  "Someone else saved the business details while you were editing. The latest details are loaded below. Check them and save again.";
 export const BUSINESS_OWNER_ONLY = "Only an owner can change business details.";
 export const BUSINESS_NOT_AVAILABLE = "Profile not available yet. This form turns on when the server is updated.";
-export const BUSINESS_UNCHANGED = "Nothing to save yet. Change a detail first.";
-export const BUSINESS_SAVED = "Business details saved.";
-export const BUSINESS_DEMO_SAVED = "Saved in this demo only. It is sample data and resets when you reload the page.";
-export const FACT_NOT_SET = "Not set. Agents say this is not known and do not guess.";
-export const FACT_SET_UNRECORDED = "Set before who set it was recorded.";
 export const FACTS_UNAVAILABLE = "Can't be shown or changed until the server is updated. Agents treat it as not known.";
 export const BUSINESS_DEMO_NOTE = "This is sample data. Saving works here, but nothing is stored: it resets when you reload the page.";
 
@@ -51,15 +44,14 @@ const FIELD_IDS: Record<BusinessField, string> = {
   region: "biz-region", postalCode: "biz-postal", country: "biz-country",
   description: "biz-description", services: "biz-services", hours: "biz-hours", tone: "biz-tone", policies: "biz-policies",
 };
-const HOURS_HINT =
-  "Turn on the days you open and give each one its times. Days left off are saved as closed. " +
-  "To close at midnight, set the closing time to 00:00 (12:00 AM). With every day off, the hours are not set.";
-const TONE_HINT =
-  "How agents should sound when they write for you, like Warm and plain, no exclamation marks. " +
-  "Agents read this, so leave customer details out.";
-const POLICIES_HINT =
-  `Rules customers ask about, like cancellation, refunds or deposits. Up to ${BUSINESS_POLICIES_MAX}. ` +
-  "Agents read these, so leave customer details out.";
+const HINTS = {
+  hours: "Turn on the days you open and give each one its times. Days left off are saved as closed. " +
+    "To close at midnight, set the closing time to 00:00 (12:00 AM). With every day off, the hours are not set.",
+  tone: "How agents should sound when they write for you, like Warm and plain, no exclamation marks. " +
+    "Agents read this, so leave customer details out.",
+  policies: `Rules customers ask about, like cancellation, refunds or deposits. Up to ${BUSINESS_POLICIES_MAX}. ` +
+    "Agents read these, so leave customer details out.",
+} as const;
 const TWO_COL = "grid grid-cols-1 gap-4 sm:grid-cols-2";
 
 const sameForm = (a: BusinessForm, b: BusinessForm) => {
@@ -68,14 +60,14 @@ const sameForm = (a: BusinessForm, b: BusinessForm) => {
 };
 const ownerSetText = (setAt: string) => {
   const d = new Date(setAt);
-  const opts = { day: "numeric", month: "short", year: "numeric" } as const;
-  const label = Number.isNaN(d.getTime()) ? null : d.toLocaleDateString(undefined, opts);
+  const label = Number.isNaN(d.getTime()) ? null : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
   return label ? `Set by an owner on ${label}.` : "Set by an owner.";
 };
 function provenanceLine(profile: BusinessProfileView, fact: "hours" | "tone" | "policies"): string {
   if (profile.factsUnavailable) return FACTS_UNAVAILABLE;
   const r = factProvenance(profile, fact);
-  return !r.known ? FACT_NOT_SET : r.mark ? ownerSetText(r.mark.setAt) : FACT_SET_UNRECORDED;
+  return !r.known ? "Not set. Agents say this is not known and do not guess."
+    : r.mark ? ownerSetText(r.mark.setAt) : "Set before who set it was recorded.";
 }
 function serverErrors(error: unknown): BusinessFormErrors | null {
   if (!isApiError(error, "validation")) return null;
@@ -108,9 +100,7 @@ export function SettingsView() {
 }
 
 function BusinessCard() {
-  const profile = useBusinessProfile();
-  const identity = useIdentity();
-  const owner = useCan(MANAGE_BUSINESS);
+  const [profile, identity, owner] = [useBusinessProfile(), useIdentity(), useCan(MANAGE_BUSINESS)];
   const empty: BusinessProfile = {
     displayName: identity?.businessName ?? "", legalName: null, phoneE164: null, timeZone: null, currency: "",
     postalAddress: null, description: null, services: [], hours: null, tone: null, policies: [], factMarks: {},
@@ -119,30 +109,21 @@ function BusinessCard() {
   const body: ReactNode = profile.isPending ? <LoadingRows rows={3} label="Loading business details" />
     : profile.isError && isApiError(profile.error, "not_found")
       ? <BusinessFormBody profile={empty} reload={async () => undefined} lockedReason={BUSINESS_NOT_AVAILABLE} />
-    : profile.isError ? <ErrorNote error={profile.error} retry={() => void profile.refetch()} />
-    : <BusinessFormBody profile={profile.data} reload={async () => { await profile.refetch(); }}
-        lockedReason={owner ? null : BUSINESS_OWNER_ONLY} />;
-  return (
-    <Card aria-labelledby="business-title">
-      <CardHeader><CardTitle id="business-title">Business</CardTitle></CardHeader>{body}
-    </Card>
-  );
+      : profile.isError ? <ErrorNote error={profile.error} retry={() => void profile.refetch()} />
+        : <BusinessFormBody profile={profile.data} reload={async () => { await profile.refetch(); }}
+          lockedReason={owner ? null : BUSINESS_OWNER_ONLY} />;
+  return <Card aria-labelledby="business-title"><CardHeader><CardTitle id="business-title">Business</CardTitle></CardHeader>{body}</Card>;
 }
 
 function BusinessFormBody({ profile, reload, lockedReason }: {
   profile: BusinessProfileView; reload: () => Promise<void>; lockedReason: string | null;
 }) {
-  const api = useApi();
-  const qc = useQueryClient();
-  const { keys } = useKeys();
-  const toast = useToast();
-  const { setBusinessName } = useSession();
-  const demo = useApiRuntime().mode === "demo";
+  const [api, qc, { keys }, toast] = [useApi(), useQueryClient(), useKeys(), useToast()];
+  const [{ setBusinessName }, demo] = [useSession(), useApiRuntime().mode === "demo"];
   const [draft, setDraft] = useState<{ revision: number; form: BusinessForm; factsLocked: boolean } | null>(null);
   const [errors, setErrors] = useState<BusinessFormErrors>({});
   const [stale, setStale] = useState(false);
   const [saveOnce] = useState(singleFlight);
-
   const saved = useMemo(() => toBusinessForm(profile), [profile]);
   const factsLocked = profile.factsUnavailable === true;
   const form = draftForm(draft, saved, factsLocked);
@@ -152,8 +133,7 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
   const countries = useMemo(() => countryChoices(), []);
   const locked = lockedReason !== null;
   const edit = (patch: Partial<BusinessForm>) => setDraft({ revision, form: { ...form, ...patch }, factsLocked });
-  const editDay = (day: Weekday, patch: Partial<DayHours>) =>
-    edit({ hours: { ...form.hours, [day]: { ...form.hours[day], ...patch } } });
+  const editDay = (day: Weekday, patch: Partial<DayHours>) => edit({ hours: { ...form.hours, [day]: { ...form.hours[day], ...patch } } });
   const editPolicy = (i: number, patch: Partial<BusinessForm["policies"][number]>) =>
     edit({ policies: form.policies.map((p, at) => (at === i ? { ...p, ...patch } : p)) });
 
@@ -163,9 +143,8 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
     onSuccess: (next) => {
       const latest = newerProfile(qc.getQueryData<BusinessProfileView>(keys.business), next);
       qc.setQueryData(keys.business, latest);
-      setBusinessName(latest.displayName);
-      setDraft(null); setErrors({});
-      toast(demo ? BUSINESS_DEMO_SAVED : BUSINESS_SAVED);
+      setBusinessName(latest.displayName); setDraft(null); setErrors({});
+      toast(demo ? "Saved in this demo only. It is sample data and resets when you reload the page." : "Business details saved.");
     },
     onError: async (error) => {
       if (isSettingsChanged(error)) { setStale(true); await reload(); setDraft(null); return; }
@@ -173,7 +152,6 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
       if (fields) setErrors(fields);
     },
   });
-
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (locked) return;
@@ -203,7 +181,7 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
     <p data-testid={`provenance-${fact}`} className="mt-1 text-xs text-meta">{provenanceLine(profile, fact)}</p>
   );
   const wrap = (f: BusinessTextField, label: string, control: ReactNode, hint?: string, extra?: ReactNode) => (
-    <div><Label htmlFor={FIELD_IDS[f]}>{label}</Label>{control}{note(f, hint)}{extra}</div>
+    <div key={f}><Label htmlFor={FIELD_IDS[f]}>{label}</Label>{control}{note(f, hint)}{extra}</div>
   );
   const text = (f: BusinessTextField, label: string, extra: { hint?: string; type?: string; autoComplete?: string } = {}) =>
     wrap(f, label, <Input {...fProps(f, Boolean(extra.hint))} type={extra.type ?? "text"} autoComplete={extra.autoComplete}
@@ -217,24 +195,34 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
       {opts.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
     </Select>, hint);
 
+  const topFields: [BusinessTextField, string, { hint?: string; rows?: number }][] = [
+    ["displayName", "Business name", { hint: "Shown in the header and the account menu." }],
+    ["legalName", "Legal name", { hint: "The registered name, if it differs. Leave empty if not." }],
+    ["description", "Description", { rows: 4, hint: "What the business does, in a few sentences. Leave empty if not." }],
+    ["services", "Services", { rows: 4, hint: "One service per line, like Bridal consultation." }],
+  ];
+  const addrPairs: [[BusinessTextField, string, string], [BusinessTextField, string, string] | null][] = [
+    [["city", "City", "address-level2"], ["region", "State or region", "address-level1"]],
+    [["postalCode", "Postal code", "postal-code"], null],
+  ];
+  const countryOpts = countries.map((c) => ({ value: c.code, label: c.name }));
+  const zoneOpts = zones.map((z) => ({ value: z, label: zoneName(z) }));
+  const currencyOpts = ACTIVE_CURRENCIES.map((c) => ({ value: c.code, label: currencyLabel(c.code) }));
+
   return (
     <form className="space-y-4" onSubmit={submit} noValidate aria-labelledby="business-title">
       {stale ? (
         <p role="alert" data-testid="business-stale" className="rounded-md bg-warn-tint p-3 text-sm text-fg-2">
-          {STALE_BUSINESS_MESSAGE}
+          Someone else saved the business details while you were editing. The latest details are loaded below. Check them and save again.
         </p>
       ) : null}
       <fieldset disabled={locked || save.isPending} className="space-y-4">
-        {text("displayName", "Business name", { hint: "Shown in the header and the account menu." })}
-        {text("legalName", "Legal name", { hint: "The registered name, if it differs. Leave empty if not." })}
-        {area("description", "Description", 4, "What the business does, in a few sentences. Leave empty if not.")}
-        {area("services", "Services", 4, "One service per line, like Bridal consultation.")}
+        {topFields.map(([f, lbl, opt]) => opt.rows ? area(f, lbl, opt.rows, opt.hint!) : text(f, lbl, opt))}
         <fieldset id={FIELD_IDS.hours} tabIndex={-1} disabled={factsLocked} className="space-y-2"
           aria-describedby={described("hours", true)}>
           <legend className="mb-1.5 text-sm font-semibold text-fg-2">Opening hours</legend>
           {WEEKDAYS.map((day) => {
-            const entry = form.hours[day];
-            const name = WEEKDAY_NAMES[day];
+            const [entry, name] = [form.hours[day], WEEKDAY_NAMES[day]];
             return (
               <div key={day} className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2" data-testid={`hours-${day}`}>
                 <div className="flex w-36 items-center gap-1">
@@ -254,9 +242,9 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
               </div>
             );
           })}
-          {note("hours", HOURS_HINT)}{prov("hours")}
+          {note("hours", HINTS.hours)}{prov("hours")}
         </fieldset>
-        {area("tone", "Tone of voice", 3, TONE_HINT, { disabled: factsLocked, fact: "tone" })}
+        {area("tone", "Tone of voice", 3, HINTS.tone, { disabled: factsLocked, fact: "tone" })}
         <fieldset id={FIELD_IDS.policies} tabIndex={-1} disabled={factsLocked} className="space-y-3"
           aria-describedby={described("policies", true)}>
           <legend className="mb-1.5 text-sm font-semibold text-fg-2">Policies</legend>
@@ -265,16 +253,12 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
               : profile.policies.find((p) => p.title === policy.title.trim() && p.text === policy.text.trim());
             return (
               <div key={i} className="space-y-2 rounded-md bg-inset p-3" data-testid="policy-row">
-                <div>
-                  <Label htmlFor={`biz-policy-title-${i}`}>Title</Label>
+                <div><Label htmlFor={`biz-policy-title-${i}`}>Title</Label>
                   <Input id={`biz-policy-title-${i}`} aria-invalid={errors.policies ? true : undefined} value={policy.title}
-                    placeholder="Cancellation" onChange={(e) => editPolicy(i, { title: e.target.value })} />
-                </div>
-                <div>
-                  <Label htmlFor={`biz-policy-text-${i}`}>Policy</Label>
+                    placeholder="Cancellation" onChange={(e) => editPolicy(i, { title: e.target.value })} /></div>
+                <div><Label htmlFor={`biz-policy-text-${i}`}>Policy</Label>
                   <Textarea id={`biz-policy-text-${i}`} aria-invalid={errors.policies ? true : undefined} rows={3}
-                    value={policy.text} onChange={(e) => editPolicy(i, { text: e.target.value })} />
-                </div>
+                    value={policy.text} onChange={(e) => editPolicy(i, { text: e.target.value })} /></div>
                 {match ? <p className="text-xs text-meta">{ownerSetText(match.setAt)}</p> : null}
                 <Button variant="ghost" aria-label={`Remove ${policy.title.trim() || "this policy"}`}
                   onClick={() => edit({ policies: form.policies.filter((_, at) => at !== i) })}>Remove</Button>
@@ -283,26 +267,24 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
           })}
           <Button variant="secondary" disabled={form.policies.length >= BUSINESS_POLICIES_MAX}
             onClick={() => edit({ policies: [...form.policies, { title: "", text: "" }] })}>Add a policy</Button>
-          {note("policies", POLICIES_HINT)}{prov("policies")}
+          {note("policies", HINTS.policies)}{prov("policies")}
         </fieldset>
         <div className={TWO_COL}>
           {text("phone", "Business phone", { type: "tel", autoComplete: "tel", hint: "With country code, like +1 212 555 0142." })}
-          {select("timeZone", "Time zone", zones.map((z) => ({ value: z, label: zoneName(z) })), "Not set")}
+          {select("timeZone", "Time zone", zoneOpts, "Not set")}
         </div>
-        {select("currency", "Currency", ACTIVE_CURRENCIES.map((c) => ({ value: c.code, label: currencyLabel(c.code) })),
-          form.currency === "" ? "Not available" : null, "New deals start in this currency. Saved amounts do not change.")}
+        {select("currency", "Currency", currencyOpts, form.currency === "" ? "Not available" : null,
+          "New deals start in this currency. Saved amounts do not change.")}
         <fieldset className="space-y-4">
           <legend className="text-sm font-semibold text-fg-2">Address</legend>
           {text("line1", "Street address", { autoComplete: "address-line1" })}
           {text("line2", "Apartment, suite or unit", { autoComplete: "address-line2" })}
-          <div className={TWO_COL}>
-            {text("city", "City", { autoComplete: "address-level2" })}
-            {text("region", "State or region", { autoComplete: "address-level1" })}
-          </div>
-          <div className={TWO_COL}>
-            {text("postalCode", "Postal code", { autoComplete: "postal-code" })}
-            {select("country", "Country", countries.map((c) => ({ value: c.code, label: c.name })), "Not set")}
-          </div>
+          {addrPairs.map(([left, right]) => (
+            <div key={left[0]} className={TWO_COL}>
+              {text(left[0], left[1], { autoComplete: left[2] })}
+              {right ? text(right[0], right[1], { autoComplete: right[2] }) : select("country", "Country", countryOpts, "Not set")}
+            </div>
+          ))}
         </fieldset>
       </fieldset>
       {Object.keys(errors).length > 0 ? <p role="alert" className="text-sm text-danger">Some details need another look.</p> : null}
@@ -311,7 +293,7 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
         <Button type="submit" disabled={locked || !dirty || save.isPending} aria-busy={save.isPending}
           aria-describedby={locked ? "business-locked" : !dirty ? "business-unchanged" : undefined}>Save changes</Button>
         {locked ? <DisabledReason id="business-locked">{lockedReason}</DisabledReason> : null}
-        {!locked && !dirty ? <DisabledReason id="business-unchanged">{BUSINESS_UNCHANGED}</DisabledReason> : null}
+        {!locked && !dirty ? <DisabledReason id="business-unchanged">Nothing to save yet. Change a detail first.</DisabledReason> : null}
         {demo && !locked ? <DisabledReason id="business-demo-note">{BUSINESS_DEMO_NOTE}</DisabledReason> : null}
       </div>
     </form>

@@ -10,9 +10,8 @@ import { bindConnectStart, expiredGrantCookie, isConnectStart, namesGrant, pendi
 import {
   BODY_DEADLINE_MS, BODY_REFUSED, JSON_BODY_LIMIT, UPSTREAM_TIMEOUT_MS, apiReply, copyHeaders, fetchUpstream, isJsonRequest,
 } from "./http";
-import { reportSetupProblem, type LiveSetup } from "./live-config";
-import { isSameOrigin } from "./origin";
-import { authFor, lookupSession, relayResponse } from "./supabase";
+import type { LiveSetup } from "./live-config";
+import { relayResponse, requireLiveSession } from "./supabase";
 
 export { isSameOrigin } from "./origin";
 export { liveSetupFromEnv } from "./live-config";
@@ -23,8 +22,7 @@ const AREAS = new Set([
   "home", "agents", "sites", "calendar", "transcriptions", "document-intake", "browser", "media", "setup",
 ]);
 const SINGLE = new Set(["me", "members", "approvals", "sources", "sites", "business", "transcriptions", "browser", "setup"]);
-const METHODS = new Set(["GET", "POST", "PUT", "DELETE"]);
-const WITH_BODY = new Set(["POST", "PUT"]);
+const METHODS = new Set(["GET", "POST", "PUT", "DELETE"]), WITH_BODY = new Set(["POST", "PUT"]);
 const REQUEST_HEADERS = ["accept", "content-type", "idempotency-key"];
 const RESPONSE_HEADERS = ["content-type", "content-disposition", "x-content-type-options"];
 const UPLOAD_TIMEOUT_MS = 120_000;
@@ -45,7 +43,6 @@ const SPECIAL_ROUTES: Record<string, (m: string, r: readonly string[]) => boolea
     || (r.length === 3 && m === "POST" && r[2] === "confirm")
   ),
 };
-
 function routeAllowed(method: string, path: readonly string[]): boolean {
   const [version, area, ...rest] = path;
   if (version !== "v1" || !area || !path.every((s) => SEGMENT.test(s))) return false;
@@ -55,17 +52,12 @@ function routeAllowed(method: string, path: readonly string[]): boolean {
 export async function proxyApiRequest(
   req: Request, path: readonly string[], setup: LiveSetup | null, timing: BodyTiming = {},
 ): Promise<Response> {
-  if (!setup) return apiReply(503, "Internal");
-  if (!setup.ok) { reportSetupProblem(setup.problem); return apiReply(503, "Internal"); }
-  const { config } = setup;
-  if (!METHODS.has(req.method) || !routeAllowed(req.method, path)) return apiReply(404, "NotFound");
-  if (!isSameOrigin(req, config.trustProxy)) return apiReply(403, "Forbidden");
-  const auth = authFor(req, config);
-  const lookup = await lookupSession(auth);
-  if (lookup.status === "unavailable") return auth.finish(apiReply(502, "Internal"));
-  if (lookup.status === "signed_out") return auth.finish(apiReply(401, "Unauthorized"));
-
-  const headers = new Headers({ Authorization: `Bearer ${lookup.session.access_token}` });
+  const ctx = await requireLiveSession(req, setup, {
+    missing: 503, check: () => (!METHODS.has(req.method) || !routeAllowed(req.method, path) ? apiReply(404, "NotFound") : null),
+  });
+  if (ctx instanceof Response) return ctx;
+  const { config, auth, bearer } = ctx;
+  const headers = new Headers({ Authorization: `Bearer ${bearer}` });
   copyHeaders(req.headers, headers, REQUEST_HEADERS);
   const grant = readsPendingGrant(req.method, path) ? pendingGrantOf(req) : undefined;
   if (grant !== undefined) headers.set(PENDING_GRANT_HEADER, grant);

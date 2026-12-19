@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { actionOutSchema, emptyObjectSchema, idCmdSchema, idSchema, obj, posInt } from "./primitives.js";
+import { actionOutSchema, emptyObjectSchema, idSchema, obj, posInt, targetCmd } from "./primitives.js";
 import { bookingInstantSchema, bookingRecordSchema, bookingTimeZoneSchema } from "./booking.js";
 
 /** Customer booking link (booking-self-service.md BS-1..BS-13). */
@@ -9,8 +9,7 @@ export const CONFIRMATION_SEND_ACTION = "booking.confirmation_send";
 export const SELF_CANCEL_REASON = "Cancelled by the customer";
 export const SELF_RESCHEDULE_REASON = "Rescheduled by the customer";
 
-const bookingCmd = <A extends string, P extends z.ZodObject<{ bookingId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, "booking", p, "bookingId");
+const bookingCmd = targetCmd("booking", "bookingId");
 export const selfCancelInputSchema = obj({ bookingId: idSchema });
 export const selfCancelCommandSchema = bookingCmd(SELF_CANCEL_ACTION, selfCancelInputSchema);
 export const selfCancelResultSchema = obj({ booking: bookingRecordSchema, changed: z.boolean() })

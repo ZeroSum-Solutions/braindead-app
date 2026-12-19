@@ -7,10 +7,11 @@ import {
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
 import { currentTenant } from "../booking/create.js";
-import { parseOrFail, pgCode, pgConstraint } from "../crm/rows.js";
+import { pgErrCode, pgErrConstraint, qAll, qFirst, qHit } from "../common.js";
+import { parseOrFail } from "../crm/rows.js";
 import { findMembership } from "../members/access.js";
 import { catalogToolkit } from "./catalog.js";
-import { TENANT_LIVE_SHOPIFY_SQL } from "./shared.js";
+import { requireNotConnected } from "./shared.js";
 import { connectIdempotencyKey } from "./tokens.js";
 
 interface ConnectionRow {
@@ -32,9 +33,9 @@ export const managedConnectionFromRow = (r: ConnectionRow): Connection & { tier:
 }) as Connection & { tier: ConnectionTier };
 
 const rowsOf = (tx: Transaction, sql: string, params: readonly unknown[]) =>
-  tx.query<ConnectionRow>(sql, [...params]).then((r) => r.rows.map(managedConnectionFromRow));
+  qAll<ConnectionRow>(tx, sql, params).then((rows) => rows.map(managedConnectionFromRow));
 export const getConnection = (tx: Transaction, tenantId: string, id: string) =>
-  rowsOf(tx, `SELECT ${COLUMNS} FROM connections WHERE tenant_id=$1 AND id=$2`, [tenantId, id]).then((rows) => rows[0] ?? null);
+  rowsOf(tx, `SELECT ${COLUMNS} FROM connections WHERE tenant_id=$1 AND id=$2`, [tenantId, id]).then((r) => r[0] ?? null);
 /** C-13: all live rows plus newest `historyLimit` disconnected rows. */
 export const listConnections = (tx: Transaction, tenantId: string, historyLimit = 20): Promise<Connection[]> => rowsOf(
   tx, `(SELECT ${COLUMNS} FROM connections WHERE tenant_id=$1 AND status <> 'disconnected')
@@ -45,10 +46,10 @@ export const listLiveConnections = (tx: Transaction, tenantId: string, limit = 2
   tx, `SELECT ${COLUMNS} FROM connections WHERE tenant_id=$1 AND status IN ('active','reauthorize') ORDER BY created_at DESC, id LIMIT $2`,
   [tenantId, limit]);
 export const countTokensWithAccess = (tx: Transaction, tenantId: string, now: Date): Promise<number> =>
-  tx.query<{ count: string }>(
+  qFirst<{ count: string }>(tx,
     `SELECT count(*)::text AS count FROM automation_tokens
       WHERE tenant_id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2) AND 'connections:read' = ANY(scopes::text[])`,
-    [tenantId, now]).then((r) => Number(r.rows[0]?.count ?? 0));
+    [tenantId, now]).then((r) => Number(r?.count ?? 0));
 
 async function resolveConnectionTarget(tx: Transaction, target: Target): Promise<Target | null> {
   if (target.type !== "connection") throw new ValidationFailed("Connection actions require a connection target");
@@ -62,29 +63,29 @@ const CONNECT_CONFLICTS: Readonly<Record<string, [string, string]>> = {
   "23505:connections_composio_account": ["The connection ID is already in use", "id_in_use"],
 };
 
+const assertTarget = (command: { target: Target }, id: string) => {
+  if (command.target.id !== id) throw new ValidationFailed("Target must name the connection");
+};
 /** C-5, C-7: reserved-key only; DB pulls Composio account from the verified attempt via `connections_take_attempt`. */
 export const connectConnectionHandler: ActionHandler = {
   resolveTarget: resolveConnectionTarget,
   async handle({ tx, command, binding, now }) {
     const { payload } = parseOrFail(connectConnectionCommandSchema, command);
-    if (command.target.id !== payload.connectionId) throw new ValidationFailed("Target must name the connection");
+    assertTarget(command, payload.connectionId);
     if (command.idempotencyKey !== connectIdempotencyKey(payload.connectionId))
       throw new ValidationFailed("A connection is added only from the confirm step");
     if (!catalogToolkit(payload.toolkit)) throw new ValidationFailed("Unknown toolkit");
     const member = await findMembership(tx, binding.tenantId, binding.actorId);
     if (!member) throw new TenantDenied();
-    if ((await tx.query("SELECT 1 FROM connections WHERE tenant_id=$1 AND id=$2", [binding.tenantId, payload.connectionId])).rowCount)
+    if (await qHit(tx, "SELECT 1 FROM connections WHERE tenant_id=$1 AND id=$2", [binding.tenantId, payload.connectionId]))
       throw new Conflict("The connection ID is already in use", { reason: "id_in_use" });
-    const liveSql = payload.toolkit === "shopify" ? TENANT_LIVE_SHOPIFY_SQL
-      : "SELECT 1 FROM connections WHERE tenant_id=$1 AND toolkit=$2 AND status IN ('active','reauthorize','disconnecting')";
-    if ((await tx.query(liveSql, payload.toolkit === "shopify" ? [binding.tenantId] : [binding.tenantId, payload.toolkit])).rowCount)
-      throw new Conflict("This app is already connected", { reason: "already_connected" });
-    const row = (await tx.query<ConnectionRow>(
+    await requireNotConnected(tx, binding.tenantId, payload.toolkit);
+    const row = (await qFirst<ConnectionRow>(tx,
       `INSERT INTO connections (tenant_id, id, tier, toolkit, external_account_id, account_domain, account_label,
          status, connected_by, last_checked_at, created_at, updated_at)
        VALUES ($1,$2,'composio',$3,$4,$5,$6,'active',$7,$8,$8,$8) RETURNING ${COLUMNS}`,
       [binding.tenantId, payload.connectionId, payload.toolkit, payload.externalAccountId,
-        payload.accountDomain, payload.accountLabel, member.memberId, now])).rows[0]!;
+        payload.accountDomain, payload.accountLabel, member.memberId, now]))!;
     const result = managedConnectionFromRow(row);
     return {
       result: { ...result },
@@ -92,7 +93,7 @@ export const connectConnectionHandler: ActionHandler = {
     };
   },
   mapError(error) {
-    const match = CONNECT_CONFLICTS[`${pgCode(error) ?? ""}:${pgConstraint(error) ?? ""}`];
+    const match = CONNECT_CONFLICTS[`${pgErrCode(error) ?? ""}:${pgErrConstraint(error) ?? ""}`];
     return match ? new Conflict(match[0], { reason: match[1] }) : undefined;
   },
 };
@@ -102,15 +103,13 @@ export const disconnectConnectionHandler: ActionHandler = {
   resolveTarget: resolveConnectionTarget,
   async handle({ tx, command, binding, now }) {
     const { payload } = parseOrFail(disconnectConnectionCommandSchema, command);
-    if (command.target.id !== payload.connectionId) throw new ValidationFailed("Target must name the connection");
-    const cur = (await tx.query<{ status: Connection["status"] }>(
-      "SELECT status FROM connections WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [binding.tenantId, payload.connectionId])).rows[0];
+    assertTarget(command, payload.connectionId);
+    const cur = await qFirst<{ status: Connection["status"] }>(tx,
+      "SELECT status FROM connections WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [binding.tenantId, payload.connectionId]);
     if (!cur) throw new NotFound();
     const moves = cur.status === "active" || cur.status === "reauthorize";
-    if (moves) {
-      await tx.query("UPDATE connections SET status='disconnecting', updated_at=$3 WHERE tenant_id=$1 AND id=$2",
-        [binding.tenantId, payload.connectionId, now]);
-    }
+    if (moves) await tx.query("UPDATE connections SET status='disconnecting', updated_at=$3 WHERE tenant_id=$1 AND id=$2",
+      [binding.tenantId, payload.connectionId, now]);
     const connection = (await getConnection(tx, binding.tenantId, payload.connectionId))!;
     const event = moves
       ? { event: { type: CONNECTION_DISCONNECT_REQUESTED_EVENT, payload: { connectionId: connection.id, toolkit: connection.toolkit } } }

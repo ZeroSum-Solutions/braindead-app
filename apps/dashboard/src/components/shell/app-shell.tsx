@@ -39,30 +39,21 @@ const BADGE_CLS =
   "tabular min-w-[18px] rounded-pill bg-white px-[5px] text-center text-[11px] leading-[18px] font-extrabold text-[#141418]";
 const NAV_STYLES = {
   desktop: {
-    layoutId: "nav-active",
+    layoutId: "nav-active", iconSize: 19, badge: "ml-0.5", list: "flex gap-0.5",
     nav: "hidden rounded-pill bg-nav p-[5px] shadow-[0_8px_22px_-12px_rgba(20,20,24,.5)] ring-1 ring-border/40 lg:block",
-    list: "flex gap-0.5",
     link: "press relative flex min-h-11 items-center gap-2 rounded-pill pr-4 pl-3.5 text-sm font-bold whitespace-nowrap transition-quick",
-    iconSize: 19,
-    badge: "ml-0.5",
   },
   mobile: {
-    layoutId: "tab-active",
+    layoutId: "tab-active", iconSize: 21, badge: "absolute top-1 left-[calc(50%+6px)]", list: "grid grid-cols-6 gap-0.5",
     nav: "fixed inset-x-4 bottom-[calc(16px+env(safe-area-inset-bottom))] z-30 rounded-pill bg-nav p-1.5 " +
       "shadow-raised ring-1 ring-border/40 lg:hidden",
-    list: "grid grid-cols-6 gap-0.5",
     link: "press relative flex min-h-[52px] flex-col items-center justify-center gap-[3px] rounded-pill " +
       "text-[10.5px] font-semibold tracking-[-0.01em] whitespace-nowrap transition-quick",
-    iconSize: 21,
-    badge: "absolute top-1 left-[calc(50%+6px)]",
   },
 } as const;
 
 function NavBar({ kind, pathname, waiting, transition }: {
-  kind: keyof typeof NAV_STYLES;
-  pathname: string;
-  waiting: number;
-  transition: ReturnType<typeof useLayoutTransition>;
+  kind: keyof typeof NAV_STYLES; pathname: string; waiting: number; transition: ReturnType<typeof useLayoutTransition>;
 }) {
   const s = NAV_STYLES[kind];
   return (
@@ -72,14 +63,11 @@ function NavBar({ kind, pathname, waiting, transition }: {
           const active = isActive(pathname, item.href);
           return (
             <li key={item.href} className="relative">
-              {active ? (
-                <motion.span layoutId={s.layoutId} transition={transition} aria-hidden
-                  className="absolute inset-0 rounded-pill bg-nav-lit" />
-              ) : null}
+              {active ? <motion.span layoutId={s.layoutId} transition={transition} aria-hidden
+                className="absolute inset-0 rounded-pill bg-nav-lit" /> : null}
               <Link href={item.href} aria-current={active ? "page" : undefined} style={{ outlineColor: "var(--nav-focus)" }}
                 className={cn(s.link, active ? "text-accent-on" : "text-nav-fg hover:text-nav-fg-strong")}>
-                <item.icon size={s.iconSize} weight={active ? "fill" : "regular"} aria-hidden />
-                {item.label}
+                <item.icon size={s.iconSize} weight={active ? "fill" : "regular"} aria-hidden />{item.label}
                 {item.href === "/inbox" && waiting > 0 ? (
                   <span className={cn(BADGE_CLS, s.badge)} aria-label={`${waiting} need attention`}>{waiting}</span>
                 ) : null}
@@ -92,23 +80,16 @@ function NavBar({ kind, pathname, waiting, transition }: {
   );
 }
 
-const SKIP_CLS =
-  "sr-only z-[70] rounded-pill bg-surface font-bold focus:not-sr-only focus:fixed focus:top-2 " +
+const SKIP_CLS = "sr-only z-[70] rounded-pill bg-surface font-bold focus:not-sr-only focus:fixed focus:top-2 " +
   "focus:left-2 focus:inline-flex focus:min-h-11 focus:items-center focus:px-4";
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const pathname = usePathname();
-  const reduceMotion = useReducedMotionLive();
-  const layoutTransition = useLayoutTransition();
-  const waiting = useInboxCount();
-  const { mode } = useApiRuntime();
-  const identity = useIdentity();
-
+  const [pathname, reduceMotion, layoutTransition] = [usePathname(), useReducedMotionLive(), useLayoutTransition()];
+  const [waiting, { mode }, identity] = [useInboxCount(), useApiRuntime(), useIdentity()];
   if (pathname === "/sign-in") {
     return (
       <main id="main" className="mx-auto min-h-dvh w-full max-w-content px-4 pt-3 sm:px-6 lg:px-10 lg:pt-6">
-        <div className="pb-4"><Brand identity={null} /></div>
-        {children}
+        <div className="pb-4"><Brand identity={null} /></div>{children}
       </main>
     );
   }
@@ -116,8 +97,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     <MotionConfig reducedMotion={reduceMotion ? "always" : "never"}>
       <div className="relative mx-auto flex min-h-dvh w-full max-w-content flex-col px-4 sm:px-6 lg:px-10">
         <a href="#main" className={SKIP_CLS}>Skip to content</a>
-        <header
-          className="flex h-[var(--topbar-height)] items-center justify-between gap-3 lg:grid lg:h-[88px] lg:grid-cols-[1fr_auto_1fr]">
+        <header className="flex h-[var(--topbar-height)] items-center justify-between gap-3
+          lg:grid lg:h-[88px] lg:grid-cols-[1fr_auto_1fr]">
           <div className="min-w-0 lg:hidden"><Brand identity={identity} /></div>
           <div className="hidden min-w-0 lg:block"><Brand identity={identity} compact /></div>
           <NavBar kind="desktop" pathname={pathname} waiting={waiting} transition={layoutTransition} />
@@ -127,9 +108,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="hidden lg:block"><AccountMenu variant="header" /></div>
           </div>
         </header>
-        <main id="main" className="w-full flex-1 pt-3 pb-8 lg:pt-6 lg:pb-12">
-          <SessionGate>{children}</SessionGate>
-        </main>
+        <main id="main" className="w-full flex-1 pt-3 pb-8 lg:pt-6 lg:pb-12"><SessionGate>{children}</SessionGate></main>
         <footer className="pb-[calc(var(--tabbar-height)+env(safe-area-inset-bottom)+24px)] text-center lg:pb-10">
           {mode === "demo" ? <p className="text-caption text-meta" data-testid="demo-note">Demo data. Changes reset on reload.</p> : null}
         </footer>

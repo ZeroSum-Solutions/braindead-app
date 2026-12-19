@@ -4,13 +4,10 @@ import { apiErrorBody, recordStripeEvent, verifyStripeWebhook, type EdgeDependen
 import type { AppEnv } from "../app.js";
 import { limitBody } from "./http.js";
 
-export const STRIPE_WEBHOOK_BODY_LIMIT = 256 * 1024;
+const STRIPE_WEBHOOK_BODY_LIMIT = 256 * 1024;
 export interface StripeWebhookConfig {
-  readonly secrets: StripeWebhookSecrets;
-  readonly livemode: boolean;
-  readonly report?: (event: {
-    readonly id: string; readonly type: string; readonly outcome: "stored" | "duplicate" | "other_mode";
-  }) => void;
+  readonly secrets: StripeWebhookSecrets; readonly livemode: boolean;
+  readonly report?: (e: { readonly id: string; readonly type: string; readonly outcome: "stored" | "duplicate" | "other_mode" }) => void;
 }
 
 export function stripeWebhookRoutes(

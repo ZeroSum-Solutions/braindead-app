@@ -6,7 +6,7 @@ import type { Transaction } from "@zs/db";
 import { derivedId } from "../edge/ids.js";
 import { createSiteMethods, type SiteMethodsHost } from "../edge/site-methods.js";
 import { directDispatch, parseInput, type Authorize, type EdgeDependencies } from "../edge/session.js";
-import { guardToken, type TokenLock } from "./guard.js";
+import { guardToken, type TokenLock } from "./records.js";
 import type { AutomationPrincipal } from "./inbound.js";
 
 const SITE_TOKEN_ACTIONS: ReadonlySet<string> = new Set(["site.release.publish", "site.release.activate"]);
@@ -51,14 +51,11 @@ export function createAutomationSites(deps: EdgeDependencies) {
           return fn(siteId, ...rest);
         };
       return {
-        getSite: wrap(methods.getSite),
-        listSiteReleases: wrap(methods.listSiteReleases),
-        getSiteRelease: wrap(methods.getSiteRelease),
+        getSite: wrap(methods.getSite), listSiteReleases: wrap(methods.listSiteReleases),
+        getSiteRelease: wrap(methods.getSiteRelease), activateSiteRelease: wrap(methods.activateSiteRelease),
+        putSiteBlob: wrap(methods.putSiteBlob), syncSite: wrap(methods.syncSite),
         publishSite: wrap((siteId, body: unknown, key: unknown) => methods.publishSite(siteId, body, key, tokenPublishSiteRequestSchema)),
         previewSite: wrap((siteId, body: unknown) => methods.previewSite(siteId, body, tokenPreviewSiteRequestSchema)),
-        activateSiteRelease: wrap(methods.activateSiteRelease),
-        putSiteBlob: wrap(methods.putSiteBlob),
-        syncSite: wrap(methods.syncSite),
       };
     },
   };

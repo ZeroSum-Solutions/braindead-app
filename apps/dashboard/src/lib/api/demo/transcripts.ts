@@ -1,7 +1,6 @@
 /** Demo transcripts (transcription.md X-7): queued, completed voicemail, and dead-letter upload. */
 import * as C from "@zs/contracts";
 import { ApiError } from "../errors";
-import type { TranscriptionApi } from "../types";
 import * as S from "./shared";
 
 export const DEMO_TRANSCRIPT_JOB_ID = "7d1e4c20-5a3b-4f6e-9d28-0c5b7a9e1f31";
@@ -15,12 +14,12 @@ const SEGMENTS: C.TranscriptSegment[] = [
 ];
 const MODEL_IDS = { asr: "large-v3", align: "wav2vec2-large-960h-lv60-self", diarize: "pyannote/speaker-diarization-community-1" };
 
-export function createDemoTranscripts(options: { clock?: S.DemoClock; latencyMs?: number } = {}): TranscriptionApi {
+export function createDemoTranscripts(options: { clock?: S.DemoClock; latencyMs?: number } = {}) {
   const clock = S.clockOf(options.clock), wait = S.createWait(options.latencyMs ?? 0);
   const ago = (ms: number) => S.isoAt(clock.now(), -ms);
   const base = (p: Partial<C.TranscriptionDetail> & Pick<C.TranscriptionDetail, "id" | "sourceKind" | "status" | "createdAt">) =>
     C.transcriptionDetailSchema.parse({ sourceId: null, attempts: 0, lastErrorCode: null, completedAt: null, transcript: null, ...p });
-  const details = (): C.TranscriptionDetail[] => [
+  const details = () => [
     base({ id: DEMO_QUEUED_JOB_ID, sourceKind: "media_upload", status: "queued", createdAt: ago(S.MIN_MS) }),
     base({
       id: DEMO_TRANSCRIPT_JOB_ID, sourceKind: "voicemail", sourceId: VOICEMAIL_ID, status: "completed", attempts: 1,
@@ -44,7 +43,7 @@ export function createDemoTranscripts(options: { clock?: S.DemoClock; latencyMs?
         },
       }));
     },
-    getTranscription: async (id) => {
+    getTranscription: async (id: string) => {
       await wait();
       const found = details().find((d) => d.id === id);
       if (!found) throw new ApiError("not_found", "We could not find that transcript.", 404, "NotFound");

@@ -8,20 +8,20 @@ import {
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
-import { parseOrFail } from "../crm/rows.js";
 import { currentTenant } from "../booking/create.js";
+import { parseOrFail } from "../crm/rows.js";
 import { activeGrant, isReadOnly, lockTenantPlan, planLimits } from "./plan-gate.js";
 import { planFeatureFacts, planFeatureSwitches, type PlanFeatureDeploy, type PlanFeatureFacts } from "./plan-features.js";
 import type { StripePlansClient } from "./plan-stripe.js";
 import {
   advisoryLock, CHECKOUT_LIFETIME_MS, CHECKOUT_RETRY_LIMIT_MS, has, iso, isOtherProvider,
-  notStripe, one, rememberUrl, runCheckout,
+  notStripe, one, prefixCols, rememberUrl, runCheckout, stripeActionResolver,
 } from "./shared.js";
 
-export const PLAN_CHECKOUT_LIFETIME_MS = CHECKOUT_LIFETIME_MS;
-export const PLAN_CHECKOUT_RETRY_LIMIT_MS = CHECKOUT_RETRY_LIMIT_MS;
-export const FOUNDING_LIMIT = 25;
-export const PLAN_PRICE_KEYS = ALL_PLAN_PRICE_KEYS;
+export {
+  CHECKOUT_LIFETIME_MS as PLAN_CHECKOUT_LIFETIME_MS, CHECKOUT_RETRY_LIMIT_MS as PLAN_CHECKOUT_RETRY_LIMIT_MS,
+} from "./shared.js";
+export const [FOUNDING_LIMIT, PLAN_PRICE_KEYS] = [25, ALL_PLAN_PRICE_KEYS] as const;
 export interface PlanTerms { readonly prices: Readonly<Record<string, string>>; readonly returnUrl: string; readonly trialDays: number }
 export type PlanDispatchConfig = { readonly plans?: PlanTerms };
 interface CheckoutRow {
@@ -34,24 +34,20 @@ const checkoutFromRow = (r: CheckoutRow): PlanCheckout => planCheckoutSchema.par
   founding: r.founding, trialDays: r.trial_days, status: r.status, createdAt: r.created_at.toISOString(),
 });
 interface TenantPlanRow {
-  billing_provider: BillingProvider; plan: HubPlan | null; plan_interval: PlanInterval | null; founding: boolean;
-  status: PlanStatus; extra_connections: number; stripe_customer_id: string | null; trial_end: Date | null;
-  current_period_end: Date | null; cancel_at_period_end: boolean; trial_used: boolean; founding_invite: boolean;
-  payment_failed_at: Date | null; read_only_after: Date | null; shopify_shop_domain: string | null;
-  granted_plan: HubPlan | null; granted_until: Date | null; free_tier: boolean;
+  billing_provider: BillingProvider; plan: HubPlan | null; plan_interval: PlanInterval | null; founding: boolean; status: PlanStatus;
+  extra_connections: number; stripe_customer_id: string | null; trial_end: Date | null; current_period_end: Date | null;
+  cancel_at_period_end: boolean; trial_used: boolean; founding_invite: boolean; payment_failed_at: Date | null;
+  read_only_after: Date | null; shopify_shop_domain: string | null; granted_plan: HubPlan | null; granted_until: Date | null;
+  free_tier: boolean;
 }
-const PLAN_COLS = `billing_provider, plan, plan_interval, founding, status, extra_connections, stripe_customer_id, trial_end,
-  current_period_end, cancel_at_period_end, trial_used, founding_invite, payment_failed_at, read_only_after,
-  shopify_shop_domain, granted_plan, granted_until, free_tier`;
+const PLAN_COLS = "billing_provider, plan, plan_interval, founding, status, extra_connections, stripe_customer_id, trial_end, "
+  + "current_period_end, cancel_at_period_end, trial_used, founding_invite, payment_failed_at, read_only_after, "
+  + "shopify_shop_domain, granted_plan, granted_until, free_tier";
 const tenantPlan = async (tx: Transaction, tid: string) =>
   (await one<TenantPlanRow>(tx, `SELECT ${PLAN_COLS} FROM tenant_plans WHERE tenant_id=$1`, [tid])) ?? null;
 
 export const planCheckoutHandler: ActionHandler<PlanDispatchConfig> = {
-  async resolveTarget(tx, target) {
-    if (target.type !== "plan_checkout") throw new ValidationFailed("Plan checkouts require a plan_checkout target");
-    const tenantId = await currentTenant(tx);
-    return tenantId && tenantId === target.tenantId ? { tenantId, type: "plan_checkout", id: target.id } : null;
-  },
+  resolveTarget: stripeActionResolver("plan_checkout", "Plan checkouts require a plan_checkout target", currentTenant),
   async handle({ tx, command, binding, now, config }) {
     const { payload } = parseOrFail(planCheckoutCommandSchema, command);
     if (command.target.id !== payload.checkoutId) throw new ValidationFailed("Target must name the checkout");
@@ -70,7 +66,7 @@ export const planCheckoutHandler: ActionHandler<PlanDispatchConfig> = {
       throw new Conflict("The business already has a plan; change it in billing", { reason: "plan_exists" });
     const open = await one<{ id: string; checkout_url: string | null }>(tx, `SELECT id, checkout_url FROM plan_checkouts
       WHERE tenant_id=$1 AND status='pending' AND created_at > $2 ORDER BY created_at DESC LIMIT 1`,
-    [binding.tenantId, new Date(now.getTime() - PLAN_CHECKOUT_LIFETIME_MS)]);
+    [binding.tenantId, new Date(now.getTime() - CHECKOUT_LIFETIME_MS)]);
     if (open) throw new Conflict("Another checkout is still open",
       { reason: "checkout_open", ...(open.checkout_url ? { checkoutUrl: open.checkout_url } : {}) });
     const founding = Boolean(row?.founding_invite) && PLAN_CATALOG[payload.plan].foundingPrices !== null;
@@ -91,7 +87,6 @@ export const planCheckoutHandler: ActionHandler<PlanDispatchConfig> = {
 export const planHandlers: Readonly<Record<string, ActionHandler>> = Object.freeze({
   [PLAN_CHECKOUT_CREATE_ACTION]: planCheckoutHandler as ActionHandler,
 });
-
 interface StoredCheckout {
   readonly checkout: PlanCheckout; readonly checkoutUrl: string | null; readonly billingProvider: string;
   readonly request: {
@@ -103,16 +98,12 @@ export async function getStoredCheckout(tx: Transaction, tenantId: string, check
   const r = await one<CheckoutRow & {
     plan_price_id: string; addon_price_id: string | null; stripe_customer_id: string | null;
     success_url: string; cancel_url: string; checkout_url: string | null; billing_provider: string | null;
-  }>(tx, `SELECT ${CHECKOUT_COLS.split(",").map((c) => `c.${c.trim()}`).join(", ")}, c.plan_price_id, c.addon_price_id,
-    c.stripe_customer_id, c.success_url, c.cancel_url, c.checkout_url, p.billing_provider
+  }>(tx, `SELECT ${prefixCols("c", CHECKOUT_COLS)}, c.plan_price_id, c.addon_price_id, c.stripe_customer_id,
+    c.success_url, c.cancel_url, c.checkout_url, p.billing_provider
     FROM plan_checkouts c LEFT JOIN tenant_plans p ON p.tenant_id=c.tenant_id WHERE c.tenant_id=$1 AND c.id=$2`, [tenantId, checkoutId]);
-  return r ? {
-    checkout: checkoutFromRow(r), checkoutUrl: r.checkout_url, billingProvider: r.billing_provider ?? "stripe",
-    request: {
-      planPriceId: r.plan_price_id, addonPriceId: r.addon_price_id, customerId: r.stripe_customer_id,
-      successUrl: r.success_url, cancelUrl: r.cancel_url,
-    },
-  } : null;
+  return r ? { checkout: checkoutFromRow(r), checkoutUrl: r.checkout_url, billingProvider: r.billing_provider ?? "stripe",
+    request: { planPriceId: r.plan_price_id, addonPriceId: r.addon_price_id, customerId: r.stripe_customer_id,
+      successUrl: r.success_url, cancelUrl: r.cancel_url } } : null;
 }
 export const rememberPlanCheckoutUrl = rememberUrl("plan_checkouts");
 
@@ -132,7 +123,6 @@ export async function startPlanCheckout(i: {
   });
   return { checkout: item, checkoutUrl };
 }
-
 export async function portalCustomer(tx: Transaction, tenantId: string): Promise<string> {
   if (await isOtherProvider(tx, tenantId)) throw notStripe();
   const row = await one<{ stripe_customer_id: string | null }>(
@@ -140,24 +130,20 @@ export async function portalCustomer(tx: Transaction, tenantId: string): Promise
   if (!row?.stripe_customer_id) throw new Conflict("There is no billing account yet; choose a plan first", { reason: "no_customer" });
   return row.stripe_customer_id;
 }
-
 /** PL-15, PL-19, C-29: validates both handles strictly so "." and ".." are rejected. */
 export function shopifyPricingUrl(store: string | null | undefined, appHandle: string | null | undefined): string | null {
   const h = store?.replace(/\.myshopify\.com$/, "");
   if (!h || !appHandle || !/^[a-z0-9][a-z0-9-]{0,59}$/.test(h) || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(appHandle)) return null;
   return `https://admin.shopify.com/store/${h}/charges/${appHandle}/pricing_plans`;
 }
-
 const offer = (e: PlanCatalogEntry, founding: boolean, facts: Readonly<Record<PlanFeatureKind, PlanFeatureFacts>> | null) => ({
-  plan: e.plan, name: e.name, prices: { ...e.prices },
-  foundingPrices: founding && e.foundingPrices ? { ...e.foundingPrices } : null, limits: { ...e.limits },
+  plan: e.plan, name: e.name, prices: { ...e.prices }, limits: { ...e.limits },
+  foundingPrices: founding && e.foundingPrices ? { ...e.foundingPrices } : null,
   ...(facts ? { features: planFeatures(e.limits, planFeatureSwitches(facts, false, e.limits)) } : {}),
 });
-
 export async function getBillingPlan(tx: Transaction, tenantId: string, i: {
-  readonly now: Date; readonly trialDays: number; readonly checkoutEnabled: boolean;
-  readonly shopifyAppHandle?: string | null; readonly features?: boolean;
-  readonly freeTier?: boolean; readonly deploy?: PlanFeatureDeploy;
+  readonly now: Date; readonly trialDays: number; readonly checkoutEnabled: boolean; readonly shopifyAppHandle?: string | null;
+  readonly features?: boolean; readonly freeTier?: boolean; readonly deploy?: PlanFeatureDeploy;
 }): Promise<BillingPlan> {
   const row = await tenantPlan(tx, tenantId);
   const [invited, stripe] = [Boolean(row?.founding_invite), (row?.billing_provider ?? "stripe") === "stripe"];
@@ -167,11 +153,10 @@ export async function getBillingPlan(tx: Transaction, tenantId: string, i: {
   return billingPlanSchema.parse({
     billingProvider: row?.billing_provider ?? "stripe", status: row?.status ?? "none", plan: row?.plan ?? null,
     interval: row?.plan_interval ?? null, founding: row?.founding ?? false, foundingInvite: invited,
-    extraConnections: row?.extra_connections ?? 0, trialEnd: iso(row?.trial_end),
-    currentPeriodEnd: iso(row?.current_period_end), cancelAtPeriodEnd: row?.cancel_at_period_end ?? false,
-    trialAvailable: stripe && !(row?.trial_used ?? false) && i.trialDays > 0,
-    trialDays: stripe && !(row?.trial_used ?? false) ? i.trialDays : 0,
-    paymentFailedAt: iso(row?.payment_failed_at), readOnlyAfter: iso(row?.read_only_after), readOnly, limits,
+    extraConnections: row?.extra_connections ?? 0, trialEnd: iso(row?.trial_end), currentPeriodEnd: iso(row?.current_period_end),
+    cancelAtPeriodEnd: row?.cancel_at_period_end ?? false, trialAvailable: stripe && !(row?.trial_used ?? false) && i.trialDays > 0,
+    trialDays: stripe && !(row?.trial_used ?? false) ? i.trialDays : 0, paymentFailedAt: iso(row?.payment_failed_at),
+    readOnlyAfter: iso(row?.read_only_after), readOnly, limits,
     ...(switches ? { features: planFeatures(limits, switches), ...(i.freeTier ? { freeTier: row?.free_tier ?? false } : {}) } : {}),
     catalog: (Object.values(PLAN_CATALOG) as PlanCatalogEntry[]).map((e) => offer(e, invited, facts)),
     extraConnectionPrice: EXTRA_CONNECTION_PRICE, currency: "usd", checkoutEnabled: i.checkoutEnabled && stripe,
@@ -180,7 +165,6 @@ export async function getBillingPlan(tx: Transaction, tenantId: string, i: {
     ...(granted ? { grant: { source: "grant", plan: granted, grantedUntil: iso(row?.granted_until) } } : {}),
   });
 }
-
 export async function setFoundingInvite(
   tx: Transaction, i: { readonly tenantId: string; readonly invited: boolean; readonly now: Date },
 ): Promise<{ invited: boolean; counted: number }> {

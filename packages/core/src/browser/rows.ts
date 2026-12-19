@@ -77,53 +77,47 @@ export const browserBlockReason = (
 };
 
 export async function browserStatus(tx: Transaction, tenantId: string, now: Date): Promise<BrowserStatus> {
-  const settings = await loadSettings(tx, tenantId, false);
-  const globalKilled = await readGlobalKilled(tx, false);
+  const settings = await loadSettings(tx, tenantId, false), globalKilled = await readGlobalKilled(tx, false);
   const figures = await dayFigures(tx, tenantId, now);
   const targets = (await qRows<TargetRow>(tx, `${TARGET_SELECT} WHERE t.tenant_id=$1 ORDER BY t.name, t.id`, [tenantId])).map(mapTarget);
   return {
-    settings: {
-      enabled: settings?.enabled ?? false, maxRunsPerDay: settings?.max_runs_per_day ?? DEFAULT_SETTINGS.maxRunsPerDay,
-      maxCostMicrosPerDay: Number(settings?.max_cost_micros_per_day ?? DEFAULT_SETTINGS.maxCostMicrosPerDay),
-    },
+    settings: { enabled: settings?.enabled ?? false, maxRunsPerDay: settings?.max_runs_per_day ?? DEFAULT_SETTINGS.maxRunsPerDay,
+      maxCostMicrosPerDay: Number(settings?.max_cost_micros_per_day ?? DEFAULT_SETTINGS.maxCostMicrosPerDay) },
     revision: settings?.revision ?? 0, updatedAt: iso(settings?.updated_at ?? null),
     killed: settings?.killed_at ? { at: settings.killed_at.toISOString(), by: settings.killed_by!, note: settings.kill_note } : null,
     globalKilled, blockedBy: browserBlockReason(settings, globalKilled, figures),
     runsToday: figures.runs, costTodayMicros: figures.costMicros, targets,
   };
 }
-
 const RUN_WITH_COUNT = `SELECT ${RUN_COLUMNS.split(",").map((c) => `r.${c.trim()}`).join(", ")},
   (SELECT count(*) FROM browser_run_artifacts a WHERE a.tenant_id=r.tenant_id AND a.run_id=r.id AND a.kind='invoice_pdf') AS artifact_count
   FROM browser_runs r`;
-export const listBrowserRuns = async (tx: Transaction, tenantId: string, limit = 20) =>
-  (await qRows<RunRow>(tx, `${RUN_WITH_COUNT} WHERE r.tenant_id=$1 ORDER BY r.requested_at DESC, r.id LIMIT $2`,
-    [tenantId, limit])).map(mapRun);
-export const getBrowserRun = async (tx: Transaction, tenantId: string, runId: string) => {
-  const r = await qOne<RunRow>(tx, `${RUN_WITH_COUNT} WHERE r.tenant_id=$1 AND r.id=$2`, [tenantId, runId]);
+export const listBrowserRuns = async (tx: Transaction, tid: string, limit = 20) =>
+  (await qRows<RunRow>(tx, `${RUN_WITH_COUNT} WHERE r.tenant_id=$1 ORDER BY r.requested_at DESC, r.id LIMIT $2`, [tid, limit])).map(mapRun);
+export const getBrowserRun = async (tx: Transaction, tid: string, runId: string) => {
+  const r = await qOne<RunRow>(tx, `${RUN_WITH_COUNT} WHERE r.tenant_id=$1 AND r.id=$2`, [tid, runId]);
   return r ? mapRun(r) : null;
 };
-export async function getBrowserRunDetail(tx: Transaction, tenantId: string, runId: string): Promise<BrowserRunDetail | null> {
-  const run = await getBrowserRun(tx, tenantId, runId);
+export async function getBrowserRunDetail(tx: Transaction, tid: string, runId: string): Promise<BrowserRunDetail | null> {
+  const run = await getBrowserRun(tx, tid, runId);
   if (!run) return null;
   const events = (await qRows<{
     seq: number; origin: string | null; path: string | null; action: BrowserRunEvent["action"]; screenshot_ref: string | null;
     model: string | null; input_tokens: number; output_tokens: number; cost_micros: string | number; created_at: Date;
   }>(tx, `SELECT seq, origin, path, action, screenshot_ref, model, input_tokens, output_tokens, cost_micros, created_at
-            FROM browser_run_events WHERE tenant_id=$1 AND run_id=$2 ORDER BY seq`, [tenantId, runId])).map((r): BrowserRunEvent => ({
+    FROM browser_run_events WHERE tenant_id=$1 AND run_id=$2 ORDER BY seq`, [tid, runId])).map((r): BrowserRunEvent => ({
     seq: r.seq, origin: r.origin, path: r.path, action: r.action, screenshotRef: r.screenshot_ref, model: r.model,
     inputTokens: r.input_tokens, outputTokens: r.output_tokens, costMicros: Number(r.cost_micros), createdAt: r.created_at.toISOString(),
   }));
   const artifacts = (await qRows<{ id: string; kind: BrowserArtifact["kind"]; name: string; bytes: number; sha256: string; created_at: Date }>(
     tx, `SELECT id, kind, name, bytes, sha256, created_at FROM browser_run_artifacts WHERE tenant_id=$1 AND run_id=$2
-          ORDER BY created_at, name, id`, [tenantId, runId])).map((r): BrowserArtifact => ({
+      ORDER BY created_at, name, id`, [tid, runId])).map((r): BrowserArtifact => ({
     id: r.id, kind: r.kind, name: r.name, bytes: r.bytes, sha256: r.sha256, createdAt: r.created_at.toISOString(),
   }));
   return { run, events, artifacts };
 }
-export const getArtifactKey = async (tx: Transaction, tenantId: string, runId: string, artifactId: string) => {
+export const getArtifactKey = async (tx: Transaction, tid: string, runId: string, artifactId: string) => {
   const r = await qOne<{ storage_key: string; name: string; kind: BrowserArtifact["kind"] }>(tx,
-    "SELECT storage_key, name, kind FROM browser_run_artifacts WHERE tenant_id=$1 AND run_id=$2 AND id=$3",
-    [tenantId, runId, artifactId]);
+    "SELECT storage_key, name, kind FROM browser_run_artifacts WHERE tenant_id=$1 AND run_id=$2 AND id=$3", [tid, runId, artifactId]);
   return r ? { key: r.storage_key, name: r.name, kind: r.kind } : null;
 };

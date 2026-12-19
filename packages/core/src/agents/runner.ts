@@ -7,8 +7,9 @@ import {
 import type { ScopedDatabase, Transaction } from "@zs/db";
 import { parseOrFail } from "../crm/rows.js";
 import { derivedId } from "../edge/ids.js";
-import { buildPrompt, checkCandidate, findCandidates, type Candidate } from "./candidates.js";
-import { draftsToday, gate, loadControls, readGlobalKilled } from "./controls.js";
+import {
+  buildPrompt, checkCandidate, draftsToday, findCandidates, gate, loadControls, readGlobalKilled, type Candidate,
+} from "./controls.js";
 import {
   FAKE_MODEL_PRICES, atWarningLine, executeReservedCall, priceFor, reserveModelCall, worstCase, type ModelPrices,
 } from "./cost.js";

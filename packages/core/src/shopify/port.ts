@@ -8,70 +8,52 @@ import {
   shopifyRedeemClaimResponseSchema, shopifySignInRequestSchema, shopifySignInResponseSchema, type ShopifyOperation,
 } from "@zs/contracts";
 import type { z } from "zod";
-import { ConnectorUnavailable, INVALID_BODY, createSignedRpcCaller, tryParseJson, type SignedPortConfig } from "../connections/shared.js";
+import { ConnectorUnavailable, createSignedRpcCaller, dispatchRpc, type SignedPortConfig } from "../connections/shared.js";
 import { signConnectorRequest } from "../connections/signing.js";
 import type { ShopifyNativeWorker } from "./native-worker.js";
 
-type Req<S extends z.ZodType> = z.infer<S>;
-export interface ShopifyPort {
-  open(r: Req<typeof shopifyOpenRequestSchema>, s?: AbortSignal): Promise<z.infer<typeof shopifyOpenResponseSchema>>;
-  createHub(r: Req<typeof shopifyCreateHubRequestSchema>, s?: AbortSignal): Promise<z.infer<typeof shopifyCreateHubResponseSchema>>;
-  redeemClaim(r: Req<typeof shopifyRedeemClaimRequestSchema>, s?: AbortSignal): Promise<z.infer<typeof shopifyRedeemClaimResponseSchema>>;
-  signIn(r: Req<typeof shopifySignInRequestSchema>, s?: AbortSignal): Promise<z.infer<typeof shopifySignInResponseSchema>>;
-  claimStart(r: Req<typeof shopifyClaimStartRequestSchema>, s?: AbortSignal): Promise<z.infer<typeof shopifyClaimStartResponseSchema>>;
-  claimStatus(r: Req<typeof shopifyClaimStatusRequestSchema>, s?: AbortSignal): Promise<z.infer<typeof shopifyClaimStatusResponseSchema>>;
-  claimCancel(r: Req<typeof shopifyClaimCancelRequestSchema>, s?: AbortSignal): Promise<z.infer<typeof shopifyClaimCancelResponseSchema>>;
-  claimConfirm(r: Req<typeof shopifyClaimConfirmRequestSchema>, s?: AbortSignal):
-    Promise<z.infer<typeof shopifyClaimConfirmResponseSchema>>;
-  orders(r: Req<typeof shopifyOrdersRequestSchema>, s?: AbortSignal): Promise<z.infer<typeof shopifyOrdersResponseSchema>>;
-}
-export type ShopifyWorkerOps = Pick<
-  ShopifyNativeWorker,
-  "open" | "createHub" | "redeemClaim" | "signIn" | "claimStart" | "claimStatus" | "claimCancel" | "claimConfirm" | "orders"
->;
-export type HttpShopifyPortConfig = SignedPortConfig;
+const RPC = {
+  open: ["open", shopifyOpenRequestSchema, shopifyOpenResponseSchema],
+  createHub: ["create_hub", shopifyCreateHubRequestSchema, shopifyCreateHubResponseSchema],
+  redeemClaim: ["redeem_claim", shopifyRedeemClaimRequestSchema, shopifyRedeemClaimResponseSchema],
+  signIn: ["sign_in", shopifySignInRequestSchema, shopifySignInResponseSchema],
+  claimStart: ["claim_start", shopifyClaimStartRequestSchema, shopifyClaimStartResponseSchema],
+  claimStatus: ["claim_status", shopifyClaimStatusRequestSchema, shopifyClaimStatusResponseSchema],
+  claimCancel: ["claim_cancel", shopifyClaimCancelRequestSchema, shopifyClaimCancelResponseSchema],
+  claimConfirm: ["claim_confirm", shopifyClaimConfirmRequestSchema, shopifyClaimConfirmResponseSchema],
+  orders: ["orders", shopifyOrdersRequestSchema, shopifyOrdersResponseSchema],
+} as const;
+type Method = keyof typeof RPC;
+const BY_OP = Object.fromEntries(Object.entries(RPC).map(([m, [op, req]]) => [op, { method: m as Method, req }])) as unknown as
+  Record<ShopifyOperation, { method: Method; req: z.ZodType }>;
 const MAX_RESPONSE_BYTES = 64 * 1024;
-type OpSpec = { req: z.ZodType; run: (w: ShopifyWorkerOps, d: never, s?: AbortSignal) => Promise<unknown> };
-const OPS: Record<ShopifyOperation, OpSpec> = {
-  open: { req: shopifyOpenRequestSchema, run: (w, d) => w.open(d) },
-  create_hub: { req: shopifyCreateHubRequestSchema, run: (w, d) => w.createHub(d) },
-  redeem_claim: { req: shopifyRedeemClaimRequestSchema, run: (w, d) => w.redeemClaim(d) },
-  sign_in: { req: shopifySignInRequestSchema, run: (w, d) => w.signIn(d) },
-  claim_start: { req: shopifyClaimStartRequestSchema, run: (w, d) => w.claimStart(d) },
-  claim_status: {
-    req: shopifyClaimStatusRequestSchema,
-    run: async (w, d) => ({ claim: await w.claimStatus(d) }),
-  },
-  claim_cancel: { req: shopifyClaimCancelRequestSchema, run: (w, d) => w.claimCancel(d) },
-  claim_confirm: { req: shopifyClaimConfirmRequestSchema, run: (w, d) => w.claimConfirm(d) },
-  orders: { req: shopifyOrdersRequestSchema, run: (w, d, s) => w.orders(d, s) },
+
+export type ShopifyPort = {
+  [K in Method]: (r: z.infer<(typeof RPC)[K][1]>, s?: AbortSignal) => Promise<z.infer<(typeof RPC)[K][2]>>;
 };
+export type ShopifyWorkerOps = Pick<ShopifyNativeWorker, Method>;
+export type HttpShopifyPortConfig = SignedPortConfig;
+
 const bindPort = (
   invoke: <Out>(op: ShopifyOperation, req: unknown, schema: z.ZodType<Out>, s?: AbortSignal) => Promise<Out>,
-): ShopifyPort => ({
-  open: (r, s) => invoke("open", r, shopifyOpenResponseSchema, s),
-  createHub: (r, s) => invoke("create_hub", r, shopifyCreateHubResponseSchema, s),
-  redeemClaim: (r, s) => invoke("redeem_claim", r, shopifyRedeemClaimResponseSchema, s),
-  signIn: (r, s) => invoke("sign_in", r, shopifySignInResponseSchema, s),
-  claimStart: (r, s) => invoke("claim_start", r, shopifyClaimStartResponseSchema, s),
-  claimStatus: (r, s) => invoke("claim_status", r, shopifyClaimStatusResponseSchema, s),
-  claimCancel: (r, s) => invoke("claim_cancel", r, shopifyClaimCancelResponseSchema, s),
-  claimConfirm: (r, s) => invoke("claim_confirm", r, shopifyClaimConfirmResponseSchema, s),
-  orders: (r, s) => invoke("orders", r, shopifyOrdersResponseSchema, s),
-});
+): ShopifyPort => Object.fromEntries(
+  Object.entries(RPC).map(([m, [op, , res]]) => [m, (r: unknown, s?: AbortSignal) => invoke(op, r, res as z.ZodType<unknown>, s)]),
+) as unknown as ShopifyPort;
 
 export function createHttpShopifyPort(config: HttpShopifyPortConfig): ShopifyPort {
   const call = createSignedRpcCaller(config, SHOPIFY_PATH_PREFIX, MAX_RESPONSE_BYTES, signConnectorRequest);
   return bindPort((op, req, schema, s) => call(op, req, schema, s));
 }
 export const isShopifyOperation = (v: string): v is ShopifyOperation => (SHOPIFY_OPERATIONS as readonly string[]).includes(v);
-export async function handleShopifyOperation(
+export const handleShopifyOperation = (
   worker: ShopifyWorkerOps, operation: ShopifyOperation, rawBody: string, signal?: AbortSignal,
-): Promise<{ readonly status: 200 | 400; readonly body: unknown }> {
-  const json = tryParseJson(rawBody), spec = OPS[operation];
-  const parsed = json.ok ? spec.req.safeParse(json.value) : null;
-  return parsed?.success ? { status: 200, body: await spec.run(worker, parsed.data as never, signal) } : INVALID_BODY;
-}
+): Promise<{ readonly status: 200 | 400; readonly body: unknown }> => {
+  const { method, req } = BY_OP[operation];
+  const run = async (d: never, s?: AbortSignal) =>
+    operation === "claim_status" ? { claim: await worker.claimStatus(d) }
+      : operation === "orders" ? worker.orders(d, s) : worker[method](d);
+  return dispatchRpc(req, run, rawBody, signal);
+};
 export const createLocalShopifyPort = (worker: ShopifyWorkerOps): ShopifyPort => bindPort(async (op, req, schema, s) => {
   const out = await handleShopifyOperation(worker, op, JSON.stringify(req), s);
   if (out.status !== 200) throw new ConnectorUnavailable("status");

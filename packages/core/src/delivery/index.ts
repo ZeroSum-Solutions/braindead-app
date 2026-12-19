@@ -1,21 +1,17 @@
 export {
   createDeliveryWorker, deliveryWorkerConfigSchema, isPermanentIngestError,
-  type Claim, type DeliveryReport, type DeliveryWorker, type DeliveryWorkerConfig,
-  type DeliveryWorkerDeps, type StepResult,
+  type Claim, type DeliveryReport, type DeliveryWorker, type DeliveryWorkerConfig, type DeliveryWorkerDeps, type StepResult,
 } from "./worker.js";
-export { approvalsFromRecords } from "./provider.js";
-export type {
-  ApprovalRecordCheck, ApprovalStanding, DeliveryApprovals, DeliveryProvider,
-  ProviderLookupOptions, ProviderLookupOutcome, ProviderSendOutcome, ProviderSendRequest,
+export {
+  approvalsFromRecords, type ApprovalRecordCheck, type ApprovalStanding, type DeliveryApprovals, type DeliveryProvider,
+  type ProviderLookupOptions, type ProviderLookupOutcome, type ProviderSendOutcome, type ProviderSendRequest,
 } from "./provider.js";
 export { createFakeProvider, type FakeBehaviour, type FakeDelivery, type FakeProvider } from "./fake-provider.js";
 export {
   backoffMs, channelDestination, consentBlock, deliveryContentDigest, deliveryPrice, smsSegments,
   type DeliveryPricing, type DigestContent,
 } from "./policy.js";
-export {
-  liftSuppression, recordSmsReply, recordSuppression, smsKeyword, suppressionHandlers, suppressionTargetId,
-} from "./suppression.js";
+export { liftSuppression, recordSmsReply, recordSuppression, smsKeyword, suppressionHandlers, suppressionTargetId } from "./suppression.js";
 export { signUnsubscribeToken, verifyUnsubscribeToken, type UnsubscribeRef, type UnsubscribeSecrets } from "./unsubscribe.js";
 export {
   classifyResendResponse, createResendProvider, parseResendEnv, RESEND_DEDUPE_WINDOW_MS,
@@ -28,8 +24,8 @@ export {
 } from "./resend-webhook.js";
 export { assignSmsNumber, recordSmsStatus, smsSenderNumber, smsStatusEvidence, smsStatusHandlers } from "./sms-status.js";
 export {
-  formFields, parseTwilioForm, signTwilioRequest, TWILIO_OPTED_OUT_ERROR, TWILIO_WEBHOOK_BODY_LIMIT,
-  twiml, twilioAccountSidSchema, twilioAuthTokenSchema, twilioInboundSchema, twilioStatusCallbackSchema,
+  formFields, parseTwilioForm, signTwilioRequest, TWILIO_OPTED_OUT_ERROR, TWILIO_WEBHOOK_BODY_LIMIT, twiml,
+  twilioAccountSidSchema, twilioAuthTokenSchema, twilioInboundSchema, twilioStatusCallbackSchema,
   verifyTwilioSignature, type TwilioAuthTokens, type TwilioInbound, type TwilioStatusCallback,
 } from "./twilio-webhook.js";
 export {

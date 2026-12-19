@@ -2,7 +2,7 @@
 import * as C from "@zs/contracts";
 import { newId as defaultNewId } from "../../id";
 import { demoValidationError } from "../errors";
-import type { ApprovalsApi, MediaApi, WriteOptions } from "../types";
+import type { WriteOptions } from "../types";
 import { DEMO_OWNER } from "./seed";
 import * as S from "./shared";
 
@@ -55,14 +55,12 @@ export function imageSize(bytes: Uint8Array, type: C.MediaContentType): { width:
 type Fate = { bytes: Uint8Array<ArrayBuffer>; sha256: string } | { reason: C.ImageFailureReason };
 interface StoredVariant { record: C.ImageVariant; fate: Fate }
 
-export function createDemoMedia(options: { clock?: S.DemoClock; newId?: () => string; latencyMs?: number } = {}): {
-  api: MediaApi & ApprovalsApi; controls: DemoMediaControls;
-} {
+export function createDemoMedia(options: { clock?: S.DemoClock; newId?: () => string; latencyMs?: number } = {}) {
   const clock = S.clockOf(options.clock), newId = options.newId ?? defaultNewId;
-  const wait = S.createWait(options.latencyMs ?? 0), once = S.createAsyncOnce();
+  const once = S.createAsyncOnce();
   const assets = new Map<string, { record: C.MediaAsset; bytes: Uint8Array<ArrayBuffer> }>();
   const variants = new Map<string, StoredVariant>(), approvals = new Map<string, ReturnType<typeof S.makeApproval>>();
-  let failNext: C.ImageFailureReason | null = null, jobs = 0, seeded: Promise<void> | null = null;
+  let failNext: C.ImageFailureReason | null = null, jobs = 0;
   const output = async (p: C.ImagePreset) => { const bytes = decode(OUTPUT_PNG[p]); return { bytes, sha256: await S.sha256Hex(bytes) }; };
   const newVariant = (
     src: C.MediaAsset, preset: C.ImagePreset, params: Record<string, string>, createdAt: number, fate: Fate, id = newId(),
@@ -101,30 +99,25 @@ export function createDemoMedia(options: { clock?: S.DemoClock; newId?: () => st
     stored.record = r;
     return S.clone(r);
   }
-  const run = async <T>(fn: () => T | Promise<T>): Promise<T> => {
-    await (seeded ??= (async () => {
-      const bytes = decode(PHOTO_PNG), now = clock.now().getTime();
-      const photo: C.MediaAsset = {
-        id: DEMO_PHOTO_ASSET_ID, sha256: await S.sha256Hex(bytes), contentType: "image/png", byteLength: bytes.byteLength,
-        width: 64, height: 48, origin: "upload", variantId: null, createdBy: DEMO_OWNER.userId, createdAt: S.isoAt(now, -3 * S.DAY_MS),
-      };
-      assets.set(photo.id, { record: photo, bytes });
-      const done = newVariant(photo, "background_remove", { aspectRatio: "source" }, now - 3 * S.DAY_MS + S.MIN_MS,
-        await output("background_remove"), "3c9e2f41-8a7b-4d6c-9e15-2a4b6c8d0e21");
-      advance(done);
-      done.record = {
-        ...done.record, status: "promoted", approvedAt: S.isoAt(now, -2 * S.DAY_MS),
-        promotedAt: S.isoAt(now, -2 * S.DAY_MS + PROMOTE_MS),
-      };
-      variants.set(done.record.id, done);
-      const failed = newVariant(photo, "studio_background_swap",
-        { aspectRatio: "source", backgroundDescription: "White marble with soft morning light" },
-        now - S.DAY_MS, { reason: "matte_invalid" }, "3c9e2f41-8a7b-4d6c-9e15-2a4b6c8d0e22");
-      advance(failed); variants.set(failed.record.id, failed);
-    })());
-    await wait();
-    return fn();
-  };
+  const run = S.createLazyRunner(S.createWait(options.latencyMs ?? 0), async () => {
+    const bytes = decode(PHOTO_PNG), now = clock.now().getTime();
+    const photo: C.MediaAsset = {
+      id: DEMO_PHOTO_ASSET_ID, sha256: await S.sha256Hex(bytes), contentType: "image/png", byteLength: bytes.byteLength,
+      width: 64, height: 48, origin: "upload", variantId: null, createdBy: DEMO_OWNER.userId, createdAt: S.isoAt(now, -3 * S.DAY_MS),
+    };
+    assets.set(photo.id, { record: photo, bytes });
+    const done = newVariant(photo, "background_remove", { aspectRatio: "source" }, now - 3 * S.DAY_MS + S.MIN_MS,
+      await output("background_remove"), "3c9e2f41-8a7b-4d6c-9e15-2a4b6c8d0e21");
+    advance(done);
+    done.record = {
+      ...done.record, status: "promoted", approvedAt: S.isoAt(now, -2 * S.DAY_MS), promotedAt: S.isoAt(now, -2 * S.DAY_MS + PROMOTE_MS),
+    };
+    variants.set(done.record.id, done);
+    const failed = newVariant(photo, "studio_background_swap",
+      { aspectRatio: "source", backgroundDescription: "White marble with soft morning light" },
+      now - S.DAY_MS, { reason: "matte_invalid" }, "3c9e2f41-8a7b-4d6c-9e15-2a4b6c8d0e22");
+    advance(failed); variants.set(failed.record.id, failed);
+  });
   const findVariant = (id: string) => { const found = S.findOwned(variants, id); advance(found); return found; };
   const checkStaged = (stored: StoredVariant, sha: string) => {
     if (stored.record.status === "expired") throw S.conflict("variant_expired");
@@ -138,9 +131,9 @@ export function createDemoMedia(options: { clock?: S.DemoClock; newId?: () => st
     return once(opts.idempotencyKey, [tag, input.variantId, body], async () => fn(findVariant(input.variantId), body.sha256));
   });
   const newest = <T extends { record: { createdAt: string } }>(a: T, b: T) => b.record.createdAt.localeCompare(a.record.createdAt);
-  const api: MediaApi & ApprovalsApi = {
+  const api = {
     listMediaAssets: () => run(() => [...assets.values()].sort(newest).map((a) => S.clone(a.record))),
-    uploadMediaAsset: (file, opts) => run(async () => {
+    uploadMediaAsset: (file: Blob, opts: WriteOptions) => run(async () => {
       const type = C.MEDIA_CONTENT_TYPES.find((allowed) => allowed === file.type);
       if (!type) throw demoValidationError([{ path: ["contentType"], message: "Upload a PNG, JPEG or WebP image" }]);
       if (file.size < 1 || file.size > C.MEDIA_LIMITS.fileBytes) {
@@ -163,15 +156,17 @@ export function createDemoMedia(options: { clock?: S.DemoClock; newId?: () => st
         return record;
       });
     }),
-    getMediaAssetContent: (id) => run(() => { const a = S.findOwned(assets, id); return new Blob([a.bytes], { type: a.record.contentType }); }),
+    getMediaAssetContent: (id: string) => run(() => {
+      const a = S.findOwned(assets, id); return new Blob([a.bytes], { type: a.record.contentType });
+    }),
     listImageVariants: () => run(() => [...variants.values()].sort(newest).map(advance)),
-    getImageVariant: (id) => run(() => S.clone(findVariant(id).record)),
-    getImageVariantContent: (id) => run(() => {
+    getImageVariant: (id: string) => run(() => S.clone(findVariant(id).record)),
+    getImageVariantContent: (id: string) => run(() => {
       const s = findVariant(id);
       if (!["staged", "approved", "promoted"].includes(s.record.status) || "reason" in s.fate) throw S.notFound();
       return new Blob([s.fate.bytes], { type: "image/png" });
     }),
-    generateImageVariant: (input, opts) => run(() => {
+    generateImageVariant: (input: C.GenerateVariantRequest, opts: WriteOptions) => run(() => {
       const req = S.parseWith(C.generateVariantRequestSchema, input);
       return once(opts.idempotencyKey, ["generate", req], async () => {
         const fate: Fate = failNext ? (() => { const reason = failNext; failNext = null; return { reason }; })() : await output(req.preset);
@@ -180,20 +175,20 @@ export function createDemoMedia(options: { clock?: S.DemoClock; newId?: () => st
         return stored.record;
       });
     }),
-    requestVariantApproval: (input, opts) => decideVariant("approval", input, opts, (stored, sha256) => {
-      checkStaged(stored, sha256);
-      const now = clock.now().getTime();
-      const approval = S.makeApproval({
-        id: newId(), actionType: "media.variant.approve",
-        target: { tenantId: S.DEMO_TENANT_ID, type: "media_variant", id: input.variantId },
-        payload: { variantId: input.variantId, sha256 }, summary: "Approve an edited image",
-        status: "pending", standing: "pending", requestedBy: DEMO_OWNER.userId,
-        requestedAt: S.isoAt(now), expiresAt: S.isoAt(now, 7 * S.DAY_MS),
-      });
-      approvals.set(approval.id, approval);
-      return approval;
-    }),
-    approveApproval: (approvalId, opts) => run(() => once(opts.idempotencyKey, ["approve", approvalId], async () => {
+    requestVariantApproval: (input: { variantId: string; sha256: string }, opts: WriteOptions) =>
+      decideVariant("approval", input, opts, (stored, sha256) => {
+        checkStaged(stored, sha256);
+        const now = clock.now().getTime();
+        const approval = S.makeApproval({
+          id: newId(), actionType: "media.variant.approve",
+          target: { tenantId: S.DEMO_TENANT_ID, type: "media_variant", id: input.variantId },
+          payload: { variantId: input.variantId, sha256 }, summary: "Approve an edited image",
+          status: "pending", standing: "pending", requestedBy: DEMO_OWNER.userId,
+          requestedAt: S.isoAt(now), expiresAt: S.isoAt(now, 7 * S.DAY_MS),
+        });
+        approvals.set(approval.id, approval); return approval;
+      }),
+    approveApproval: (approvalId: string, opts: WriteOptions) => run(() => once(opts.idempotencyKey, ["approve", approvalId], async () => {
       const approval = S.findOwned(approvals, approvalId);
       if (approval.status !== "pending") throw S.conflict("approval_decided");
       const payload = approval.payload as { variantId: string; sha256: string };
@@ -213,12 +208,13 @@ export function createDemoMedia(options: { clock?: S.DemoClock; newId?: () => st
         execution: { actionId, result: S.clone(stored.record) as unknown as C.JsonValue },
       };
     })),
-    rejectImageVariant: (input, opts) => decideVariant("reject", input, opts, (stored, sha256) => {
-      if (stored.record.status === "rejected" && stored.record.sha256 === sha256) return stored.record;
-      checkStaged(stored, sha256);
-      stored.record = { ...stored.record, status: "rejected", rejectedAt: clock.now().toISOString() };
-      return stored.record;
-    }),
+    rejectImageVariant: (input: { variantId: string; sha256: string }, opts: WriteOptions) =>
+      decideVariant("reject", input, opts, (stored, sha256) => {
+        if (stored.record.status === "rejected" && stored.record.sha256 === sha256) return stored.record;
+        checkStaged(stored, sha256);
+        stored.record = { ...stored.record, status: "rejected", rejectedAt: clock.now().toISOString() };
+        return stored.record;
+      }),
   };
-  return { api, controls: { failNextImageJob(reason) { failNext = reason; } } };
+  return { api, controls: { failNextImageJob(reason: C.ImageFailureReason) { failNext = reason; } } };
 }

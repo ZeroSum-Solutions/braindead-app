@@ -13,10 +13,7 @@ export interface ParsedMessage {
   readonly body: string;
 }
 
-const CRLF = "\r\n";
-const BAD_HDR = /[\r\n\0]/;
-const ASCII = /^[\x20-\x7e]*$/;
-const ADDRESS = /^[^\s<>,;"@]+@[^\s<>,;"@]+$/;
+const [CRLF, BAD_HDR, ASCII, ADDRESS] = ["\r\n", /[\r\n\0]/, /^[\x20-\x7e]*$/, /^[^\s<>,;"@]+@[^\s<>,;"@]+$/] as const;
 const safe = (name: string, val: string) => {
   if (BAD_HDR.test(val)) throw new MimeError(`${name} holds a line break or NUL`);
   return val;
@@ -30,17 +27,14 @@ const messageId = (val: string) => {
   if (!bare || /[\s<>]/.test(bare)) throw new MimeError("Message-ID is not a message id");
   return `<${bare}>`;
 };
-
 function wrap(parts: readonly string[], limit: number, sepLen: number, joiner: string, hard = false): string {
   const lines: string[] = [];
   let cur = parts[0] ?? "";
   for (const part of parts.slice(1)) {
-    if (cur.length + sepLen + part.length > limit) { lines.push(cur); cur = part; }
-    else cur += (hard ? "" : " ") + part;
+    if (cur.length + sepLen + part.length > limit) { lines.push(cur); cur = part; } else cur += (hard ? "" : " ") + part;
   }
   return [...lines, cur].join(joiner);
 }
-
 /** RFC 2047 UTF-8 B-encoding; also encodes plain ASCII containing `=?` so input is never re-decoded. */
 export function encodeHeaderText(value: string): string {
   if (ASCII.test(value) && !value.includes("=?")) return value;
@@ -48,37 +42,32 @@ export function encodeHeaderText(value: string): string {
   let [chunk, size] = ["", 0];
   for (const ch of value) {
     const b = Buffer.byteLength(ch, "utf8");
-    if (size + b > 42) { words.push(chunk); chunk = ""; size = 0; }
-    chunk += ch;
-    size += b;
+    if (size + b > 42) { words.push(chunk); [chunk, size] = ["", 0]; }
+    chunk += ch; size += b;
   }
   if (chunk) words.push(chunk);
   return words.map((w) => `=?UTF-8?B?${Buffer.from(w, "utf8").toString("base64")}?=`).join(`${CRLF} `);
 }
-
 const header = (name: string, value: string) => {
   const line = `${name}: ${value}`;
   return line.length <= 78 || value.includes(CRLF) ? line : wrap(line.split(" "), 78, 1, `${CRLF} `);
 };
-
 export const encodeQuotedPrintable = (text: string): string =>
   text.replace(/\r\n|\r|\n/g, "\n").split("\n").map((line) => {
     const bytes = Buffer.from(line, "utf8");
-    const toks = Array.from(bytes, (b, i) =>
-      (b >= 33 && b <= 126 && b !== 61) || ((b === 32 || b === 9) && i < bytes.length - 1)
-        ? String.fromCharCode(b) : `=${b.toString(16).toUpperCase().padStart(2, "0")}`);
+    const toks = Array.from(bytes, (b, i) => (b >= 33 && b <= 126 && b !== 61) || ((b === 32 || b === 9) && i < bytes.length - 1)
+      ? String.fromCharCode(b) : `=${b.toString(16).toUpperCase().padStart(2, "0")}`);
     return wrap(toks, 75, 0, `=${CRLF}`, true);
   }).join(CRLF);
-
 const decodeHexBytes = (src: string, underscoreSpace = false): string => {
   const bytes: number[] = [];
   for (let i = 0; i < src.length; i += 1) {
     const ch = src[i]!;
     if (underscoreSpace && ch === "_") bytes.push(32);
     else if (ch === "=" && /^[0-9A-Fa-f]{2}$/.test(src.slice(i + 1, i + 3))) {
-      bytes.push(Number.parseInt(src.slice(i + 1, i + 3), 16));
-      i += 2;
-    } else bytes.push(...Buffer.from(ch, "utf8"));
+      bytes.push(Number.parseInt(src.slice(i + 1, i + 3), 16)); i += 2;
+    }
+    else bytes.push(...Buffer.from(ch, "utf8"));
   }
   return Buffer.from(bytes).toString("utf8");
 };
@@ -87,7 +76,6 @@ export const decodeHeaderText = (value: string): string =>
   value.replace(/(=\?[^?\s]+\?[BbQq]\?[^?\s]*\?=)\s+(?==\?)/g, "$1")
     .replace(/=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?=/g, (_w, _cs: string, enc: string, text: string) =>
       enc.toUpperCase() === "B" ? Buffer.from(text, "base64").toString("utf8") : decodeHexBytes(text, true));
-
 export function buildRawMessage(input: RawMessageInput): string {
   safe("display name", input.fromName);
   if (/["<>\\]/.test(input.fromName) || !input.fromName.trim())
@@ -105,27 +93,22 @@ export function buildRawMessage(input: RawMessageInput): string {
     'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: quoted-printable",
     `List-Unsubscribe: <${input.unsubscribeUrl}>`, "List-Unsubscribe-Post: List-Unsubscribe=One-Click", `X-Zs-Ref: ${input.sendId}`,
   ];
-  if (input.inReplyTo !== undefined) {
-    lines.push(header("In-Reply-To", messageId(input.inReplyTo)));
-    lines.push(header("References", (input.references ?? [input.inReplyTo]).map(messageId).join(" ")));
-  } else if (input.references?.length) throw new MimeError("References need In-Reply-To");
+  if (input.inReplyTo !== undefined) lines.push(header("In-Reply-To", messageId(input.inReplyTo)),
+    header("References", (input.references ?? [input.inReplyTo]).map(messageId).join(" ")));
+  else if (input.references?.length) throw new MimeError("References need In-Reply-To");
   return Buffer.from(`${lines.join(CRLF)}${CRLF}${CRLF}${encodeQuotedPrintable(input.body)}`, "utf8").toString("base64url");
 }
-
 export function parseRawMessage(raw: string): ParsedMessage {
   const text = Buffer.from(raw, "base64url").toString("utf8");
   const split = text.indexOf(`${CRLF}${CRLF}`);
   const [head, rest] = split < 0 ? [text, ""] : [text.slice(0, split), text.slice(split + 4)];
-  const headerList: Array<readonly [string, string]> = [];
-  const headers: Record<string, string> = {};
+  const [headerList, headers]: [Array<readonly [string, string]>, Record<string, string>] = [[], {}];
   for (const line of head.replace(/\r\n[ \t]+/g, " ").split(CRLF)) {
     const colon = line.indexOf(":");
     if (colon <= 0) continue;
     const [name, value] = [line.slice(0, colon), decodeHeaderText(line.slice(colon + 1).trim())];
-    headerList.push([name, value]);
-    headers[name.toLowerCase()] ??= value;
+    headerList.push([name, value]); headers[name.toLowerCase()] ??= value;
   }
   const enc = (headers["content-transfer-encoding"] ?? "7bit").toLowerCase();
-  const body = (enc === "quoted-printable" ? decodeQuotedPrintable(rest) : rest).replace(/\r\n/g, "\n");
-  return { headers, headerList, body };
+  return { headers, headerList, body: (enc === "quoted-printable" ? decodeQuotedPrintable(rest) : rest).replace(/\r\n/g, "\n") };
 }

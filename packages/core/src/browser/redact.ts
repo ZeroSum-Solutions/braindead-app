@@ -4,7 +4,8 @@ export interface SecretRedactor { text(value: string): string; url(value: string
 
 const PLACEHOLDERS = ["{{username}}", "{{password}}"];
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const variants = (v: string) => [...new Set([v, encodeURIComponent(v), new URLSearchParams({ v }).toString().slice(2), encodeURI(v)])].filter(Boolean);
+const variants = (v: string) =>
+  [...new Set([v, encodeURIComponent(v), new URLSearchParams({ v }).toString().slice(2), encodeURI(v)])].filter(Boolean);
 
 export function createSecretRedactor(secrets: SecretValues | null | undefined): SecretRedactor {
   const entries = secrets

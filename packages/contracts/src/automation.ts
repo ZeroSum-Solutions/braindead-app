@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   emptyObjectSchema, idCmdSchema, idSchema, instantSchema, int, intRange, listResponseSchema,
-  nonnegInt, obj, pageQuerySchema, pageSchema, posInt, postgresText, safeRevInt, str, unique,
+  nonnegInt, obj, pageQuerySchema, pageSchema, posInt, postgresText, safeRevInt, str, targetCmd, unique,
 } from "./primitives.js";
 import { contactEmailInputSchema, contactPhoneSchema } from "./crm.js";
 import { createBookingRequestSchema, createDealRequestSchema, moveDealStageRequestSchema } from "./http.js";
@@ -14,22 +14,17 @@ export const webhookUrlSchema = z.url({ protocol: /^https?$/ }).max(2048).refine
 const eventListSchema = z.array(automationEventTypeSchema).min(1).max(AUTOMATION_EVENT_TYPES.length)
   .refine(unique, "Events must not repeat");
 
-export const createWebhookEndpointRequestSchema = obj({
-  url: webhookUrlSchema, events: eventListSchema, description: postgresText(1, 200).nullable().default(null),
-});
+const epCmd = targetCmd("webhook_endpoint", "endpointId"), tokenCmd = targetCmd("automation_token", "tokenId");
+const desc = postgresText(1, 200).nullable();
+export const createWebhookEndpointRequestSchema = obj({ url: webhookUrlSchema, events: eventListSchema, description: desc.default(null) });
 export const updateWebhookEndpointRequestSchema = obj({
-  url: webhookUrlSchema.optional(), events: eventListSchema.optional(), description: postgresText(1, 200).nullable().optional(),
+  url: webhookUrlSchema.optional(), events: eventListSchema.optional(), description: desc.optional(),
   enabled: z.boolean().optional(), expectedRevision: safeRevInt(Number.MAX_SAFE_INTEGER - 1),
 });
 export const WEBHOOK_ROTATION_DEFAULT_MINUTES = 1440;
 export const rotateWebhookSecretRequestSchema = obj({ graceMinutes: intRange(0, 10_080).default(WEBHOOK_ROTATION_DEFAULT_MINUTES) });
-
-const epCmd = <A extends string, P extends z.ZodType & z.ZodObject<{ endpointId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, "webhook_endpoint", p, "endpointId");
-const tokenCmd = <A extends string, P extends z.ZodType & z.ZodObject<{ tokenId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, "automation_token", p, "tokenId");
 export const createWebhookEndpointCommandSchema = epCmd("webhook.endpoint.create", obj({
-  endpointId: idSchema, url: webhookUrlSchema, events: eventListSchema, description: postgresText(1, 200).nullable(),
+  endpointId: idSchema, url: webhookUrlSchema, events: eventListSchema, description: desc,
 }));
 export const updateWebhookEndpointCommandSchema = epCmd("webhook.endpoint.update",
   updateWebhookEndpointRequestSchema.extend({ endpointId: idSchema }));
@@ -78,8 +73,8 @@ export const automationScopeSchema = z.enum(AUTOMATION_SCOPES);
 export type AutomationScope = z.infer<typeof automationScopeSchema>;
 export const readScopeSchema = z.enum(READ_SCOPES);
 export type ReadScope = z.infer<typeof readScopeSchema>;
-export const hasReadScope = (scopes: readonly AutomationScope[]) => scopes.some((s) => (READ_SCOPES as readonly string[]).includes(s));
-export const hasSiteScope = (scopes: readonly AutomationScope[]) => scopes.some((s) => (SITE_SCOPES as readonly string[]).includes(s));
+const hasScopeIn = (set: readonly string[]) => (scopes: readonly AutomationScope[]) => scopes.some((s) => set.includes(s));
+export const hasReadScope = hasScopeIn(READ_SCOPES), hasSiteScope = hasScopeIn(SITE_SCOPES);
 export const scopesNeedExpiry = (scopes: readonly AutomationScope[]) => hasReadScope(scopes) || hasSiteScope(scopes);
 export const MAX_TOKEN_SITES = 10;
 
@@ -161,11 +156,10 @@ export const proposalInputSchemas = {
   "contact.upsert": contactInputSchema, "deal.create": createDealRequestSchema,
   "deal.move_stage": moveStageInputSchema, "booking.create": createBookingRequestSchema,
 } as const;
+const proposalReq = <A extends keyof typeof proposalInputSchemas>(action: A) =>
+  obj({ action: z.literal(action), input: proposalInputSchemas[action], ...proposalMeta });
 export const proposalRequestSchema = z.discriminatedUnion("action", [
-  obj({ action: z.literal("contact.upsert"), input: contactInputSchema, ...proposalMeta }),
-  obj({ action: z.literal("deal.create"), input: createDealRequestSchema, ...proposalMeta }),
-  obj({ action: z.literal("deal.move_stage"), input: moveStageInputSchema, ...proposalMeta }),
-  obj({ action: z.literal("booking.create"), input: createBookingRequestSchema, ...proposalMeta }),
+  proposalReq("contact.upsert"), proposalReq("deal.create"), proposalReq("deal.move_stage"), proposalReq("booking.create"),
 ]);
 export const PROPOSAL_ACTIONS = Object.freeze({
   "contact.upsert": { actionType: "crm.contact.create-or-find", scope: "contacts:propose" },

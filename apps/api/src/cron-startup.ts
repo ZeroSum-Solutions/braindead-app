@@ -9,8 +9,8 @@ import { asService, createRuntimePool } from "@zs/db";
 import { PLACEHOLDER_CRON_SECRET } from "./cron-common.js";
 import { createOpsAlertMailer } from "./cron-alert-mail.js";
 import {
-  ANSWER_RESERVE_MS, boundedService, createCronAlerts, createCronAlertsOnPool, describeCronError,
-  FUNCTION_MS, startCronRun, withTimeout, type CronAlerts, type CronRun,
+  boundedService, createCronAlerts, createCronAlertsOnPool, cronMsLeft, describeCronError,
+  safeCall, startCronRun, withTimeout, type CronAlerts, type CronRun, type ServiceRun,
 } from "./cron-alerts.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -30,7 +30,6 @@ export class CronStartupFailed extends Error {
 const digest = (value: string) => createHash("sha256").update(value).digest();
 export const secretEqual = (actual: string, expected: string): boolean => timingSafeEqual(digest(actual), digest(expected));
 
-const millisLeft = (run: CronRun) => FUNCTION_MS - ANSWER_RESERVE_MS - (performance.now() - run.startedMonotonicMs);
 const settleWithin = (ms: number, work: Promise<unknown>) => withTimeout(ms, work, "wait timed out").catch(() => undefined);
 const JSON_HEADERS = { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const answer = (status: number, code: Parameters<typeof apiErrorBody>[0], message: string) =>
@@ -47,44 +46,41 @@ export function createStartupAlerts(deps: {
   readonly env: Env; readonly clock: { now(): Date }; readonly databaseUrlVariable: string;
   readonly fetch?: (input: string, init: RequestInit) => Promise<Response>; readonly report?: (message: string) => void;
 }): StartupAlerts & { dispose(): Promise<void> } {
-  const log = (msg: string, detail?: unknown) => {
-    try { (deps.report ?? ((m: string) => console.error(m)))(detail === undefined ? msg : `${msg}: ${describeCronError(detail)}`); } catch { /* last resort */ }
-  };
+  const log = (msg: string, detail?: unknown) => safeCall(() =>
+    (deps.report ?? ((m: string) => console.error(m)))(detail === undefined ? msg : `${msg}: ${describeCronError(detail)}`));
   const mailer = createOpsAlertMailer({ env: deps.env, ...(deps.fetch ? { fetch: deps.fetch } : {}), report: log });
   let pool: Pool | null = null, running: Promise<void> | null = null;
-  const servicePool = (target: NonNullable<ReturnType<typeof serviceTarget>>) => (pool ??= createRuntimePool({
-    ...target, max: 2, connectionTimeoutMs: 2_500, applicationName: "zs-cron-startup",
-    onError: (s) => log("Startup alert pool error", `${s.code ?? ""} ${s.message}`),
-  }));
-
+  const runDb = (target: NonNullable<ReturnType<typeof serviceTarget>>): ServiceRun => (work) => {
+    pool ??= createRuntimePool({
+      ...target, max: 2, connectionTimeoutMs: 2_500, applicationName: "zs-cron-startup",
+      onError: (s) => log("Startup alert pool error", `${s.code ?? ""} ${s.message}`),
+    });
+    return asService(pool, work);
+  };
   async function recordOnce(job: string, error: CronStartupFailed, run: CronRun) {
     const target = serviceTarget(deps.env, deps.databaseUrlVariable);
     let persisted = false;
-    if (target === null) log(`Startup alert for ${job} has no usable ${deps.databaseUrlVariable}: the row is not written`);
+    if (!target) log(`Startup alert for ${job} has no usable ${deps.databaseUrlVariable}: the row is not written`);
     else await createCronAlerts({
-      service: (work) => asService(servicePool(target), work), clock: deps.clock, notify: mailer,
-      onPersisted: () => { persisted = true; }, report: log,
+      service: runDb(target), clock: deps.clock, notify: mailer, onPersisted: () => { persisted = true; }, report: log,
     }).failed(job, error, run);
     if (persisted) return;
-    const left = millisLeft(run);
+    const left = cronMsLeft(run);
     if (left < 600) return log(`Startup alert for ${job}: no time left for the email`);
     const hour = new Date(Math.floor(deps.clock.now().getTime() / 3_600_000) * 3_600_000).toISOString();
-    await mailer({ job, openedAt: hour, failureCount: 1, error: describeCronError(error), unrecorded: true }, { timeoutMs: Math.min(3_000, left - 300) });
+    await mailer(
+      { job, openedAt: hour, failureCount: 1, error: describeCronError(error), unrecorded: true },
+      { timeoutMs: Math.min(3_000, left - 300) },
+    );
   }
-
   return {
-    record({ job, error, run }) {
-      if (running !== null) return running;
-      return (running = (async () => {
-        try { await recordOnce(job, error, run); } catch (p) { log(`Startup alert for ${job} not raised`, p); }
-      })().finally(() => { running = null; }));
-    },
+    record: ({ job, error, run }) => (running ??= recordOnce(job, error, run)
+      .catch((p) => log(`Startup alert for ${job} not raised`, p)).finally(() => { running = null; })),
     async closeStartup(job, run) {
       try {
-        const target = serviceTarget(deps.env, deps.databaseUrlVariable);
-        const ms = Math.min(3_000, millisLeft(run) - 300);
+        const target = serviceTarget(deps.env, deps.databaseUrlVariable), ms = Math.min(3_000, cronMsLeft(run) - 300);
         if (target === null || ms < 400) return;
-        await boundedService((work) => asService(servicePool(target), work), ms, (tx) => tx.query(
+        await boundedService(runDb(target), ms, (tx) => tx.query(
           "UPDATE cron_alerts SET resolved_at = clock_timestamp() WHERE job = $1 AND resolved_at IS NULL AND last_error LIKE 'CronStartupFailed:%'",
           [job]), "closing the startup alert timed out");
       } catch (p) { log(`Startup alert for ${job} not closed`, p); }
@@ -117,7 +113,7 @@ export function guardCronEntry(options: {
     return attempt;
   };
   const awaitBuild = (run: CronRun) => {
-    const ms = Math.min(buildTimeoutMs, millisLeft(run) - 4_000);
+    const ms = Math.min(buildTimeoutMs, cronMsLeft(run) - 4_000);
     return withTimeout(ms, ensureBuild(), `build timed out after ${Math.max(0, Math.floor(ms))} ms`);
   };
 
@@ -133,7 +129,7 @@ export function guardCronEntry(options: {
         .finally(() => { if (recording === current) recording = null; });
       recording = current;
     }
-    if (recording !== null) await settleWithin(millisLeft(run) - 200, recording);
+    if (recording !== null) await settleWithin(cronMsLeft(run) - 200, recording);
     return fail503();
   }
 
@@ -144,7 +140,7 @@ export function guardCronEntry(options: {
       return answer(401, "Unauthorized", "Invalid cron credentials");
     const run = startCronRun(options.clock);
     if (entry === null) {
-      if (recording !== null) await settleWithin(millisLeft(run) - 4_000, recording);
+      if (recording !== null) await settleWithin(cronMsLeft(run) - 4_000, recording);
       if (entry === null) { try { await awaitBuild(run); } catch (p) { return startupFailed(p, run); } }
     }
     const ready = entry as CronEntry | null;

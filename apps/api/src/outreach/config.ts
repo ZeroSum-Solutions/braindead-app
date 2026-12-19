@@ -5,7 +5,7 @@ import { parseOutreachTenants, parseSealPrivateKey, type GoogleClientConfig } fr
 import { PLACEHOLDER_UNSUBSCRIBE_TOKEN_SECRET } from "../config.js";
 import { sealKeyVariable, secureUrlVariable, signingSecretVariable } from "../calendar/google-env.js";
 import { int } from "../env-schema.js";
-import { assertCronBudgetFits, assertPinnedTls, caCertSchema, parseCronSwitch } from "../delivery/worker-kit.js";
+import { assertCronBudgetFits, assertPinnedTls, caCertSchema, defined, parseCronSwitch } from "../delivery/worker-kit.js";
 
 const REQ = "is required when OUTREACH_WORKER=on";
 const onSchema = z.object({
@@ -39,7 +39,7 @@ export interface OutreachRunnerEnv {
   readonly mailboxDailyLimit: number; readonly sendsPerTick: number;
   readonly minGapMs: number; readonly probeDelayMs: number; readonly budgetMs: number;
 }
-export interface OutreachEnv { readonly runner: OutreachRunnerEnv | null; readonly cronSecret: string | null }
+type OutreachEnv = { readonly runner: OutreachRunnerEnv | null; readonly cronSecret: string | null };
 
 export const outreachSendEnabled = (value: string | undefined): boolean => value === "true";
 export const assertOutreachCronFits = (r: OutreachRunnerEnv | null) => assertCronBudgetFits("OUTREACH_RUN_BUDGET_MS", r);
@@ -54,7 +54,7 @@ export const parseOutreachEnv = (env: Readonly<Record<string, string | undefined
       databaseCaCert: d.DATABASE_CA_CERT, tenants: d.OUTREACH_TENANTS,
       client: {
         clientId: d.OUTREACH_GOOGLE_CLIENT_ID, clientSecret: d.OUTREACH_GOOGLE_CLIENT_SECRET,
-        ...(d.GOOGLE_TOKEN_BASE_URL === undefined ? {} : { tokenBaseUrl: d.GOOGLE_TOKEN_BASE_URL }),
+        ...defined({ tokenBaseUrl: d.GOOGLE_TOKEN_BASE_URL }),
       },
       gmailBaseUrl: d.OUTREACH_GMAIL_BASE_URL, privateKey: d.OUTREACH_TOKEN_PRIVATE_KEY,
       sendEnabled: outreachSendEnabled(raw.OUTREACH_SEND_ENABLED),

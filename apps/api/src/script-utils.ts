@@ -1,19 +1,32 @@
 import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
-import type { Pool } from "pg";
+import type { Pool, QueryResultRow } from "pg";
 import type { Transaction } from "@zs/db";
-import { assertHostedDatabaseUrl, describeError, type HostedDatabaseTarget } from "./hosted.js";
+import { assertHostedDatabaseUrl, describeError, describeHosted, sameJson, type HostedDatabaseTarget } from "./hosted.js";
 import { assertServiceKey } from "./supabase-auth-admin.js";
 
 export const PG_ARCHIVE_MAGIC = "PGDMP";
-export const sameLedger = (
-  a: readonly { name: string; checksum: string }[],
-  b: readonly { name: string; checksum: string }[],
-) => {
-  const key = (rows: readonly { name: string; checksum: string }[]) =>
-    JSON.stringify([...rows].map(({ name, checksum }) => [name, checksum]).sort());
-  return key(a) === key(b);
+type Queryable = Pick<Pool | Transaction, "query">;
+export const qRows = async <T extends QueryResultRow>(db: Queryable, sql: string, p: unknown[] = []): Promise<T[]> =>
+  (await db.query<T>(sql, p)).rows;
+export const qOne = async <T extends QueryResultRow>(db: Queryable, sql: string, p: unknown[] = []): Promise<T | undefined> =>
+  (await qRows<T>(db, sql, p))[0];
+export const readTenantName = (tx: Transaction, tenantId: string) =>
+  qOne<{ name: string }>(tx, "SELECT name FROM tenants WHERE tenant_id=$1", [tenantId]);
+export const readProfileZone = async (tx: Transaction, tenantId: string) => {
+  const row = await qOne<{ time_zone: string | null }>(tx, "SELECT time_zone FROM business_profiles WHERE tenant_id=$1", [tenantId]);
+  return row?.time_zone ?? null;
+};
+export const readMemberRow = <R extends string = string>(tx: Transaction, tenantId: string, email: string) =>
+  qOne<{ id: string; user_id: string | null; role: R }>(
+    tx, "SELECT id, user_id, role::text AS role FROM tenant_members WHERE tenant_id=$1 AND email=$2", [tenantId, email]);
+export const refuseAll = (fail: (reason: string) => never, checks: readonly (readonly [boolean, string])[]) => {
+  for (const [bad, msg] of checks) if (bad) fail(msg);
+};
+export const sameLedger = (a: readonly { name: string; checksum: string }[], b: readonly { name: string; checksum: string }[]) => {
+  const key = (rows: readonly { name: string; checksum: string }[]) => rows.map(({ name, checksum }) => [name, checksum]).sort();
+  return sameJson(key(a), key(b));
 };
 export const assertPgArchive = (bytes: Buffer, fail: (reason: string) => never, msg: string) => {
   if (bytes.subarray(0, 5).toString("latin1") !== PG_ARCHIVE_MAGIC) fail(msg);
@@ -58,11 +71,11 @@ export const parseHostedAuth = (env: Readonly<Record<string, string | undefined>
   const target = parseHostedTarget(env);
   return { target, serviceKey: assertServiceKey(env.SUPABASE_SERVICE_ROLE_KEY, target.projectRef) };
 };
-export const hostedAuthAdminUrl = (target: HostedDatabaseTarget) =>
-  `https://${target.projectRef}.supabase.co/auth/v1/admin`;
-export function parseCliOptions<T extends ParseArgsOptionsConfig>(argv: readonly string[], options: T) {
+export const hostedAuthAdminUrl = (target: HostedDatabaseTarget) => `https://${target.projectRef}.supabase.co/auth/v1/admin`;
+export const hostedAuthTarget = (target: HostedDatabaseTarget) => ({ ...describeHosted(target), authAdmin: hostedAuthAdminUrl(target) });
+export const parseCliOptions = <T extends ParseArgsOptionsConfig>(argv: readonly string[], options: T) => {
   try { return parseArgs({ args: argv[0] === "--" ? argv.slice(1) : [...argv], options }); } catch { return null; }
-}
+};
 
 export type FlowPhase = "dry-run" | "backup-check" | "apply" | "verify";
 

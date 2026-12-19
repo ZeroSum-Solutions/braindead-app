@@ -5,16 +5,14 @@ const BASE = "/api/v1/shopify/claims";
 const reasonSchema = z.object({ error: z.object({ details: z.object({ reason: z.string().max(64) }).partial().optional() }) });
 const gone = (s: number) => s === 401 || s === 403 || s === 404;
 
-export class ClaimsUnavailable extends Error {
-  constructor(readonly status: number) { super("claims unavailable"); }
-}
+export class ClaimsUnavailable extends Error { constructor(readonly status: number) { super("claims unavailable"); } }
 async function send(method: "GET" | "POST" | "DELETE", path: string, signal?: AbortSignal) {
-  const response = await fetch(path, {
+  const res = await fetch(path, {
     method, credentials: "same-origin", cache: "no-store",
     ...(method === "POST" ? { headers: { "Content-Type": "application/json" }, body: "{}" } : {}),
     ...(signal ? { signal } : {}),
   });
-  return { status: response.status, body: await response.json().catch(() => null) as unknown };
+  return { status: res.status, body: await res.json().catch(() => null) as unknown };
 }
 export async function getClaim(signal?: AbortSignal): Promise<ShopifyClaimView | null> {
   const res = await send("GET", `${BASE}/current`, signal);
@@ -22,19 +20,18 @@ export async function getClaim(signal?: AbortSignal): Promise<ShopifyClaimView |
   if (res.status !== 200) throw new Error("claim status failed");
   return shopifyClaimStatusResponseSchema.parse(res.body).claim;
 }
-export type StartResult = { kind: "started"; claimId: string; code: string; expiresAt: string } | { kind: "already_connected" };
-export async function startClaim(): Promise<StartResult> {
+export async function startClaim(): Promise<
+  { kind: "started"; claimId: string; code: string; expiresAt: string } | { kind: "already_connected" }
+> {
   const res = await send("POST", BASE);
   if (res.status === 409) return { kind: "already_connected" };
   if (gone(res.status)) throw new ClaimsUnavailable(res.status);
   if (res.status !== 201) throw new Error("claim start failed");
   const p = shopifyClaimStartResponseSchema.parse(res.body);
-  return p.outcome !== "started"
-    ? { kind: "already_connected" }
+  return p.outcome !== "started" ? { kind: "already_connected" }
     : { kind: "started", claimId: p.claimId, code: p.code, expiresAt: p.expiresAt };
 }
-export type ConfirmResult = { kind: "confirmed" } | { kind: "refused"; reason: string };
-export async function confirmClaim(id: string): Promise<ConfirmResult> {
+export async function confirmClaim(id: string): Promise<{ kind: "confirmed" } | { kind: "refused"; reason: string }> {
   const res = await send("POST", `${BASE}/${id}/confirm`);
   if (res.status === 200) return { kind: "confirmed" };
   if (res.status === 404) return { kind: "refused", reason: "not_found" };

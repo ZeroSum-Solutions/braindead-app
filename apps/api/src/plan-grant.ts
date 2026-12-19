@@ -4,8 +4,8 @@ import type { Pool } from "pg";
 import { hubPlanSchema, uuidSchema, type HubPlan } from "@zs/contracts";
 import { clearPlanGrant, PLAN_GRANT_BY_MAX, PLAN_GRANT_NOTE_MAX, readPlanGrant, setPlanGrant, type PlanGrantState } from "@zs/core";
 import { asService } from "@zs/db";
-import { describeError, refuser } from "./hosted.js";
-import { DryRunRollback, HOSTED_MODE_OPTIONS, runDryRollback, runManagedFlow } from "./script-utils.js";
+import { describeError, refuser, sameJson } from "./hosted.js";
+import { DryRunRollback, HOSTED_MODE_OPTIONS, readTenantName, runDryRollback, runManagedFlow } from "./script-utils.js";
 
 export type PlanGrantRequest =
   | { readonly kind: "set"; readonly plan: HubPlan; readonly until: Date | null; readonly note: string; readonly by: string }
@@ -103,7 +103,7 @@ export async function planGrant(
   if (!tenant.success) refuse("the tenant id must be a UUID");
   const tenantId = tenant.data;
   return runDryRollback(() => asService(deps.service, async (tx) => {
-    const row = (await tx.query<{ name: string }>("SELECT name FROM tenants WHERE tenant_id=$1", [tenantId])).rows[0];
+    const row = await readTenantName(tx, tenantId);
     if (!row) refuse(`tenant ${tenantId} does not exist`);
     const now = deps.clock.now();
     const change = input.request.kind === "clear"
@@ -126,8 +126,7 @@ export const runPlanGrant = (mode: PlanGrantFlags["mode"], deps: PlanGrantRunDep
     checkBackup: deps.checkBackup, clock: deps.clock, log: deps.log, logError: deps.logError,
     execute: (dryRun) => deps.grant({ ...deps.input, dryRun }),
     verify: async (applied, receipt) => {
-      const after = await deps.readGrant(applied.tenantId);
-      receipt.after = after;
+      const after = await deps.readGrant(applied.tenantId); receipt.after = after;
       if (!sameGrant(after, applied.after)) throw new Error("The grant read back does not match what was applied");
     },
     finalize: async ({ receipt, phase, failure, plan, result: applied }) => {
@@ -135,7 +134,7 @@ export const runPlanGrant = (mode: PlanGrantFlags["mode"], deps: PlanGrantRunDep
       if (phase === "apply" && plan && plan.action !== "unchanged") {
         try {
           const after = await deps.readGrant(plan.tenantId); receipt.after = after;
-          committed = JSON.stringify(after) === JSON.stringify(plan.before) ? false : sameGrant(after, plan.after) ? true : "unknown";
+          committed = sameJson(after, plan.before) ? false : sameGrant(after, plan.after) ? true : "unknown";
         } catch (error) { receipt.after = `unreadable: ${describeError(error)}`; committed = "unknown"; }
       } else if (phase === "verify" && applied) committed = applied.action !== "unchanged";
       return { committed, result: failure ? "failed" : applied!.action === "unchanged" ? "unchanged" : "committed" };

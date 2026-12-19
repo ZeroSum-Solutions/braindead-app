@@ -1,27 +1,27 @@
-// Pure leaf helpers for workers, handlers and leases across W1-08 (no edge/session runtime import, cycle-free).
+// Pure leaf helpers for workers, handlers and leases (no edge/session runtime import, cycle-free).
 import { Conflict, TenantDenied, ValidationFailed, uuidSchema, type ActionCommand, type JsonValue, type Target } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
 import { readClock } from "../booking/slots.js";
-import { iso, pgCode, pgConstraint, tenantVisible } from "../crm/rows.js";
+import { pgErrCode, pgErrConstraint, qAll, qFirst } from "../common.js";
+import { iso, tenantVisible } from "../crm/rows.js";
 import { derivedId } from "../edge/ids.js";
 
+export { qAll as many, safeReport } from "../common.js";
 export type HandlerInput = Parameters<ActionHandler["handle"]>[0];
 export type HandlerOutput = Awaited<ReturnType<ActionHandler["handle"]>>;
 export const clockNow = (clock: { now(): Date }) => new Date(readClock(clock));
 export const optIso = (v: Date | null) => (v ? iso(v) : null);
-export const one = async <T extends object>(tx: Transaction, sql: string, p?: unknown[]) =>
-  (await tx.query<T>(sql, p)).rows[0] ?? null;
-export const many = async <T extends object>(tx: Transaction, sql: string, p?: unknown[]) =>
-  (await tx.query<T>(sql, p)).rows;
+export const one = async <T extends object>(tx: Transaction, sql: string, p?: unknown[]) => (await qFirst<T>(tx, sql, p)) ?? null;
 export const countOf = async (tx: Transaction, sql: string, p?: unknown[]) =>
-  Number((await tx.query<{ count: string }>(sql, p)).rows[0]!.count);
+  Number((await qFirst<{ count: string }>(tx, sql, p))!.count);
+export const advisoryLock = (tx: Transaction, key: string, shared = false) =>
+  tx.query(`SELECT pg_catalog.pg_advisory_xact_lock${shared ? "_shared" : ""}(pg_catalog.hashtextextended($1, 0))`, [key]);
+export const isUniqueErr = (err: unknown, constraint?: string) =>
+  pgErrCode(err) === "23505" && (constraint === undefined || pgErrConstraint(err) === constraint);
 export const errorText = (err: unknown, fallback: string, max = 200) => {
   const raw = typeof err === "string" ? err : err instanceof Error ? err.message : fallback;
   return (raw.replaceAll("\u0000", "").trim() || fallback).slice(0, max);
-};
-export const safeReport = <T>(fn: ((e: T) => void) | undefined, e: T) => {
-  try { fn?.(e); } catch { /* a reporter never stops the worker */ }
 };
 export async function withTimeout<T>(ms: number, work: (s: AbortSignal) => Promise<T>, onTimeout: () => T | Promise<T>): Promise<T> {
   const ac = new AbortController();
@@ -68,10 +68,10 @@ export async function findLeaseRow<T extends object>(
   return row ? { id: id.data, row } : null;
 }
 export const idInUseError = (constraint: string, message: string) => (err: unknown) =>
-  pgCode(err) === "23505" && pgConstraint(err) === constraint ? new Conflict(message, { reason: "id_in_use" }) : undefined;
+  isUniqueErr(err, constraint) ? new Conflict(message, { reason: "id_in_use" }) : undefined;
 export const insertUnique = async (tx: Transaction, sql: string, p: unknown[]) => {
   try { await tx.query(sql, p); } catch (err) {
-    if (pgCode(err) === "23505") throw new Conflict("The job ID is already in use", { reason: "id_in_use" });
+    if (isUniqueErr(err)) throw new Conflict("The job ID is already in use", { reason: "id_in_use" });
     throw err;
   }
 };

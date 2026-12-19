@@ -11,9 +11,7 @@ export const [MAX_AUDIO_BYTES, MAX_AUDIO_MS, TRANSCRIPTION_MAX_ATTEMPTS, TRANSCR
   [100 * 1024 * 1024, 60 * 60 * 1000, 3, 10 * 60 * 1000] as const;
 export const TRANSCRIPTION_FINAL_ERRORS: readonly string[] = Object.freeze(["audio_too_large", "audio_too_long", "audio_format"]);
 // Capped at 1500 segments so completions fit the 10000-node/262144-char JSON payload limit.
-export const AUDIO_CONTAINERS = ["wav", "mp3", "m4a", "ogg", "webm", "flac"] as const;
 export const [MAX_TRANSCRIPT_SEGMENTS, MAX_TRANSCRIPT_TEXT, MAX_SEGMENT_TEXT] = [1500, 200_000, 2000] as const;
-export const WORKER_ROUTE_PREFIX = "/worker/v1/transcription";
 export const LEASE_TOKEN_HEADER = "X-Lease-Token";
 
 /** Door refusal (413/422) not represented by ActionErrorCode. */

@@ -1,10 +1,12 @@
 // Shared boilerplate helpers for operator CLI scripts under src/scripts/.
 import process from "node:process";
-import type { Pool } from "pg";
+import { Pool } from "pg";
 import { createRuntimePool } from "@zs/db";
 import { findAuthUserByEmail, setAuthUserTenant } from "@zs/db/local-auth";
+import { assertLocalDatabaseUrl } from "../config.js";
 import { checkBackup, currentTables, readLedger } from "../hosted-backup.js";
 import { assertHostedDatabaseUrl, redactSecrets } from "../hosted.js";
+import { createSupabaseAuthAdmin } from "../supabase-auth-admin.js";
 
 export const sysClock = { now: () => new Date() };
 export const consoleIo = () => ({
@@ -21,6 +23,12 @@ export const hostedBackupChecker = (pool: Pool, projectRef: string) => async (pa
   projectRef, ledger: await readLedger(pool), tables: await currentTables(pool),
   now: sysClock.now(), pgRestore: process.env.PG_RESTORE,
 });
+export const authAdminFor = (config: { readonly target: { readonly projectRef: string }; readonly serviceKey: string }) =>
+  createSupabaseAuthAdmin({ projectRef: config.target.projectRef, serviceKey: config.serviceKey });
+export const localPool = (max = 2) => {
+  const target = assertLocalDatabaseUrl(process.env.DATABASE_URL ?? "");
+  return { target, pool: new Pool({ connectionString: target.connectionString, max }) };
+};
 export const localAuthStub = (pool: Pool) => ({
   findUser: (email: string) => findAuthUserByEmail(pool, email),
   setTenantClaim: (userId: string, tenantId: string) => setAuthUserTenant(pool, userId, tenantId),

@@ -1,10 +1,9 @@
 import type { BookingPageChanges, BookingPageSummary } from "@zs/contracts";
 
-export const PAGE_TITLE_MAX = 200;
-export const PAGE_DESCRIPTION_MAX = 2000;
+const PAGE_TITLE_MAX = 200, PAGE_DESCRIPTION_MAX = 2000;
 export interface BookingPageForm { title: string; description: string }
 export type BookingPageFormErrors = Partial<Record<keyof BookingPageForm, string>>;
-export type BookingPageRead = { ok: true; changes: BookingPageChanges } | { ok: false; errors: BookingPageFormErrors };
+type BookingPageRead = { ok: true; changes: BookingPageChanges } | { ok: false; errors: BookingPageFormErrors };
 export const BOOKING_PAGE_MESSAGES = {
   title: `Enter a title, up to ${PAGE_TITLE_MAX} characters.`,
   description: `A description can be up to ${PAGE_DESCRIPTION_MAX} characters.`,

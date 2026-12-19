@@ -5,8 +5,9 @@ import {
   SHOPIFY_GET_ORDER_TOOL, SHOPIFY_LIST_ORDERS_TOOL, SHOPIFY_MAX_RANGE_MS, SHOPIFY_TOOLKIT,
   shopifyGetOrderInputSchema, shopifyListOrdersInputSchema,
 } from "@zs/contracts";
+import { asObj } from "../common.js";
 import type { ProxyAnswer, ProxyRequest } from "./composio.js";
-import { asRecord, isAppUninstallPayloadConfirmed, SHOP_GID_RE } from "./shared.js";
+import { isAppUninstallPayloadConfirmed, SHOP_GID_RE } from "./shared.js";
 
 export interface CatalogTool {
   readonly name: string; readonly slug: string; readonly version: string;
@@ -30,18 +31,14 @@ const idLike = z.union([z.string().min(1).max(64), z.number().int()]).transform(
 const text = z.string().max(2000).nullish().transform((v) => v ?? null);
 const money = z.union([z.string().max(64), z.number()]).nullish().transform((v) => (v == null ? null : String(v)));
 const lineItem = z.object({ title: text, quantity: z.number().int().nullish().transform((v) => v ?? null), price: money });
-const customer = z.object({ id: idLike, first_name: text, last_name: text, email: text }).nullish().transform((v) => {
-  if (!v) return null;
-  const name = [v.first_name, v.last_name].filter((p): p is string => !!p).join(" ");
-  return { id: v.id, name: name || null, email: v.email };
-});
+const customer = z.object({ id: idLike, first_name: text, last_name: text, email: text }).nullish().transform((v) =>
+  v ? { id: v.id, name: [v.first_name, v.last_name].filter(Boolean).join(" ") || null, email: v.email } : null);
 // C-9: invalid line items are dropped individually (max 250; size trim cuts further).
 const order = z.object({
   id: idLike, name: text, created_at: text, updated_at: text, financial_status: text, fulfillment_status: text,
   currency: text, total_price: money, subtotal_price: money, total_tax: money, customer,
-  line_items: z.array(z.unknown()).nullish().transform((v) => (v ?? []).slice(0, MAX_LINE_ITEMS).flatMap((item) => {
-    const p = lineItem.safeParse(item);
-    return p.success ? [p.data] : [];
+  line_items: z.array(z.unknown()).nullish().transform((v) => (v ?? []).slice(0, MAX_LINE_ITEMS).flatMap((i) => {
+    const p = lineItem.safeParse(i); return p.success ? [p.data] : [];
   })),
 }).transform((v) => ({
   id: v.id, name: v.name, createdAt: v.created_at, updatedAt: v.updated_at,
@@ -51,7 +48,7 @@ const order = z.object({
 
 /** C-6, C-9: up to 50 orders, projected individually so one bad order is skipped. */
 export const projectOrders = (data: unknown): unknown => {
-  const list = Array.isArray(data) ? data : asRecord(data)?.["orders"];
+  const list = Array.isArray(data) ? data : asObj(data)?.["orders"];
   if (!Array.isArray(list)) return undefined;
   const orders: unknown[] = [];
   for (const item of list) {
@@ -84,7 +81,7 @@ const shopify: CatalogToolkit = {
   identity: {
     slug: "SHOPIFY_QUERY_SHOP", version: SHOPIFY_VERSION, arguments: Object.freeze({ fields: "id name myshopifyDomain" }),
     project(data) {
-      const p = shopDetails.safeParse(asRecord(data)?.["shop"]);
+      const p = shopDetails.safeParse(asObj(data)?.["shop"]);
       const id = p.success ? SHOP_GID_RE.exec(p.data.id)?.[1] : undefined;
       return p.success && id ? { externalAccountId: id, name: p.data.name, domain: p.data.myshopifyDomain.toLowerCase() } : undefined;
     },
@@ -96,8 +93,8 @@ const shopify: CatalogToolkit = {
       body: Object.freeze({ query: "mutation { appUninstall { app { id } userErrors { field message } } }" }),
     }),
     confirms(answer) {
-      const root = answer.status === 200 ? asRecord(answer.data) : undefined;
-      return root !== undefined && root["errors"] === undefined && isAppUninstallPayloadConfirmed(asRecord(root["data"])?.["appUninstall"]);
+      const root = answer.status === 200 ? asObj(answer.data) : undefined;
+      return root !== undefined && root["errors"] === undefined && isAppUninstallPayloadConfirmed(asObj(root["data"])?.["appUninstall"]);
     },
   },
   tools: [
@@ -105,8 +102,7 @@ const shopify: CatalogToolkit = {
       name: SHOPIFY_LIST_ORDERS_TOOL, slug: "SHOPIFY_GET_ORDERS_WITH_FILTERS", version: SHOPIFY_VERSION,
       input: shopifyListOrdersInputSchema as unknown as z.ZodType<Record<string, unknown>>,
       toArguments(input, now) {
-        const p = shopifyListOrdersInputSchema.parse(input);
-        const { start, end } = shopifyListWindow(p, now);
+        const p = shopifyListOrdersInputSchema.parse(input), { start, end } = shopifyListWindow(p, now);
         return { created_at_min: start.toISOString(), created_at_max: end.toISOString(), status: p.status ?? "any", limit: p.limit ?? 50 };
       },
       project: projectOrders, listPath: ["orders"],

@@ -2,19 +2,12 @@
 import * as C from "@zs/contracts";
 import type { z } from "zod";
 import { demoError } from "../errors";
-import type { KindRunDetail, TemplatedKindsApi, WriteOptions } from "../types";
+import type { KindRunDetail, WriteOptions } from "../types";
 import * as S from "./shared";
 
 export interface DemoTemplateControls {
   setTemplateSuggestions(available: boolean): void;
   writeTemplateElsewhere(kind: C.TemplatedKind, body?: string): C.TemplateState;
-}
-export interface DemoTemplateContext extends S.DemoCtx { globalKilled(): boolean }
-export interface DemoTemplateInternals {
-  seedWording(
-    kind: C.TemplatedKind, draft: { channel: C.DeliveryChannel; subject: string | null; body: string; timingHours: number },
-  ): string | null;
-  hasUsableApproval(kind: C.TemplatedKind): boolean;
 }
 const TEMPLATE_IDS: Record<C.TemplatedKind, string> = {
   appointment_reminder: "7d3e9a1c-2b4f-4c6d-8e1f-00000000a001", review_request: "7d3e9a1c-2b4f-4c6d-8e1f-00000000a002",
@@ -23,7 +16,9 @@ const STANDING_MINUTES = 43_200, SUGGESTION_COST_MICROS = 87;
 interface StoredRev extends Omit<C.TemplateRevision, "current" | "approved" | "standing"> {
   standing: { approvalId: string; standing: "approved" | "revoked"; expiresAt: string; sends: number } | null;
 }
-interface KindState { settings: C.AgentKindSettings; revision: number; updatedAt: string | null; revisions: StoredRev[]; suggestions: string[] }
+interface KindState {
+  settings: C.AgentKindSettings; revision: number; updatedAt: string | null; revisions: StoredRev[]; suggestions: string[];
+}
 
 /** Deterministic 64-hex digest via eight FNV-1a lanes (works without Web Crypto on plain HTTP). */
 export function demoDigest(text: string): string {
@@ -53,7 +48,7 @@ const SUGGESTIONS: Record<C.TemplatedKind, Record<C.DeliveryChannel, { subject: 
   },
 };
 
-export function createDemoTemplates(ctx: DemoTemplateContext): TemplatedKindsApi & DemoTemplateControls & DemoTemplateInternals {
+export function createDemoTemplates(ctx: S.DemoCtx & { globalKilled(): boolean }) {
   const fresh = (k: C.TemplatedKind): KindState => ({
     settings: { ...C.defaultAgentKindSettings(k), timeZone: S.DEMO_ZONE }, revision: 0, updatedAt: null, revisions: [], suggestions: [],
   });
@@ -61,10 +56,8 @@ export function createDemoTemplates(ctx: DemoTemplateContext): TemplatedKindsApi
     appointment_reminder: fresh("appointment_reminder"), review_request: fresh("review_request"),
   };
   let suggestionsOn = true;
-  const kindOf = (raw: unknown): C.TemplatedKind => {
-    const p = C.templatedKindSchema.safeParse(raw);
-    if (!p.success) throw S.notFound();
-    return p.data;
+  const kindOf = (raw: unknown) => {
+    const p = C.templatedKindSchema.safeParse(raw); if (!p.success) throw S.notFound(); return p.data;
   };
   const currentOf = (s: KindState) => s.revisions.at(-1) ?? null;
   const costMeta = (s: KindState, now: Date) => {
@@ -72,14 +65,13 @@ export function createDemoTemplates(ctx: DemoTemplateContext): TemplatedKindsApi
     const cap = s.settings.maxCostMicrosPerDay;
     return { costSpentMicros: spent, costCapMicros: cap, costWarning: cap > 0 && spent * 5 >= cap * 4 };
   };
-  const blockedBy = (s: KindState, now: Date): C.FollowUpStopReason | null =>
-    S.firstBlock([[ctx.globalKilled(), "global_killed"], [!s.settings.enabled, "disabled"], [S.inQuietHours(s.settings, now), "quiet_hours"]]);
+  const blockedBy = (s: KindState, now: Date): C.FollowUpStopReason | null => S.firstBlock([
+    [ctx.globalKilled(), "global_killed"], [!s.settings.enabled, "disabled"], [S.inQuietHours(s.settings, now), "quiet_hours"],
+  ]);
   const withKind = <Sch extends z.ZodType, R>(
     op: string, rawKind: unknown, input: unknown, opts: WriteOptions, schema: Sch, fn: (k: C.TemplatedKind, req: z.output<Sch>) => R,
   ) => ctx.idempotent(op, { agentKind: rawKind, ...(input as object) }, opts, () => {
-    const kind = kindOf(rawKind), req = ctx.parse(schema, input);
-    S.requireOwner(ctx.actor);
-    return fn(kind, req);
+    const kind = kindOf(rawKind), req = ctx.parse(schema, input); S.requireOwner(ctx.actor); return fn(kind, req);
   });
   function view(kind: C.TemplatedKind): C.TemplateState {
     const state = kinds[kind], now = ctx.now().getTime(), current = currentOf(state);
@@ -107,9 +99,8 @@ export function createDemoTemplates(ctx: DemoTemplateContext): TemplatedKindsApi
   const writeRevision = (
     kind: C.TemplatedKind, d: { channel: C.DeliveryChannel; subject: string | null; body: string; timingHours: number },
   ) => {
-    const state = kinds[kind];
+    const state = kinds[kind], prev = currentOf(state);
     const c = C.parseTemplateDraft(kind, { channel: d.channel, subject: d.subject, body: d.body, timingHours: d.timingHours });
-    const prev = currentOf(state);
     if (prev?.standing?.standing === "approved") prev.standing = { ...prev.standing, standing: "revoked" };
     state.revisions.push({
       id: ctx.newId(), revision: (prev?.revision ?? 0) + 1, channel: c.channel, purpose: c.purpose, subject: c.subject,
@@ -119,27 +110,27 @@ export function createDemoTemplates(ctx: DemoTemplateContext): TemplatedKindsApi
     });
   };
   return {
-    getAgentKindStatus: async (rawKind) => { await ctx.wait(); return status(kindOf(rawKind)); },
-    updateAgentKindSettings: (rawKind, input, opts) => withKind(
+    getAgentKindStatus: async (rawKind: C.TemplatedKind) => { await ctx.wait(); return status(kindOf(rawKind)); },
+    updateAgentKindSettings: (rawKind: C.TemplatedKind, input: C.UpdateAgentKindSettingsRequest, opts: WriteOptions) => withKind(
       "agent.kind.settings.update", rawKind, input, opts, C.updateAgentKindSettingsRequestSchema, (kind, req) => {
         const config = ctx.parse(C.agentKindConfigSchemas[kind], req.config) as C.AgentKindSettings["config"];
         if (req.enabled && kind === "review_request" && !config.reviewUrl) throw demoError("ValidationFailed");
-        const state = kinds[kind];
-        S.checkRevision(state.revision, req.expectedRevision);
+        const state = kinds[kind]; S.checkRevision(state.revision, req.expectedRevision);
         const { expectedRevision: _e, ...settings } = req;
         state.settings = { ...settings, config }; state.revision += 1; state.updatedAt = ctx.now().toISOString();
         return status(kind);
       }),
-    getTemplate: async (rawKind) => { await ctx.wait(); const kind = kindOf(rawKind); S.requireOwner(ctx.actor); return view(kind); },
-    createTemplateRevision: (rawKind, input, opts) => withKind(
+    getTemplate: async (rawKind: C.TemplatedKind) => {
+      await ctx.wait(); const kind = kindOf(rawKind); S.requireOwner(ctx.actor); return view(kind);
+    },
+    createTemplateRevision: (rawKind: C.TemplatedKind, input: C.CreateTemplateRevisionRequest, opts: WriteOptions) => withKind(
       "template.revision.create", rawKind, input, opts, C.createTemplateRevisionRequestSchema, (kind, req) => {
         try { C.parseTemplateDraft(kind, { channel: req.channel, subject: req.subject, body: req.body, timingHours: req.timingHours }); }
         catch (err) { if (err instanceof C.ValidationFailed) throw demoError("ValidationFailed"); throw err; }
         S.checkRevision(currentOf(kinds[kind])?.revision ?? 0, req.expectedRevision);
-        writeRevision(kind, req);
-        return view(kind);
+        writeRevision(kind, req); return view(kind);
       }),
-    approveTemplate: (rawKind, input, opts) => withKind(
+    approveTemplate: (rawKind: C.TemplatedKind, input: C.ApproveTemplateRequest, opts: WriteOptions) => withKind(
       "template.approve", rawKind, input, opts, C.approveTemplateRequestSchema, (kind, req): C.ApproveApprovalResponse => {
         const state = kinds[kind], stored = state.revisions.find((r) => r.revision === req.revision);
         if (!stored) throw S.notFound();
@@ -159,11 +150,10 @@ export function createDemoTemplates(ctx: DemoTemplateContext): TemplatedKindsApi
         });
         return { approval: { actionId: ctx.newId(), result: approval }, execution: { actionId: executionId, result: payload } };
       }),
-    async suggestTemplate(rawKind, input, opts) {
+    async suggestTemplate(rawKind: C.TemplatedKind, input: C.SuggestTemplateRequest, opts: WriteOptions) {
       if (!suggestionsOn) { await ctx.wait(); throw S.notFound(); }
       return withKind("template.suggest", rawKind, input, opts, C.suggestTemplateRequestSchema, (kind, req): C.TemplateSuggestion => {
-        const state = kinds[kind], now = ctx.now();
-        state.suggestions.push(now.toISOString());
+        const state = kinds[kind], now = ctx.now(); state.suggestions.push(now.toISOString());
         const { subject, body } = SUGGESTIONS[kind][req.channel];
         return {
           agentKind: kind, channel: req.channel, subject, body,
@@ -172,18 +162,17 @@ export function createDemoTemplates(ctx: DemoTemplateContext): TemplatedKindsApi
         };
       });
     },
-    startKindRun: (rawKind, opts) => withKind(
+    startKindRun: (rawKind: C.TemplatedKind, opts: WriteOptions) => withKind(
       "agent.kind.run.start", rawKind, {}, opts, C.startFollowUpRunRequestSchema, (kind): KindRunDetail => {
-        const now = ctx.now(), at = now.toISOString(), stopReason = blockedBy(kinds[kind], now);
-        return {
-          id: ctx.newId(), agent: kind, requestedBy: ctx.actor().userId, startedAt: at, finishedAt: at,
-          status: stopReason ? "stopped" : "completed", stopReason, considered: 0, drafted: 0, skipped: 0, decisions: [],
-        };
+        const now = ctx.now(), at = now.toISOString();
+        return { ...S.makeRun(ctx.newId(), kind, ctx.actor().userId, at, at, blockedBy(kinds[kind], now)), decisions: [] };
       }),
-    setTemplateSuggestions(v) { suggestionsOn = v; },
-    hasUsableApproval: (kind) => view(kind).revisions.some((r) => r.current && r.approved),
-    seedWording(kind, draft) { if (kinds[kind].revisions.length > 0) return null; writeRevision(kind, draft); return TEMPLATE_IDS[kind]; },
-    writeTemplateElsewhere(kind, body = "Hi {customer_first_name}, see you soon at {business_name}.") {
+    setTemplateSuggestions(v: boolean) { suggestionsOn = v; },
+    hasUsableApproval: (kind: C.TemplatedKind) => view(kind).revisions.some((r) => r.current && r.approved),
+    seedWording(
+      kind: C.TemplatedKind, draft: { channel: C.DeliveryChannel; subject: string | null; body: string; timingHours: number },
+    ) { if (kinds[kind].revisions.length > 0) return null; writeRevision(kind, draft); return TEMPLATE_IDS[kind]; },
+    writeTemplateElsewhere(kind: C.TemplatedKind, body = "Hi {customer_first_name}, see you soon at {business_name}.") {
       const cur = currentOf(kinds[kind]);
       writeRevision(kind, {
         channel: cur?.channel ?? "email", subject: cur ? cur.subject : "A note from {business_name}",

@@ -5,11 +5,11 @@ const STATIC_DIRS = [new URL("./static/", import.meta.url), new URL("../../stati
 const read = (name: string) =>
   readFileSync(new URL(name, STATIC_DIRS.find((d) => existsSync(new URL(name, d))) ?? STATIC_DIRS[1]!), "utf8");
 
-export const BOOKING_PAGE_CSP = [
+const BOOKING_PAGE_CSP = [
   "default-src 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'",
   "img-src 'self' data:", "form-action 'none'", "base-uri 'none'", "frame-ancestors *",
 ].join("; ");
-export const MANAGE_PAGE_CSP = BOOKING_PAGE_CSP.replace("frame-ancestors *", "frame-ancestors 'none'");
+const MANAGE_PAGE_CSP = BOOKING_PAGE_CSP.replace("frame-ancestors *", "frame-ancestors 'none'");
 
 export function bookerAssets() {
   const common = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };

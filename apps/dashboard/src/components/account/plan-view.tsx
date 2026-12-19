@@ -16,7 +16,7 @@ import { plural } from "@/lib/plural";
 import { browserZone, PLAN_WATCH_MS, usePlan } from "@/lib/queries";
 import { formatDay } from "@/lib/time";
 import { formatMoney, formatNumber } from "@/lib/utils";
-import { NoticeStrip, useIntentMutation } from "./shared";
+import { ActionButton, NoticeStrip, useIntentMutation } from "./shared";
 
 const day = (instant: string, zone: string) => formatDay(instant, zone, "long");
 export const price = (cents: number) => formatMoney(cents / 100, "USD");
@@ -30,7 +30,6 @@ export const PLAN_BADGE = {
   incomplete: { label: "Waiting for payment", tone: "warn" }, incomplete_expired: { label: "Payment not finished", tone: "neutral" },
   paused: { label: "Paused", tone: "neutral" },
 } as const satisfies Record<PlanStatus, { label: string; tone: Tone }>;
-
 const HOLDS_PLAN: ReadonlySet<PlanStatus> = new Set(["trialing", "active", "past_due"]);
 const OFF_WORDS: Record<PlanFeatureOffReason, string> = {
   read_only: "paused until the plan is paid", not_running: "not running right now", paused: "paused by support",
@@ -40,9 +39,12 @@ const OFF_WORDS: Record<PlanFeatureOffReason, string> = {
 };
 const CHECKOUT_ERRORS: Record<string, string> = {
   checkout_open: "A checkout is already open. Finish it, or wait an hour and start again.",
-  plan_exists: "You already have a plan. Change it in billing.",
-  billing_provider: "Your plan is billed through Shopify.",
+  plan_exists: "You already have a plan. Change it in billing.", billing_provider: "Your plan is billed through Shopify.",
 };
+const INTERVAL_OPTS = [{ value: "month", label: "Monthly" }, { value: "year", label: "Yearly, 2 months free" }] as const;
+const BILLING_BAR = "flex flex-col gap-3 rounded-md p-4 text-sm sm:flex-row sm:items-center sm:justify-between";
+const go = (url: string) => { window.location.assign(url); };
+const checkoutMessage = (error: unknown) => (error instanceof ApiError ? CHECKOUT_ERRORS[error.reason ?? ""] : undefined);
 
 export function planDateLine(plan: BillingPlan, zone: string): string | null {
   if (plan.status === "trialing" && plan.trialEnd) return `Trial ends ${day(plan.trialEnd, zone)}. Your card is charged then.`;
@@ -50,34 +52,28 @@ export function planDateLine(plan: BillingPlan, zone: string): string | null {
   const end = day(plan.currentPeriodEnd, zone);
   return plan.cancelAtPeriodEnd ? `Ends ${end}. Nothing more is charged.` : `Renews ${end}`;
 }
-
 export function grantSummary(plan: BillingPlan, zone: string): { name: string; endLine: string | null } | null {
   const g = plan.grant;
   if (!g) return null;
   const name = plan.catalog.find((o) => o.plan === g.plan)?.name ?? g.plan;
   return { name, endLine: g.grantedUntil ? `Included until ${day(g.grantedUntil, zone)}.` : null };
 }
-
 export const onFreeFallback = (plan: BillingPlan, now = Date.now()) =>
   plan.freeTier === true && !plan.grant && plan.readOnlyAfter !== null && new Date(plan.readOnlyAfter).getTime() <= now;
 
 export function billingNotice(plan: BillingPlan, zone: string, now = Date.now()): { tone: "warn" | "danger"; text: string } | null {
   const after = plan.freeTier ? "the business moves to the free allowances" : "the business turns read-only";
-  if (plan.readOnly) {
-    return {
-      tone: "danger",
-      text: "Your business is read-only: you can see everything, but nothing new is sent or saved. " +
-        "Fix billing or choose a plan to turn it back on.",
-    };
-  }
-  if (plan.paymentFailedAt && plan.readOnlyAfter) {
-    return {
-      tone: "warn",
-      text: onFreeFallback(plan, now)
-        ? "Your last payment failed, so the business now has the free allowances. Update your card to return to your plan."
-        : `Your last payment failed. Update your card by ${day(plan.readOnlyAfter, zone)}, or ${after}.`,
-    };
-  }
+  if (plan.readOnly) return {
+    tone: "danger",
+    text: "Your business is read-only: you can see everything, but nothing new is sent or saved. " +
+      "Fix billing or choose a plan to turn it back on.",
+  };
+  if (plan.paymentFailedAt && plan.readOnlyAfter) return {
+    tone: "warn",
+    text: onFreeFallback(plan, now)
+      ? "Your last payment failed, so the business now has the free allowances. Update your card to return to your plan."
+      : `Your last payment failed. Update your card by ${day(plan.readOnlyAfter, zone)}, or ${after}.`,
+  };
   if (plan.readOnlyAfter && !HOLDS_PLAN.has(plan.status)) {
     if (plan.freeTier && new Date(plan.readOnlyAfter).getTime() <= now) return null;
     const tail = plan.freeTier ? after : "the business is read-only";
@@ -85,76 +81,58 @@ export function billingNotice(plan: BillingPlan, zone: string, now = Date.now())
   }
   return null;
 }
-
 export const featureLines = (features: readonly PlanFeature[] | undefined) => (features ?? []).map((f) => ({
-  text: f.state === "included" ? f.label : `${f.label}: ${OFF_WORDS[f.offReason ?? "disabled"]}`,
-  on: f.state === "included",
+  text: f.state === "included" ? f.label : `${f.label}: ${OFF_WORDS[f.offReason ?? "disabled"]}`, on: f.state === "included",
 }));
-
 export const planFeaturesFresh = (r: {
   isFetchedAfterMount: boolean; fetchStatus: "fetching" | "paused" | "idle"; isRefetchError: boolean;
 }) => (r.isFetchedAfterMount || r.fetchStatus === "idle") && r.fetchStatus !== "paused" && !r.isRefetchError;
 
-const PlanLines = ({ limits, features, className = "space-y-2" }: {
-  limits: NonNullable<BillingPlan["limits"]>; features: readonly PlanFeature[] | undefined; className?: string;
-}) => (
-  <ul className={className}>
-    {[
-      plural(limits.seats, "team seat", "team seats"),
-      plural(limits.managedConnections, "managed connection", "managed connections"),
-      limits.automationTokens > 0 ? plural(limits.automationTokens, "automation token", "automation tokens") : "No automation tokens",
-      `${formatNumber(limits.emailsPerMonth)} emails a month`,
-    ].map((item) => (
-      <li key={item} className="flex items-center gap-2 text-sm text-fg-2">
-        <Check size={16} aria-hidden className="text-success" />{item}
-      </li>
-    ))}
-    {featureLines(features).map((l) => (
-      <li key={l.text} data-feature-state={l.on ? "included" : "off"}
-        className={`flex items-center gap-2 text-sm ${l.on ? "text-fg-2" : "text-muted"}`}>
-        {l.on ? <Check size={16} aria-hidden className="text-success" /> : <Minus size={16} aria-hidden />}{l.text}
-      </li>
-    ))}
-  </ul>
-);
-
-const PlanCard = ({ id, title, badges, head, limits, features, linesCls, footer }: {
-  id: string; title: string; badges?: ReactNode; head?: ReactNode;
-  limits?: NonNullable<BillingPlan["limits"]> | null; features?: readonly PlanFeature[] | undefined;
-  linesCls?: string; footer?: ReactNode;
+const PlanCard = ({ id, title, badges, head, limits, features, linesCls = "space-y-2", footer }: {
+  id: string; title: string; badges?: ReactNode; head?: ReactNode; limits?: NonNullable<BillingPlan["limits"]> | null;
+  features?: readonly PlanFeature[] | undefined; linesCls?: string; footer?: ReactNode;
 }) => (
   <Card aria-labelledby={id}>
     <CardHeader><div>
-      <div className="flex flex-wrap items-center gap-2"><CardTitle id={id}>{title}</CardTitle>{badges}</div>
-      {head}
+      <div className="flex flex-wrap items-center gap-2"><CardTitle id={id}>{title}</CardTitle>{badges}</div>{head}
     </div></CardHeader>
-    {limits ? <PlanLines limits={limits} features={features} {...(linesCls ? { className: linesCls } : {})} /> : null}
-    {footer}
+    {limits ? (
+      <ul className={linesCls}>
+        {[
+          ...[
+            plural(limits.seats, "team seat", "team seats"),
+            plural(limits.managedConnections, "managed connection", "managed connections"),
+            limits.automationTokens > 0 ? plural(limits.automationTokens, "automation token", "automation tokens") : "No automation tokens",
+            `${formatNumber(limits.emailsPerMonth)} emails a month`,
+          ].map((text) => ({ text, on: true, attr: false })),
+          ...featureLines(features).map((l) => ({ ...l, attr: true })),
+        ].map((l) => (
+          <li key={l.text} data-feature-state={l.attr ? (l.on ? "included" : "off") : undefined}
+            className={`flex items-center gap-2 text-sm ${l.on ? "text-fg-2" : "text-muted"}`}>
+            {l.on ? <Check size={16} aria-hidden className="text-success" /> : <Minus size={16} aria-hidden />}{l.text}
+          </li>
+        ))}
+      </ul>
+    ) : null}{footer}
   </Card>
 );
-
 const PriceLine = ({ cents, interval, size = "text-2xl" }: { cents: number; interval: PlanInterval | null | undefined; size?: string }) => (
   <p className="mt-2">
     <span className={`tabular ${size} font-extrabold tracking-display text-fg`}>{price(cents)}</span>
     <span className="text-sm text-muted">{interval === "year" ? " a year" : " a month"}</span>
   </p>
 );
-
 const ShopifyManage = ({ url }: { url: string | null }) => url
   ? <Button variant="secondary" asChild><a href={url} target="_top" rel="noopener noreferrer">Manage billing in Shopify</a></Button>
   : <p className="text-sm text-fg-2">{SHOPIFY_ADMIN_HINT}</p>;
 
-const go = (url: string) => { window.location.assign(url); };
-const checkoutMessage = (error: unknown) => (error instanceof ApiError ? CHECKOUT_ERRORS[error.reason ?? ""] : undefined);
-
 export function PlanView() {
   const api = useApi();
   const [returned, setReturned] = useState<"success" | "cancelled" | "shopify" | null>(null);
-  const [watchUntil, setWatchUntil] = useState<number | undefined>(undefined);
-  const [watching, setWatching] = useState(false);
-  const [firstShape, setFirstShape] = useState<string | null>(null);
-  const [interval, setInterval] = useState<PlanInterval>("month");
-  const [extra, setExtra] = useState(0);
+  const [[watchUntil, setWatchUntil], [watching, setWatching]] = [useState<number | undefined>(undefined), useState(false)];
+  const [[firstShape, setFirstShape], [interval, setInterval], [extra, setExtra]] = [
+    useState<string | null>(null), useState<PlanInterval>("month"), useState(0),
+  ];
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
@@ -191,17 +169,15 @@ export function PlanView() {
   if (plan.isError) return <>{header}<ErrorNote error={plan.error} retry={() => plan.refetch()} /></>;
 
   const data = plan.data;
-  const holds = HOLDS_PLAN.has(data.status);
+  const [holds, zone] = [HOLDS_PLAN.has(data.status), browserZone()];
   const settled = returned === "success" ? holds
     : returned === "shopify" ? !watching || (firstShape !== null && shape !== firstShape) : false;
-  const fresh = planFeaturesFresh(plan);
-  const shown = (f: readonly PlanFeature[] | undefined) => (fresh ? f : undefined);
-  const zone = browserZone();
+  const shown = (f: readonly PlanFeature[] | undefined) => (planFeaturesFresh(plan) ? f : undefined);
   const granted = grantSummary(data, zone);
   const notice = granted ? null : billingNotice(data, zone);
-  const current = data.plan ? data.catalog.find((o) => o.plan === data.plan) : undefined;
-  const shopify = data.billingProvider === "shopify";
-  const dateLine = planDateLine(data, zone);
+  const [current, shopify, dateLine] = [
+    data.plan ? data.catalog.find((o) => o.plan === data.plan) : undefined, data.billingProvider === "shopify", planDateLine(data, zone),
+  ];
 
   return (
     <>
@@ -218,13 +194,12 @@ export function PlanView() {
           <p role="status" className="rounded-md bg-tray p-4 text-sm text-fg-2">Checkout was cancelled. Nothing was charged.</p>
         ) : null}
         {notice ? (
-          <div role="alert" className={`flex flex-col gap-3 rounded-md p-4 text-sm sm:flex-row sm:items-center sm:justify-between ${
-            notice.tone === "danger" ? "bg-danger-tint text-danger" : "bg-warn-tint text-warn"}`}>
+          <div role="alert"
+            className={`${BILLING_BAR} ${notice.tone === "danger" ? "bg-danger-tint text-danger" : "bg-warn-tint text-warn"}`}>
             <p className="flex items-start gap-3"><WarningCircle size={20} aria-hidden className="mt-px shrink-0" />{notice.text}</p>
             {data.portalEnabled ? (
-              <Button variant="secondary" onClick={() => portal.mutate()} disabled={portal.isPending} aria-busy={portal.isPending}>
-                Fix billing
-              </Button>
+              <ActionButton variant="secondary" busy={portal.isPending} label="Fix billing" busyLabel="Fix billing"
+                onClick={() => portal.mutate()} />
             ) : shopify && data.shopifyManageUrl ? <ShopifyManage url={data.shopifyManageUrl} /> : null}
           </div>
         ) : null}
@@ -270,8 +245,9 @@ export function PlanView() {
                       Change your card, see invoices, switch plans or cancel on Stripe&apos;s secure page.
                     </p>
                     {portal.isError ? <ErrorNote error={portal.error} /> : null}
-                    <Button variant="secondary" onClick={() => portal.mutate()} disabled={!data.portalEnabled || portal.isPending}
-                      aria-busy={portal.isPending} aria-describedby={data.portalEnabled ? undefined : "portal-off"}>Manage billing</Button>
+                    <ActionButton variant="secondary" busy={portal.isPending} disabled={!data.portalEnabled || portal.isPending}
+                      label="Manage billing" busyLabel="Manage billing" aria-describedby={data.portalEnabled ? undefined : "portal-off"}
+                      onClick={() => portal.mutate()} />
                     {data.portalEnabled ? null : <DisabledReason id="portal-off">Billing is not available here yet.</DisabledReason>}
                   </>
                 )}
@@ -289,8 +265,7 @@ export function PlanView() {
             ) : null}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 id="choose-title" className="text-lg font-bold">Choose a plan</h2>
-              <Segmented label="Billing period" value={interval} onChange={setInterval}
-                options={[{ value: "month", label: "Monthly" }, { value: "year", label: "Yearly, 2 months free" }]} />
+              <Segmented label="Billing period" value={interval} onChange={setInterval} options={INTERVAL_OPTS} />
             </div>
             {data.trialAvailable ? (
               <p className="text-sm text-muted">
@@ -298,7 +273,7 @@ export function PlanView() {
               </p>
             ) : null}
             {shopify ? (
-              <div className="flex flex-col gap-3 rounded-md bg-tray p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className={`${BILLING_BAR} bg-tray`}>
                 <p className="text-sm text-fg-2">Your business is billed through Shopify. Choose your plan on Shopify&apos;s plan page.</p>
                 <ShopifyManage url={data.shopifyManageUrl} />
               </div>
@@ -316,11 +291,10 @@ export function PlanView() {
                     </>}
                     limits={offer.limits} features={shown(offer.features)} linesCls="mb-4 space-y-2"
                     footer={shopify ? null : (
-                      <Button className="w-full" onClick={() => checkout.mutate(offer.plan)}
-                        disabled={!data.checkoutEnabled || checkout.isPending} aria-busy={busy}
-                        aria-describedby={data.checkoutEnabled ? undefined : "checkout-off"}>
-                        {busy ? "Opening Stripe…" : `Choose ${offer.name}`}
-                      </Button>
+                      <ActionButton className="w-full" busy={busy} disabled={!data.checkoutEnabled || checkout.isPending}
+                        label={`Choose ${offer.name}`} busyLabel="Opening Stripe…"
+                        aria-describedby={data.checkoutEnabled ? undefined : "checkout-off"}
+                        onClick={() => checkout.mutate(offer.plan)} />
                     )} />
                 );
               })}

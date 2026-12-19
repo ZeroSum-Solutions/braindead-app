@@ -1,6 +1,6 @@
 import { shopDomainSchema, type Permission } from "@zs/contracts";
 import {
-  isApiError, type CancelManagedConnectResult, type ManagedConnectionsApi, type ManagedConnectOutcome, type ManagedConnection,
+  isApiError, type CancelManagedConnectResult, type ManagedConnectOutcome, type ManagedConnection, type ZsApi,
 } from "./api";
 import {
   buildConfirmErrorNotice, buildConnectErrorMessage, buildReturnNotice,
@@ -36,14 +36,10 @@ export const RECONNECT_NATIVE_NEXT =
   "Then you get a code here. Install ZS Business Connections from the Shopify App Store, " +
   "open it in your Shopify admin and enter the code there.";
 export const RECONNECT_NATIVE_CONFIRM = "You confirm the store here when it has entered the code.";
-export const STATUS_POLLS = 5;
-export const STATUS_POLL_MS = 2_000;
-export const RECONNECT_POLLS = 15;
-export const RECONNECT_POLL_MS = 2_000;
-const UNKNOWN_RETURN = "Shopify could not be connected. Try again from this page.";
-const ALREADY_CONNECTED = "This store is already connected.";
-const PENDING_KEY = "zs-managed-pending";
-const PENDING_REMEMBER_MS = 10 * 60_000;
+export const STATUS_POLLS = 5, STATUS_POLL_MS = 2_000;
+const RECONNECT_POLLS = 15, RECONNECT_POLL_MS = 2_000;
+const UNKNOWN_RETURN = "Shopify could not be connected. Try again from this page.", ALREADY_CONNECTED = "This store is already connected.";
+const PENDING_KEY = "zs-managed-pending", PENDING_REMEMBER_MS = 10 * 60_000;
 
 export const RETURN_REASONS: Readonly<Record<string, string>> = {
   invalid_attempt: "That connect link expired or is not valid. Try again from this page.",
@@ -57,7 +53,7 @@ export const RETURN_REASONS: Readonly<Record<string, string>> = {
   provider_unavailable: "We could not reach Shopify to finish connecting. Try again in a minute.",
   unavailable: "We could not reach the server to finish connecting. Try again in a minute.",
 };
-export const REAUTHORIZE_MESSAGES = {
+const REAUTHORIZE_MESSAGES = {
   provider_status: "Shopify says the connection needs approval again.",
   auth_error: "Shopify no longer accepts the saved access.",
 } as const;
@@ -85,7 +81,7 @@ export const connectErrorMessage = (error: unknown) => buildConnectErrorMessage(
 });
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-export interface PollOptions { stopped?: () => boolean; sleep?: (ms: number) => Promise<void>; polls?: number; delayMs?: number }
+interface PollOptions { stopped?: () => boolean; sleep?: (ms: number) => Promise<void>; polls?: number; delayMs?: number }
 export async function pollConnectStatus(
   check: () => Promise<ManagedConnectOutcome>,
   { stopped = () => false, sleep = defaultSleep, polls = STATUS_POLLS, delayMs = STATUS_POLL_MS }: PollOptions = {},
@@ -103,14 +99,12 @@ export async function pollConnectStatus(
 type PendingStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const tryStore = <T>(fn: () => T, fallback: T): T => { try { return fn(); } catch { return fallback; } };
 export const pendingStorage = (): PendingStorage | undefined => tryStore(() => globalThis.sessionStorage, undefined);
-export const rememberPending = (s: PendingStorage | undefined, now: number) => {
+export const rememberPending = (s: PendingStorage | undefined, now: number) =>
   tryStore(() => s?.setItem(PENDING_KEY, String(now + PENDING_REMEMBER_MS)), undefined);
-};
 export const pendingRemembered = (s: PendingStorage | undefined, now: number) => tryStore(() => {
-  const until = Number(s?.getItem(PENDING_KEY));
-  return Number.isFinite(until) && until > now;
+  const until = Number(s?.getItem(PENDING_KEY)); return Number.isFinite(until) && until > now;
 }, false);
-export const forgetPending = (s: PendingStorage | undefined) => { tryStore(() => s?.removeItem(PENDING_KEY), undefined); };
+export const forgetPending = (s: PendingStorage | undefined) => tryStore(() => s?.removeItem(PENDING_KEY), undefined);
 
 export class DisconnectPendingError extends Error {
   constructor() { super(RECONNECT_STILL_DISCONNECTING); this.name = "DisconnectPendingError"; }
@@ -127,7 +121,7 @@ export async function waitUntilDisconnected(
   throw new DisconnectPendingError();
 }
 export async function disconnectForNativeInstall(
-  api: Pick<ManagedConnectionsApi, "disconnectManagedConnection" | "listManagedConnections">,
+  api: Pick<ZsApi, "disconnectManagedConnection" | "listManagedConnections">,
   connection: Pick<ManagedConnection, "id">, idempotencyKey: string,
   wait: Pick<PollOptions, "sleep" | "polls" | "delayMs"> = {},
 ): Promise<void> {
@@ -135,7 +129,7 @@ export async function disconnectForNativeInstall(
   if (result.status !== "disconnected") await waitUntilDisconnected(connection.id, () => api.listManagedConnections(), wait);
 }
 export async function reconnectStore(
-  api: Pick<ManagedConnectionsApi, "disconnectManagedConnection" | "listManagedConnections" | "startManagedConnect">,
+  api: Pick<ZsApi, "disconnectManagedConnection" | "listManagedConnections" | "startManagedConnect">,
   connection: Pick<ManagedConnection, "id" | "toolkit" | "accountDomain">, idempotencyKey: string,
   wait: Pick<PollOptions, "sleep" | "polls" | "delayMs"> = {},
 ): Promise<{ authorizeUrl: string }> {
@@ -160,10 +154,9 @@ export const reauthorizeMessage = (reason: ManagedConnection["reauthorizeReason"
   `${reason !== null ? REAUTHORIZE_MESSAGES[reason] : "Shopify access ended."} ` +
   "Agents cannot read this store's orders until you reconnect or disconnect it.";
 
-export type ReconnectPath = "composio" | "native_install" | "reopen" | "none";
 export function reconnectPath(
   connection: Pick<ManagedConnection, "tier">, state: "native" | "off" | "unknown" | "pending",
-): ReconnectPath {
+): "composio" | "native_install" | "reopen" | "none" {
   if (state === "unknown" || state === "pending") return "none";
   if (connection.tier === "native") return "reopen";
   return state === "off" ? "composio" : connection.tier === "composio" ? "native_install" : "reopen";

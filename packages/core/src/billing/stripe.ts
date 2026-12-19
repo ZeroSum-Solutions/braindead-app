@@ -2,50 +2,41 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { DatabaseUnavailable, type ScopedDatabase } from "@zs/db";
+import { tryJson } from "../common.js";
 import {
-  type FetchLike, formEncode, formatIssues, httpsUrl, mapEnvFields, parseEnvSection, parseSessionAnswer,
+  defaultFetch, type FetchLike, formEncode, httpsUrl, parseCfg, parseConfigEnv, parseSessionAnswer,
   readLimited, stripeAuthShape, stripePost, StripeRequestFailed,
 } from "./shared.js";
 
 export { readLimited, StripeRequestFailed };
-export const STRIPE_DEFAULT_BASE_URL = "https://api.stripe.com";
-export const STRIPE_WEBHOOK_TOLERANCE_MS = 5 * 60 * 1000;
+export const [STRIPE_DEFAULT_BASE_URL, STRIPE_WEBHOOK_TOLERANCE_MS] = ["https://api.stripe.com", 5 * 60 * 1000] as const;
 
 export const stripeConfigSchema = z.strictObject({
-  ...stripeAuthShape(),
-  successUrl: httpsUrl("successUrl"), cancelUrl: httpsUrl("cancelUrl"),
+  ...stripeAuthShape(), successUrl: httpsUrl("successUrl"), cancelUrl: httpsUrl("cancelUrl"),
   currency: z.string().regex(/^[a-z]{3}$/).default("usd"),
-  minTopUp: z.number().int().positive().default(500),
-  maxTopUp: z.number().int().positive().max(100_000_000).default(50_000),
+  minTopUp: z.number().int().positive().default(500), maxTopUp: z.number().int().positive().max(100_000_000).default(50_000),
   productName: z.string().min(1).max(100).default("Message credit"),
 }).refine((c) => c.minTopUp <= c.maxTopUp, "minTopUp must not exceed maxTopUp");
 export type StripeConfig = z.input<typeof stripeConfigSchema>;
 export type ParsedStripeConfig = z.infer<typeof stripeConfigSchema>;
-
 export interface CheckoutSessionRequest {
   readonly tenantId: string; readonly topupId: string; readonly amount: number; readonly currency: string;
   readonly successUrl: string; readonly cancelUrl: string; readonly productName: string; readonly expiresAt: number;
 }
 export const checkoutSessionForm = (r: CheckoutSessionRequest): string => formEncode([
-  ["mode", "payment"], ["line_items[0][quantity]", 1],
-  ["line_items[0][price_data][currency]", r.currency],
-  ["line_items[0][price_data][unit_amount]", r.amount],
-  ["line_items[0][price_data][product_data][name]", r.productName],
+  ["mode", "payment"], ["line_items[0][quantity]", 1], ["line_items[0][price_data][currency]", r.currency],
+  ["line_items[0][price_data][unit_amount]", r.amount], ["line_items[0][price_data][product_data][name]", r.productName],
   ["success_url", r.successUrl], ["cancel_url", r.cancelUrl], ["client_reference_id", r.topupId],
   ["metadata[zs_tenant]", r.tenantId], ["metadata[zs_topup]", r.topupId],
   ["payment_intent_data[metadata][zs_tenant]", r.tenantId], ["payment_intent_data[metadata][zs_topup]", r.topupId],
   ["expires_at", r.expiresAt],
 ]);
-
 export interface StripeClient {
   readonly config: ParsedStripeConfig;
   createCheckoutSession(r: CheckoutSessionRequest, o: { readonly signal?: AbortSignal }): Promise<{ id: string; url: string }>;
 }
 export function createStripeClient(deps: { readonly config: StripeConfig; readonly fetch?: FetchLike }): StripeClient {
-  const parsed = stripeConfigSchema.safeParse(deps.config);
-  if (!parsed.success) throw new Error(`Invalid Stripe config: ${formatIssues(parsed.error.issues)}`);
-  const config = parsed.data;
-  const doFetch: FetchLike = deps.fetch ?? ((input, init) => fetch(input, init));
+  const [config, doFetch] = [parseCfg(stripeConfigSchema, deps.config, "Invalid Stripe config"), deps.fetch ?? defaultFetch];
   return {
     config,
     createCheckoutSession: async (r, o) => parseSessionAnswer(
@@ -92,10 +83,10 @@ export function verifyStripeWebhook(input: {
   if (!given.some((tag) => expected.some((cand) => timingSafeEqual(tag, cand)))) return { ok: false, reason: "bad_signature" };
   if (Math.abs(input.now.getTime() - Number(ts) * 1000) > (input.toleranceMs ?? STRIPE_WEBHOOK_TOLERANCE_MS))
     return { ok: false, reason: "stale" };
-  let payload: unknown;
-  try { payload = JSON.parse(Buffer.from(input.body).toString("utf8")); } catch { return { ok: false, reason: "bad_event" }; }
-  const ev = stripeEventSchema.safeParse(payload);
-  return ev.success ? { ok: true, event: ev.data, payload } : { ok: false, reason: "bad_event" };
+  const parsed = tryJson(Buffer.from(input.body).toString("utf8"));
+  if (!parsed.ok) return { ok: false, reason: "bad_event" };
+  const ev = stripeEventSchema.safeParse(parsed.value);
+  return ev.success ? { ok: true, event: ev.data, payload: parsed.value } : { ok: false, reason: "bad_event" };
 }
 
 /** S-3: records one verified Stripe event (runtime role: insert-only, idempotent). */
@@ -103,11 +94,9 @@ export async function recordStripeEvent(
   db: ScopedDatabase, input: { readonly event: StripeEvent; readonly payload: unknown; readonly now: Date },
 ): Promise<{ stored: boolean }> {
   if (!db.platform) throw new DatabaseUnavailable("connect");
-  return db.platform(async (tx) => ({
-    stored: (await tx.query(
-      "INSERT INTO stripe_events (id, type, payload, received_at, next_attempt_at) VALUES ($1,$2,$3::jsonb,$4,$4) ON CONFLICT DO NOTHING",
-      [input.event.id, input.event.type, JSON.stringify(input.payload), input.now])).rowCount === 1,
-  }));
+  return db.platform(async (tx) => ({ stored: (await tx.query(
+    "INSERT INTO stripe_events (id, type, payload, received_at, next_attempt_at) VALUES ($1,$2,$3::jsonb,$4,$4) ON CONFLICT DO NOTHING",
+    [input.event.id, input.event.type, JSON.stringify(input.payload), input.now])).rowCount === 1 }));
 }
 
 const optInt = z.coerce.number().int().positive().optional();
@@ -121,34 +110,23 @@ const stripeEnvSchema = z.object({
   STRIPE_API_VERSION: z.string().optional(), STRIPE_BASE_URL: z.string().optional(),
 });
 const STRIPE_VARS: Readonly<Record<string, string>> = {
-  secretKey: "STRIPE_SECRET_KEY", successUrl: "STRIPE_SUCCESS_URL", cancelUrl: "STRIPE_CANCEL_URL",
-  currency: "STRIPE_CURRENCY", minTopUp: "STRIPE_TOPUP_MIN", maxTopUp: "STRIPE_TOPUP_MAX",
-  apiVersion: "STRIPE_API_VERSION", baseUrl: "STRIPE_BASE_URL",
+  secretKey: "STRIPE_SECRET_KEY", successUrl: "STRIPE_SUCCESS_URL", cancelUrl: "STRIPE_CANCEL_URL", currency: "STRIPE_CURRENCY",
+  minTopUp: "STRIPE_TOPUP_MIN", maxTopUp: "STRIPE_TOPUP_MAX", apiVersion: "STRIPE_API_VERSION", baseUrl: "STRIPE_BASE_URL",
 };
 export interface StripeEnv {
-  readonly client: StripeConfig;
-  readonly webhook: { readonly secrets: StripeWebhookSecrets; readonly livemode: boolean };
+  readonly client: StripeConfig; readonly webhook: { readonly secrets: StripeWebhookSecrets; readonly livemode: boolean };
 }
-
 /** S-9: all-or-none STRIPE_* vars; errors name variables, never values; key mode must match livemode. */
 export function parseStripeEnv(env: Readonly<Record<string, string | undefined>>): StripeEnv | null {
-  const data = parseEnvSection(env, stripeEnvSchema);
-  if (!data) return null;
-  const client = mapEnvFields(data, STRIPE_VARS) as unknown as StripeConfig;
-  const checked = stripeConfigSchema.safeParse(client);
-  if (!checked.success) throw new Error(
-    `Invalid environment: ${formatIssues(checked.error.issues, STRIPE_VARS, "STRIPE_TOPUP_MIN, STRIPE_TOPUP_MAX")}`);
+  const out = parseConfigEnv(env, stripeEnvSchema, STRIPE_VARS, stripeConfigSchema, { empty: "STRIPE_TOPUP_MIN, STRIPE_TOPUP_MAX" });
+  if (!out) return null;
+  const { raw: client, data } = out;
   const livemode = data.STRIPE_LIVEMODE === "true";
   if (/^(sk|rk)_live_/.test(data.STRIPE_SECRET_KEY) !== livemode)
     throw new Error("Invalid environment: STRIPE_LIVEMODE does not match the mode of STRIPE_SECRET_KEY");
   return {
-    client,
-    webhook: {
-      livemode,
-      secrets: {
-        current: data.STRIPE_WEBHOOK_SECRET,
-        ...(data.STRIPE_WEBHOOK_PREVIOUS_SECRET !== undefined ? { previous: data.STRIPE_WEBHOOK_PREVIOUS_SECRET } : {}),
-      },
-    },
+    client: client as unknown as StripeConfig,
+    webhook: { livemode, secrets: { current: data.STRIPE_WEBHOOK_SECRET,
+      ...(data.STRIPE_WEBHOOK_PREVIOUS_SECRET !== undefined ? { previous: data.STRIPE_WEBHOOK_PREVIOUS_SECRET } : {}) } },
   };
 }

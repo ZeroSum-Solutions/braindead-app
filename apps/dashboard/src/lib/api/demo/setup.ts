@@ -2,12 +2,12 @@
 import * as C from "@zs/contracts";
 import type { z } from "zod";
 import { demoErrorBody, errorFromBody } from "../errors";
-import type { SetupApi, WriteOptions } from "../types";
+import type { WriteOptions } from "../types";
 import type { DemoResource } from "./seed";
 import * as S from "./shared";
 
 export interface DemoSetupControls { applyTemplateElsewhere(templateId: C.IndustryTemplateId, timeZone?: string): C.AppliedSetup }
-export interface DemoSetupContext extends S.DemoCtx {
+interface SetupCtx extends S.DemoCtx {
   profileTimeZone(): string | null; confirmTimeZone(zone: string): void; addPipeline(pipeline: C.PipelineSummary): void;
   resources: DemoResource[]; bookingPages: C.BookingPageSummary[];
   seedWording(
@@ -27,7 +27,7 @@ function zoneKnown(zone: string): boolean {
   } catch { return false; }
 }
 
-export function createDemoSetup(ctx: DemoSetupContext): SetupApi & DemoSetupControls {
+export function createDemoSetup(ctx: SetupCtx) {
   let stored: { actionId: string; result: C.TemplateApplied } | null = null;
   const pageOp = async <Sch extends z.ZodType, R>(
     op: string, pageId: string, body: unknown, schema: Sch, opts: WriteOptions,
@@ -84,10 +84,9 @@ export function createDemoSetup(ctx: DemoSetupContext): SetupApi & DemoSetupCont
       await ctx.wait();
       return { applied: appliedView(), timeZone: ctx.profileTimeZone(), templates: S.clone(PREVIEWS) };
     },
-    async applyTemplate(input) {
+    async applyTemplate(input: { templateId: string; timeZone: string }) {
       await ctx.wait();
-      const req = ctx.parse(C.applyTemplateRequestSchema, input);
-      S.requireOwner(ctx.actor);
+      const req = ctx.parse(C.applyTemplateRequestSchema, input); S.requireOwner(ctx.actor);
       if (!C.isIndustryTemplateId(req.templateId)) throw S.notFound();
       if (!zoneKnown(req.timeZone)) throw invalidZone();
       if (stored) {
@@ -97,13 +96,12 @@ export function createDemoSetup(ctx: DemoSetupContext): SetupApi & DemoSetupCont
       stored = create(C.INDUSTRY_TEMPLATES[req.templateId], req.timeZone);
       return { ...S.clone(stored), replayed: false };
     },
-    setBookingPagePublished: (pageId, published, opts) => pageOp(
+    setBookingPagePublished: (pageId: string, published: boolean, opts: WriteOptions) => pageOp(
       "booking.page.set_published", pageId, { published }, C.setBookingPagePublishedRequestSchema, opts, (page, req) => {
-        const changed = page.published !== req.published;
-        page.published = req.published;
+        const changed = page.published !== req.published; page.published = req.published;
         return { pageId, published: page.published, changed };
       }),
-    updateBookingPage: (pageId, changes, opts) => pageOp(
+    updateBookingPage: (pageId: string, changes: C.BookingPageChanges, opts: WriteOptions) => pageOp(
       "booking.page.update", pageId, { changes }, C.updateBookingPageRequestSchema, opts, (page, req) => {
         const title = req.changes.title ?? page.title;
         const description = "description" in req.changes ? req.changes.description ?? null : page.description;
@@ -111,9 +109,8 @@ export function createDemoSetup(ctx: DemoSetupContext): SetupApi & DemoSetupCont
         page.title = title; page.description = description;
         return { pageId, title, description, changed };
       }),
-    applyTemplateElsewhere(templateId, timeZone = ctx.profileTimeZone() ?? S.DEMO_ZONE) {
-      if (!stored) stored = create(C.INDUSTRY_TEMPLATES[templateId], timeZone);
-      return appliedView()!;
+    applyTemplateElsewhere(templateId: C.IndustryTemplateId, timeZone = ctx.profileTimeZone() ?? S.DEMO_ZONE) {
+      if (!stored) stored = create(C.INDUSTRY_TEMPLATES[templateId], timeZone); return appliedView()!;
     },
   };
 }

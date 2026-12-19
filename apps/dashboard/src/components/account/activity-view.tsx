@@ -16,9 +16,8 @@ import { formatDay, formatTime } from "@/lib/time";
 import { BackLink, FactList, RowIcon } from "./shared";
 
 export const ACTIVITY_OWNER_ONLY = "Only an owner can see the activity log.";
-export const ACTIVITY_DESCRIPTION =
-  "Every action in your business, who did it and how it ended. Message text and addresses stay out of this list.";
 export const receiptHref = (id: string) => `/account/activity/${encodeURIComponent(id)}`;
+const ACTOR_ICON = { agent: Robot, system: GearSix, person: UserCircle } as const;
 const ownerOnly = <EmptyState title="Owners only">{ACTIVITY_OWNER_ONLY}</EmptyState>;
 
 function useWhen() {
@@ -30,7 +29,6 @@ function useWhen() {
     return <time dateTime={at}>{formatDay(at, zone)}{then === nowYr ? "" : `, ${then}`}, {formatTime(at, zone)}</time>;
   };
 }
-
 /** Latches true on 403 so a later unrelated error never reveals stale rows. */
 function useDenied(owner: boolean, error: unknown): boolean {
   const [refused, setRefused] = useState(false);
@@ -40,11 +38,9 @@ function useDenied(owner: boolean, error: unknown): boolean {
 }
 
 export function ActivityView() {
-  const owner = useCan("reports");
+  const [owner, when] = [useCan("reports"), useWhen()];
   const log = useActionLog(owner);
-  const when = useWhen();
-  const list = useRef<HTMLUListElement>(null);
-  const focusFrom = useRef<number | null>(null);
+  const [list, focusFrom] = [useRef<HTMLUListElement>(null), useRef<number | null>(null)];
   const entries = log.data?.pages.flatMap((page) => page.items) ?? [];
   useEffect(() => {
     if (focusFrom.current === null || entries.length <= focusFrom.current) return;
@@ -53,7 +49,8 @@ export function ActivityView() {
   }, [entries.length]);
   return (
     <>
-      <PageHeader title="Activity" description={ACTIVITY_DESCRIPTION} />
+      <PageHeader title="Activity"
+        description="Every action in your business, who did it and how it ended. Message text and addresses stay out of this list." />
       {useDenied(owner, log.error) ? ownerOnly : (
         <Tray aria-labelledby="activity-list-title" aria-busy={log.isPending}>
           <TrayHeader><TrayTitle id="activity-list-title">Recent actions</TrayTitle></TrayHeader>
@@ -66,13 +63,12 @@ export function ActivityView() {
             {entries.length > 0 ? (
               <ul ref={list} className="grid grid-cols-1 gap-1.5 lg:gap-2" aria-label="Actions">
                 {entries.map((entry: ActionLogEntry) => {
-                  const Icon = entry.actor.kind === "agent" ? Robot : entry.actor.kind === "system" ? GearSix : UserCircle;
                   const approval = entry.approval ? approvalBadge(entry.approval) : null;
                   return (
                     <li key={entry.id}>
                       <Link href={receiptHref(entry.id)} data-action={entry.id} data-approval-card={entry.approval ? "" : undefined}
                         className="flex min-h-14 w-full items-center gap-3 rounded-md bg-surface p-3 text-left shadow-card">
-                        <RowIcon icon={Icon} />
+                        <RowIcon icon={ACTOR_ICON[entry.actor.kind]} />
                         <span className="min-w-0 flex-1">
                           <span className="block font-bold [overflow-wrap:anywhere] text-fg">{actionLabel(entry.actionType)}</span>
                           <span className="block text-sm text-muted">
@@ -111,9 +107,8 @@ export function ActivityView() {
 }
 
 export function ReceiptView({ id }: { id: string }) {
-  const owner = useCan("reports");
+  const [owner, when] = [useCan("reports"), useWhen()];
   const receipt = useActionReceipt(id, owner);
-  const when = useWhen();
   const denied = useDenied(owner, receipt.error);
   const entry = receipt.isError ? undefined : receipt.data;
   const record = entry ? recordHref(entry.target) : null;
@@ -124,10 +119,8 @@ export function ReceiptView({ id }: { id: string }) {
     ["When", when(entry.createdAt)],
     ["Outcome", <Badge tone="neutral">{outcomeLabel(entry.outcome)}</Badge>],
     ["Record", <>
-      {record
-        ? <Link href={record} className="text-accent-ink underline-offset-4 hover:underline">{recordLabel(entry.target.type)}</Link>
-        : recordLabel(entry.target.type)}{" "}
-      <span className="font-normal text-muted">{entry.target.id}</span>
+      {record ? <Link href={record} className="text-accent-ink underline-offset-4 hover:underline">{recordLabel(entry.target.type)}</Link>
+        : recordLabel(entry.target.type)}{" "}<span className="font-normal text-muted">{entry.target.id}</span>
     </>],
     ["Approval", entry.approval ? (
       <span className="flex flex-wrap items-center gap-2">

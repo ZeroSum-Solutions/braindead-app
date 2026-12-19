@@ -2,6 +2,7 @@
 import process from "node:process";
 import { assignVoiceNumber, defaultDisclosure } from "@zs/core";
 import { asService } from "@zs/db";
+import { defined } from "../delivery/worker-kit.js";
 import { parseVoiceNumberArgs, VOICE_NUMBER_USAGE } from "../voice-number.js";
 import { requireCliPool } from "./cli-kit.js";
 
@@ -25,12 +26,9 @@ try {
       }
     }
     return assignVoiceNumber(tx, {
-      tenantId: args.tenantId, forwardTo: args.forwardTo,
-      ...(args.ringSeconds === undefined ? {} : { ringSeconds: args.ringSeconds }),
-      ...(args.textbackEnabled === undefined ? {} : { textbackEnabled: args.textbackEnabled }),
-      ...(args.bookingUrl === undefined ? {} : { bookingUrl: args.bookingUrl }),
+      tenantId: args.tenantId, forwardTo: args.forwardTo, now: new Date(),
+      ...defined({ ringSeconds: args.ringSeconds, textbackEnabled: args.textbackEnabled, bookingUrl: args.bookingUrl }),
       ...(disclosure ? { disclosure } : version === undefined ? {} : { disclosureVersion: version }),
-      now: new Date(),
     });
   });
   console.log(result === null

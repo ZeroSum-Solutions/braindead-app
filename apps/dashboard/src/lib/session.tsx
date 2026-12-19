@@ -68,43 +68,33 @@ async function fetchSession(): Promise<Session> {
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const { mode, demo } = useApiRuntime();
-  const queryClient = useQueryClient();
+  const { mode, demo } = useApiRuntime(), queryClient = useQueryClient();
   const [session, setSession] = useState<Session>(mode === "demo" ? demoSession(demo) : { status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [renamed, setRenamed] = useState<{ tenantId: string; name: string } | null>(null);
   const signingOut = useRef(false);
 
-  useEffect(() => {
-    if (mode !== "demo" || !demo) return;
-    return demo.onActorChange(() => setSession((c) => (c.status === "signed_in" ? demoSession(demo) : c)));
-  }, [mode, demo]);
+  useEffect(() => mode === "demo" && demo
+    ? demo.onActorChange(() => setSession((c) => (c.status === "signed_in" ? demoSession(demo) : c))) : undefined, [mode, demo]);
   useEffect(() => {
     if (mode === "demo") return;
     let live = true;
     void fetchSession().then((next) => { if (live) setSession((c) => (isEnded(c) ? c : next)); });
     return () => { live = false; };
   }, [mode, attempt]);
-
   const signOut = useCallback((reason: "expired" | "signed_out") => {
-    if (mode === "demo" || reason === "expired") {
-      // Never override an in-flight manual sign-out waiting for server confirmation.
-      setSession((c) => (isEnded(c) ? c : { status: "signed_out", reason }));
-      return;
-    }
+    // Never override an in-flight manual sign-out waiting for server confirmation.
+    if (mode === "demo" || reason === "expired") { setSession((c) => (isEnded(c) ? c : { status: "signed_out", reason })); return; }
     if (signingOut.current) return;
-    signingOut.current = true;
-    setSession({ status: "signing_out", failed: false });
+    signingOut.current = true; setSession({ status: "signing_out", failed: false });
     void requestSignOut().then((ended) => {
       signingOut.current = false;
       setSession(ended ? { status: "signed_out", reason: "signed_out" } : { status: "signing_out", failed: true });
     });
   }, [mode]);
-
   useEffect(() => {
     const sub = (ev: { type: string; action?: { type: string; error?: unknown } }) => {
-      if (ev.type === "updated" && ev.action?.type === "error" && isApiError(ev.action.error) && ev.action.error.kind === "unauthorized")
-        signOut("expired");
+      if (ev.type === "updated" && ev.action?.type === "error" && isApiError(ev.action.error, "unauthorized")) signOut("expired");
     };
     const off = [queryClient.getQueryCache().subscribe(sub), queryClient.getMutationCache().subscribe(sub)];
     return () => off.forEach((fn) => fn());
@@ -112,8 +102,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   useEffect(() => { if (isEnded(session)) { void queryClient.cancelQueries(); queryClient.clear(); } }, [session, queryClient]);
   useEffect(() => {
     if (mode !== "demo") return;
-    window.__zsQueryClient = queryClient;
-    return () => { delete window.__zsQueryClient; };
+    window.__zsQueryClient = queryClient; return () => { delete window.__zsQueryClient; };
   }, [mode, queryClient]);
 
   const retry = useCallback(() => { setSession({ status: "loading" }); setAttempt((n) => n + 1); }, []);
@@ -121,10 +110,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (c.status === "signed_in") setRenamed({ tenantId: c.tenantId, name });
     return c;
   }), []);
-  const shown = useMemo<Session>(
-    () => (session.status === "signed_in" && renamed?.tenantId === session.tenantId ? { ...session, businessName: renamed.name } : session),
-    [session, renamed],
-  );
+  const shown = useMemo<Session>(() =>
+    session.status === "signed_in" && renamed?.tenantId === session.tenantId ? { ...session, businessName: renamed.name } : session,
+  [session, renamed]);
   const value = useMemo(() => ({ session: shown, signOut, retry, setBusinessName }), [shown, signOut, retry, setBusinessName]);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
@@ -145,9 +133,5 @@ export function useIdentity(): Identity | null {
 export const useTenantId = () => useSignedIn()?.tenantId ?? null;
 export const useCan = (p: Permission) => { const s = useSignedIn(); return s !== null && roleCan(s.role, p); };
 
-export const APPROVE_REPLIES: Permission = "approve";
-export const READ_RESULTS: Permission = "reports";
-export const READ_BILLING: Permission = "billing";
-export const MANAGE_AGENTS: Permission = "agents";
-export const MANAGE_CATALOG: Permission = "publish";
-export const MANAGE_BUSINESS: Permission = "business";
+export const APPROVE_REPLIES: Permission = "approve", READ_RESULTS: Permission = "reports", READ_BILLING: Permission = "billing";
+export const MANAGE_AGENTS: Permission = "agents", MANAGE_CATALOG: Permission = "publish", MANAGE_BUSINESS: Permission = "business";

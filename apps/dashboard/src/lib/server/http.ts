@@ -9,24 +9,23 @@ export const NO_STORE = { "Cache-Control": "no-store" } as const;
 export const API_HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } as const;
 export const LANDING_HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } as const;
 export const BODY_REFUSED = { too_large: 413, timeout: 408, failed: 400 } as const;
-export const JSON_BODY_LIMIT = 64 * 1024; export const BODY_DEADLINE_MS = 15_000; export const UPSTREAM_TIMEOUT_MS = 15_000;
-export const EMPTY_STATUSES = new Set([204, 205, 304]); export const BROWSER_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+export const JSON_BODY_LIMIT = 64 * 1024, BODY_DEADLINE_MS = 15_000, UPSTREAM_TIMEOUT_MS = 15_000;
+export const EMPTY_STATUSES = new Set([204, 205, 304]), BROWSER_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
-export const apiReply = (status: number, code: ApiErrorCode, extra: Record<string, string> = {}): Response =>
+export const apiReply = (status: number, code: ApiErrorCode, extra: Record<string, string> = {}) =>
   jsonAnswer(status, demoErrorBody(code), { ...API_HEADERS, ...extra });
-export const isRoute = (path: readonly string[], route: readonly string[]): boolean =>
+export const isRoute = (path: readonly string[], route: readonly string[]) =>
   path.length === route.length && path.every((s, i) => s === route[i]);
-export const isJsonRequest = (req: Request): boolean =>
+export const isJsonRequest = (req: Request) =>
   (req.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json");
 /** First cookie matching `name` and `pattern`, so a stray duplicate cannot shadow it. */
-export const cookieOf = (req: Request, name: string, pattern: RegExp): string | undefined =>
-  parseCookieHeader(req.headers.get("cookie") ?? "")
-    .find((c) => c.name === name && c.value !== undefined && pattern.test(c.value))?.value;
+export const cookieOf = (req: Request, name: string, pattern: RegExp) =>
+  parseCookieHeader(req.headers.get("cookie") ?? "").find((c) => c.name === name && c.value !== undefined && pattern.test(c.value))?.value;
 export const cookieHeader = (
   name: string, value: string, path: string, sameSite: "lax" | "strict", secure: boolean, maxAge: number,
-): string => serializeCookieHeader(name, value, { path, httpOnly: true, sameSite, secure, maxAge });
-export const newBrowserKey = (): string => randomBytes(32).toString("base64url");
-export const bindingOf = (key: string): string => createHash("sha256").update(key, "ascii").digest("base64url");
+) => serializeCookieHeader(name, value, { path, httpOnly: true, sameSite, secure, maxAge });
+export const newBrowserKey = () => randomBytes(32).toString("base64url");
+export const bindingOf = (key: string) => createHash("sha256").update(key, "ascii").digest("base64url");
 
 export function parseJsonObject(bytes: Uint8Array | undefined): Record<string, unknown> | null {
   try {
@@ -41,20 +40,19 @@ export function bindJsonBody(bytes: Uint8Array, existingKey?: string): { body: U
   const key = existingKey ?? newBrowserKey();
   return { body: new TextEncoder().encode(JSON.stringify({ ...obj, browserBinding: bindingOf(key) })) as Uint8Array<ArrayBuffer>, key };
 }
-export const namesGrant = (bytes: Uint8Array | undefined, grant: string): boolean =>
+export const namesGrant = (bytes: Uint8Array | undefined, grant: string) =>
   parseJsonObject(bytes)?.grantId === createHash("sha256").update(grant, "utf8").digest("base64url");
-
-export const withCookies = (res: Response, cookies: readonly string[]): Response => {
+export const withCookies = (res: Response, cookies: readonly string[]) => {
   for (const cookie of cookies) res.headers.append("Set-Cookie", cookie);
   return res;
 };
-export const emptyNoStore = (status: number, cookies: readonly string[] = []): Response =>
+export const emptyNoStore = (status: number, cookies: readonly string[] = []) =>
   withCookies(new Response(null, { status, headers: NO_STORE }), cookies);
-export const redirect303 = (loc: string, headers: Record<string, string> = LANDING_HEADERS, cookies: readonly string[] = []): Response =>
+export const redirect303 = (loc: string, headers: Record<string, string> = LANDING_HEADERS, cookies: readonly string[] = []) =>
   withCookies(new Response(null, { status: 303, headers: { Location: loc, ...headers } }), cookies);
-export const landing = (path: string, params: Record<string, string>, cookies: readonly string[] = []): Response =>
+export const landing = (path: string, params: Record<string, string>, cookies: readonly string[] = []) =>
   redirect303(`${path}?${new URLSearchParams(params)}`, LANDING_HEADERS, cookies);
-export function copyHeaders(from: Headers, to: Headers, names: readonly string[]): void {
+export function copyHeaders(from: Headers, to: Headers, names: readonly string[]) {
   for (const name of names) { const value = from.get(name); if (value) to.set(name, value); }
 }
 export async function readJsonBody(
@@ -73,8 +71,7 @@ export async function fetchUpstream(
   } catch { return null; }
 }
 export function boundedQuery(req: Request, names: readonly string[], maxLen: number): URLSearchParams {
-  const given = new URL(req.url).searchParams;
-  const query = new URLSearchParams();
+  const given = new URL(req.url).searchParams, query = new URLSearchParams();
   for (const name of names) { const v = given.get(name); if (v !== null) query.set(name, v.slice(0, maxLen)); }
   return query;
 }

@@ -8,7 +8,6 @@ import * as T from "../types";
 import { createDemoAgents, type DemoActor, type DemoAgentControls, type DemoRole } from "./agents";
 import { createDemoBilling } from "./billing";
 import { createDemoBrowser, type DemoBrowserControls } from "./browser";
-import { createDemoBusiness, type DemoBusinessControls } from "./business";
 import { createDemoCalendar, type DemoCalendarControls } from "./calendar";
 import { createDemoEnrichment } from "./enrichment";
 import { createDemoManagedConnections, type DemoManagedConnectionsControls } from "./managed-connections";
@@ -24,8 +23,8 @@ import { createDemoTemplates, type DemoTemplateControls } from "./templates";
 export type DemoClock = S.DemoClock;
 export interface DemoAdapterOptions { clock?: DemoClock; newId?: () => string; latencyMs?: number; pipelines?: C.PipelineSummary[] }
 export interface DemoControls extends
-  DemoAgentControls, DemoTemplateControls, DemoBrowserControls, DemoBusinessControls,
-  DemoCalendarControls, DemoManagedConnectionsControls, DemoSetupControls {
+  DemoAgentControls, DemoTemplateControls, DemoBrowserControls, DemoCalendarControls, DemoManagedConnectionsControls, DemoSetupControls {
+  editBusinessElsewhere(changes?: C.BusinessProfileChanges): C.BusinessProfile;
   actAs(role: DemoRole): void; currentActor(): DemoActor; onActorChange(listener: () => void): () => void;
   bookAsSomeoneElse(resourceId: string, startsAt: string): C.BookingRecord;
   editDealElsewhere(dealId: string, details?: Partial<Pick<C.DealSummary, "value" | "leadSource">>): C.DealRecord;
@@ -35,11 +34,18 @@ export interface DemoControls extends
   setPipelines(pipelines: C.PipelineSummary[]): void; setOpenHours(weekday: number, hours: [number, number] | null): void;
   approveReplyElsewhere(replyId: string): C.ReplyRecord;
 }
-export type DemoApi = T.BillingApi & T.BookingApi & T.CrmApi & T.IntakeApi & T.InboxApi & T.HomeApi & T.AgentsApi
-  & T.BrowserApi & T.BusinessApi & T.EnrichmentApi & T.CalendarSyncApi & T.ManagedConnectionsApi & T.SetupApi & DemoControls;
+export type DemoApi = Pick<T.ZsApi, Exclude<keyof T.ZsApi,
+  | "listActions" | "getAction" | "listTranscriptions" | "getTranscription" | "listIntakeJobs" | "getIntakeJob"
+  | "proposeIntakeApply" | "approveIntakeApply" | "discardIntakeJob" | "listSites" | "createSite" | "listSiteReleases"
+  | "getSiteRelease" | "previewSite" | "publishSite" | "activateSiteRelease" | "syncSite" | "listMediaAssets" | "uploadMediaAsset"
+  | "getMediaAssetContent" | "listImageVariants" | "getImageVariant" | "getImageVariantContent" | "generateImageVariant"
+  | "requestVariantApproval" | "rejectImageVariant" | "approveApproval">> & DemoControls;
 export interface DemoWrite { operation: string; idempotencyKey: string; payload: unknown; outcome: "applied" | "replayed" | "rejected" }
 
 const PREVIEW_LENGTH = 140;
+const BUSINESS_SCALARS = [
+  "displayName", "legalName", "phoneE164", "timeZone", "currency", "postalAddress", "description", "services", "hours", "tone",
+] as const;
 const clip = (t: string | null) => t === null ? null : t.length <= PREVIEW_LENGTH ? t : `${t.slice(0, PREVIEW_LENGTH - 1)}…`;
 const latest = (...vals: (string | null | undefined)[]) => vals.reduce<string | null>((b, v) => (v && (!b || v > b) ? v : b), null);
 const toDealRec = ({ value: _v, leadSource: _s, wonAt: _w, ...r }: C.DealSummary): C.DealRecord => r;
@@ -47,17 +53,15 @@ const toBookRec = ({ title: _t, contactName: _c, source: _s, intakeItemId: _i, .
 const byWeekTotals = <X extends { thisWeek: number; lastWeek: number }>(key: (i: X) => string) => (a: X, b: X) =>
   b.thisWeek - a.thisWeek || b.lastWeek - a.lastWeek || key(a).localeCompare(key(b));
 
+const byIdMap = <X extends { id: string }>(xs: X[]) => new Map(xs.map((i) => [i.id, i]));
 export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const clock = S.clockOf(options.clock), newId = options.newId ?? defaultNewId, delay = S.createWait(options.latencyMs ?? 0);
   const seed = buildSeed(clock.now());
-  const contacts = new Map(seed.contacts.map((i) => [i.id, i]));
-  const deals = new Map(seed.deals.map((i) => [i.id, i]));
-  const bookings = new Map<string, DemoBooking>(seed.bookings.map((i) => [i.id, i]));
+  const contacts = byIdMap(seed.contacts), deals = byIdMap(seed.deals), bookings = byIdMap<DemoBooking>(seed.bookings);
+  const intakeItems = byIdMap(seed.intakeItems), replies = byIdMap(seed.replies);
   const cancellations = new Map<string, { cancelledAt: string; reason: string | null }>();
   const outcomes = new Map<string, { outcome: "completed" | "no_show"; at: string }>();
-  const intakeItems = new Map(seed.intakeItems.map((i) => [i.id, i]));
   const links = new Map<string, { contactId: string | null; revision: number }>();
-  const replies = new Map(seed.replies.map((i) => [i.id, i]));
   const replays = new Map<string, { fingerprint: string; result: unknown }>();
   const writes: DemoWrite[] = [];
   let offline = false, expired = false, delayNext = 0, dealReadsFail = false, bookingReadsFail = false;
@@ -82,22 +86,44 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     const fp = S.canonicalFingerprint(actor.userId, operation, payload), prev = replays.get(key);
     if (prev) {
       if (prev.fingerprint !== fp) { log("rejected"); throw S.conflict("idempotency_key_reused"); }
-      log("replayed");
-      return answer(prev.result as R);
+      log("replayed"); return answer(prev.result as R);
     }
     let result: R;
     try { result = run(); } catch (err) { log("rejected"); throw err; }
-    log("applied");
-    replays.set(key, { fingerprint: fp, result: S.clone(result) });
-    return answer(result);
+    log("applied"); replays.set(key, { fingerprint: fp, result: S.clone(result) }); return answer(result);
+  }
+  const ctx: S.DemoCtx = { now: () => clock.now(), newId, wait, idempotent, parse: S.parseWith, actor: () => actor };
+
+  // Business profile state (formerly demo/business.ts).
+  let profile: C.BusinessProfile = {
+    displayName: S.DEMO_BUSINESS, legalName: null, phoneE164: null, timeZone: null, currency: "USD",
+    postalAddress: null, description: null, services: [], hours: null, tone: null, policies: [], factMarks: {},
+    revision: 1, updatedAt: nowIso(),
+  };
+  const factVal = (fact: (typeof C.MARKED_FACTS)[number], from: C.BusinessProfile) =>
+    fact === "policies" ? from.policies.map(({ title, text }) => ({ title, text })) : from[fact];
+  function applyBusiness(changes: C.BusinessProfileChanges, marked = true): void {
+    const next: C.BusinessProfile = { ...profile, revision: profile.revision + 1, updatedAt: nowIso() };
+    const mark: C.FactMark = { setBy: actor.userId, setAt: next.updatedAt, revision: next.revision };
+    for (const k of BUSINESS_SCALARS) if (changes[k] !== undefined) (next as Record<string, unknown>)[k] = changes[k];
+    if (changes.policies !== undefined) {
+      next.policies = changes.policies.map((p) =>
+        profile.policies.find((o) => o.title === p.title && o.text === p.text) ?? { ...p, ...mark });
+    }
+    const marks = { ...profile.factMarks };
+    for (const fact of C.MARKED_FACTS) {
+      if (JSON.stringify(factVal(fact, next)) === JSON.stringify(factVal(fact, profile))) continue;
+      if (marked) marks[fact] = mark; else delete marks[fact];
+    }
+    next.factMarks = marks; profile = next;
   }
 
-  const ctx: S.DemoCtx = { now: () => clock.now(), newId, wait, idempotent, parse: S.parseWith, actor: () => actor };
   const resourceOrThrow = (id: string) => { const r = resources.find((i) => i.id === id); if (!r) throw S.forbidden(); return r; };
   const horizonOf = (r: DemoResource) =>
     r.bookingHorizonMinutes === undefined ? Infinity : clock.now().getTime() + r.bookingHorizonMinutes * S.MIN_MS;
   const clashes = (r: DemoResource, occStart: number, occEnd: number) => [...bookings.values()].some((b) =>
-    b.resourceId === r.id && b.status !== "cancelled" && Date.parse(b.occupiedStartsAt) < occEnd && occStart < Date.parse(b.occupiedEndsAt));
+    b.resourceId === r.id && b.status !== "cancelled"
+    && Date.parse(b.occupiedStartsAt) < occEnd && occStart < Date.parse(b.occupiedEndsAt));
   function gridStarts(r: DemoResource, dateKey: string): number[] {
     const hours = r.hours[weekdayOf(dateKey)];
     if (!hours) return [];
@@ -116,8 +142,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
       bufferBeforeMinutes: r.bufferBeforeMinutes, bufferAfterMinutes: r.bufferAfterMinutes,
       status: "confirmed", createdAt: nowIso(), title, contactName: null, source: "owner", intakeItemId: null,
     };
-    bookings.set(rec.id, rec);
-    return rec;
+    bookings.set(rec.id, rec); return rec;
   }
   function toView(b: DemoBooking): T.BookingView {
     const item = b.intakeItemId ? intakeItems.get(b.intakeItemId) : undefined;
@@ -129,8 +154,10 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
         : link?.contactId ? { contactId: link.contactId, name: linked?.displayName ?? null, status: "linked" } : null,
     };
   }
-  const contactResult = (bookingId: string, contactId: string | null, revision: number): C.BookingContactResult =>
-    ({ bookingId, revision, customer: contactId ? { contactId, name: contacts.get(contactId)?.displayName ?? null, status: "linked" } : null });
+  const contactResult = (bookingId: string, contactId: string | null, revision: number): C.BookingContactResult => ({
+    bookingId, revision,
+    customer: contactId ? { contactId, name: contacts.get(contactId)?.displayName ?? null, status: "linked" } : null,
+  });
   const setLink = (bookingId: string, expected: number, nextId: string | null, skipIfNull: boolean) => {
     const link = links.get(bookingId), rev = link?.revision ?? 0;
     S.checkRevision(rev, expected);
@@ -147,13 +174,15 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     deals.set(updated.id, updated); return updated;
   };
   const setReply = (draft: C.ReplyRecord, status: C.ReplyRecord["status"], extra: Partial<C.ReplyRecord>) => {
-    const updated: C.ReplyRecord = { ...draft, status, ...extra };
-    replies.set(draft.id, updated); return updated;
+    const updated: C.ReplyRecord = { ...draft, status, ...extra }; replies.set(draft.id, updated); return updated;
   };
-  const resolveStage = (pipelineId: string, stageId: string) => {
+  const writableStage = (pipelineId: string, stageId: string) => {
     const pipeline = pipelines.find((p) => p.id === pipelineId);
     const archived = pipeline?.archivedStages.some((s) => s.id === stageId) ?? false;
-    return { pipeline, archived, stage: pipeline?.stages.find((s) => s.id === stageId) };
+    const stage = pipeline?.stages.find((s) => s.id === stageId);
+    if (!pipeline || (!stage && !archived)) throw S.forbidden();
+    if (archived) throw S.conflict("stage_archived");
+    return { pipeline, stage: stage! };
   };
   const parseBookOp = <Sch extends z.ZodType>(input: { bookingId: string }, schema: Sch) => {
     const { bookingId: rawId, ...rest } = input;
@@ -164,8 +193,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     return { items: S.clone(page.items), nextCursor: page.nextCursor };
   };
   const customerData = (id: string) => ({
-    contact: contacts.get(id)!,
-    reqs: [...intakeItems.values()].filter((i) => i.contactId === id),
+    contact: contacts.get(id)!, reqs: [...intakeItems.values()].filter((i) => i.contactId === id),
     sent: [...replies.values()].filter((r) => r.contactId === id && r.status !== "discarded"),
   });
   function allThreads(): C.ThreadSummary[] {
@@ -178,7 +206,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
       const texts = [
         ...reqs.flatMap((i) => (i.submitted.notes === null ? [] : [{ at: i.createdAt, id: i.id, text: i.submitted.notes }])),
         ...sent.map((r) => ({ at: r.createdAt, id: r.id, text: r.body })),
-      ].sort((a, b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+      ].sort(S.newestFirst((x) => x.at));
       return {
         id: `c_${id}`, kind: "customer", contactId: id, intakeItemId: null, name: c.displayName ?? c.email ?? c.phone ?? "Customer",
         email: c.email, preview: clip(texts[0]?.text ?? null),
@@ -189,7 +217,8 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     });
     for (const i of intakeItems.values()) if (!i.contactId) threads.push({
       id: `v_${i.id}`, kind: "visitor", contactId: null, intakeItemId: i.id, name: i.submitted.name, email: i.submitted.email,
-      preview: clip(i.submitted.notes), lastActivityAt: i.createdAt, needsReply: false, needsReview: i.status === "possible_match", drafts: 0,
+      preview: clip(i.submitted.notes), lastActivityAt: i.createdAt, needsReply: false,
+      needsReview: i.status === "possible_match", drafts: 0,
     });
     const key = (t: C.ThreadSummary) => t.contactId ?? t.intakeItemId!;
     return threads.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || key(a).localeCompare(key(b)));
@@ -198,7 +227,6 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const agents = createDemoAgents({ ...ctx, contacts, intakeItems, replies, seed: seed.followUp });
   const { seedWording, ...templates } = createDemoTemplates({ ...ctx, globalKilled: () => agents.globalAgentKill() });
   const browser = createDemoBrowser(ctx);
-  const { profileTimeZone, confirmTimeZone, ...business } = createDemoBusiness(ctx);
   const stages = createDemoStages({ ...ctx, deals, pipelines: () => pipelines, setPipelines: (next) => { pipelines = next; } });
   const enrichment = createDemoEnrichment({
     ...ctx, hasContact: (id) => contacts.has(id),
@@ -207,8 +235,8 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   });
   const calendar = createDemoCalendar({ ...ctx, resources });
   const setup = createDemoSetup({
-    ...ctx, profileTimeZone, confirmTimeZone, seedWording, resources, bookingPages,
-    addPipeline: (p) => { pipelines = [...pipelines, p]; },
+    ...ctx, profileTimeZone: () => profile.timeZone, confirmTimeZone: (zone) => applyBusiness({ timeZone: zone }, false),
+    seedWording, resources, bookingPages, addPipeline: (p) => { pipelines = [...pipelines, p]; },
   });
   const managedConnections = createDemoManagedConnections(ctx);
   const billing = createDemoBilling({
@@ -228,7 +256,17 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   });
 
   return {
-    ...agents, ...templates, ...browser, ...business, ...stages, ...enrichment, ...calendar, ...setup, ...managedConnections, ...billing,
+    ...agents, ...templates, ...browser, ...stages, ...enrichment, ...calendar, ...setup, ...managedConnections, ...billing,
+    getBusiness: async () => { await wait(); return S.clone(profile); },
+    async updateBusiness(input, opts) {
+      await S.ensureOwner(ctx);
+      return idempotent("business.profile.update", input, opts, () => {
+        const req = S.parseWith(C.updateBusinessProfileRequestSchema, input);
+        S.checkRevision(profile.revision, req.expectedRevision);
+        applyBusiness(req.changes); return S.clone(profile);
+      });
+    },
+    editBusinessElsewhere(changes = { legalName: `${profile.displayName} Ltd` }) { applyBusiness(changes); return S.clone(profile); },
     listResources: async () => {
       await wait(); return resources.map(({ id, name, timeZone, slotLengthMinutes }) => ({ id, name, timeZone, slotLengthMinutes }));
     },
@@ -241,7 +279,8 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
       for (let day = zonedDateKey(fromMs, r.timeZone), last = zonedDateKey(toMs, r.timeZone); day <= last; day = addDays(day, 1)) {
         for (const start of gridStarts(r, day)) {
           const slot = S.occupiedSlot(r, start);
-          if (start < fromMs || slot.endsMs > toMs || start < earliest || start >= horizon || clashes(r, slot.occStart, slot.occEnd)) continue;
+          const off = start < fromMs || slot.endsMs > toMs || start < earliest || start >= horizon;
+          if (off || clashes(r, slot.occStart, slot.occEnd)) continue;
           slots.push({ startsAt: S.isoAt(slot.startsMs), endsAt: S.isoAt(slot.endsMs), localStart: localIso(slot.startsMs, labelZone) });
         }
       }
@@ -252,7 +291,8 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
       const [fromMs, toMs] = [q.from ? Date.parse(q.from) : -Infinity, q.to ? Date.parse(q.to) : Infinity];
       const rows = [...bookings.values()].filter((i) => (!q.resourceId || i.resourceId === q.resourceId) && Date.parse(i.endsAt) > fromMs
         && Date.parse(i.startsAt) < toMs && (q.status === "all" || i.status === (q.status ?? "confirmed"))
-        && (!q.contactId || toView(i).customer?.contactId === q.contactId)).sort((a, b) => a.startsAt.localeCompare(b.startsAt)).map(toView);
+        && (!q.contactId || toView(i).customer?.contactId === q.contactId))
+        .sort((a, b) => a.startsAt.localeCompare(b.startsAt)).map(toView);
       return T.completeList(S.clone(q.limit === undefined ? rows : rows.slice(0, q.limit)));
     },
     createBooking: (input, opts) => S.runMutation(ctx, "booking.create", input, opts, C.createBookingRequestSchema, (req) => {
@@ -348,22 +388,19 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     },
     moveDealStage: (input, opts) => idempotent("crm.deal.move-stage", input, opts, () => {
       const { dealId, ...body } = input, move = S.parseWith(C.moveDealStageRequestSchema, body), deal = deals.get(dealId);
-      const { pipeline, archived, stage } = resolveStage(move.pipelineId, move.stageId);
-      if (!deal || deal.pipelineId !== move.pipelineId || !pipeline) throw S.forbidden();
-      if (archived) throw S.conflict("stage_archived");
-      if (!stage) throw S.forbidden();
+      if (!deal || deal.pipelineId !== move.pipelineId) throw S.forbidden();
+      const { pipeline, stage } = writableStage(move.pipelineId, move.stageId);
       S.checkRevision(deal.revision, move.expectedRevision);
       const at = nowIso(), wasWon = pipeline.stages.find((s) => s.id === deal.stageId)?.outcome === "won";
       return toDealRec(saveDeal(deal, { stageId: move.stageId, wonAt: stage.outcome === "won" ? (wasWon ? deal.wonAt : at) ?? at : null }));
     }),
     createDeal: (input, opts) => S.runMutation(ctx, "crm.deal.create", input, opts, C.createDealRequestSchema, (req): C.DealRecord => {
-      const { pipeline, archived, stage } = resolveStage(req.pipelineId, req.stageId);
-      if (!contacts.has(req.contactId) || !pipeline || (!archived && !stage)) throw S.forbidden();
-      if (archived) throw S.conflict("stage_archived");
+      if (!contacts.has(req.contactId)) throw S.forbidden();
+      const { stage } = writableStage(req.pipelineId, req.stageId);
       const at = nowIso(), deal: C.DealSummary = {
         id: newId(), tenantId: DEMO_TENANT_ID, contactId: req.contactId, pipelineId: req.pipelineId, stageId: req.stageId,
         title: req.title, revision: 1, createdAt: at, updatedAt: at, value: null, leadSource: null,
-        wonAt: stage?.outcome === "won" ? at : null,
+        wonAt: stage.outcome === "won" ? at : null,
       };
       deals.set(deal.id, deal); return toDealRec(deal);
     }),
@@ -407,8 +444,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
       await wait();
       const parsed = C.threadIdSchema.safeParse(id), summary = parsed.success ? allThreads().find((t) => t.id === parsed.data) : undefined;
       if (!summary) throw threadNotFound();
-      const isCust = summary.kind === "customer";
-      const cd = isCust ? customerData(summary.contactId!) : null;
+      const cd = summary.kind === "customer" ? customerData(summary.contactId!) : null;
       const reqs = cd ? cd.reqs : [...intakeItems.values()].filter((i) => i.id === summary.intakeItemId);
       const entries: C.ThreadEntry[] = [
         ...reqs.map((i): C.ThreadEntry => ({
@@ -430,11 +466,11 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
       });
       replies.set(reply.id, reply); return reply;
     }),
-    approveReply: (replyId, opts, destination) => idempotent("inbox.reply.approve", { replyId, destination: destination ?? null }, opts, () => {
+    approveReply: (replyId, opts, dest) => idempotent("inbox.reply.approve", { replyId, destination: dest ?? null }, opts, () => {
       S.requireOwner(ctx.actor);
       const draft = draftOrThrow(replyId), email = contacts.get(draft.contactId)?.email;
       if (!email) throw S.conflict("no_email");
-      if (destination && destination !== email) throw S.conflict("destination_changed");
+      if (dest && dest !== email) throw S.conflict("destination_changed");
       return setReply(draft, "approved", { approvedBy: DEMO_OWNER, approvedAt: nowIso() });
     }),
     discardReply: (replyId, opts) => idempotent("inbox.reply.discard", { replyId }, opts,
@@ -458,8 +494,9 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
         (c) => [...intakeItems.values()].some((i) => i.contactId === c.id && i.status === "new_contact"));
       const taken = tallyBy(bookings.values(), "website", "owner", (b) => b.createdAt, (b) => b.source === "website");
       const wonDeals = tally();
-      type Bucket = { thisWeek: number; lastWeek: number; bySource: Map<C.RevenueSource, { thisWeek: number; lastWeek: number }> };
-      const revenue = new Map<string, Bucket>();
+      const revenue = new Map<string, {
+        thisWeek: number; lastWeek: number; bySource: Map<C.RevenueSource, { thisWeek: number; lastWeek: number }>;
+      }>();
       for (const d of deals.values()) {
         const w = weekOf(d.wonAt); if (!w) continue;
         wonDeals[w] += 1; if (!d.value) continue;

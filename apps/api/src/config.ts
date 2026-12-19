@@ -49,6 +49,9 @@ const pair = (
 ): SecretPair | null =>
   cur === undefined ? (prev === undefined ? null : failEnv(`${prevName} needs ${name}`))
     : prev === undefined ? { current: cur } : { current: cur, previous: prev };
+const requireSet = (value: unknown, msg: string) => { if (value === undefined) failEnv(msg); };
+const keyHex = (...vals: (string | undefined)[]) =>
+  vals.flatMap((s) => (s === undefined ? [] : [Buffer.from(s.replace(/^whsec_/, ""), "base64").toString("hex")]));
 
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1), ALLOWED_ORIGINS: z.string().default(""), PORT: int(1, 65535).default(8787),
@@ -150,17 +153,17 @@ export function parseImageEnv(env: EnvMap, databaseUrl = env.DATABASE_URL): Imag
   try {
     config = parseImageConfig({
       environment: d.IMAGE_ENVIRONMENT, adapter: d.IMAGE_ADAPTER,
-      ...(d.IMAGE_CURRENCY === undefined ? {} : { currency: d.IMAGE_CURRENCY }),
-      ...(prices === undefined ? {} : { prices }),
+      ...(d.IMAGE_CURRENCY === undefined ? {} : { currency: d.IMAGE_CURRENCY }), ...(prices === undefined ? {} : { prices }),
     });
   } catch (error) { failEnv((error as Error).message); }
   if (config.adapter === "higgsfield" || config.adapter === "comfyui") failEnv(`the ${config.adapter} image adapter is not built`);
   if (config.adapter === "fake" && !isLoopbackUrl(databaseUrl ?? "")) failEnv("IMAGE_ADAPTER=fake needs a loopback database URL");
   const keyName = config.adapter === "kie" || config.adapter === "fal" ? IMAGE_KEYS[config.adapter] : undefined;
   const apiKey = keyName === undefined ? undefined : d[keyName];
-  if (keyName !== undefined && apiKey === undefined) failEnv(`IMAGE_ADAPTER=${config.adapter} needs ${keyName}`);
-  if (keyName !== undefined && vendorCostMicros === undefined)
-    failEnv(`IMAGE_ADAPTER=${config.adapter} needs IMAGE_VENDOR_COST_MICROS`);
+  if (keyName !== undefined) {
+    requireSet(apiKey, `IMAGE_ADAPTER=${config.adapter} needs ${keyName}`);
+    requireSet(vendorCostMicros, `IMAGE_ADAPTER=${config.adapter} needs IMAGE_VENDOR_COST_MICROS`);
+  }
   return { config, apiKey, vendorCostMicros };
 }
 
@@ -176,28 +179,26 @@ function parseClientIp(d: ParsedEnv): ClientIpConfig {
 function parseResendInbound(d: ParsedEnv) {
   const secrets = pair(d.RESEND_INBOUND_WEBHOOK_SECRET, d.RESEND_INBOUND_WEBHOOK_PREVIOUS_SECRET, "RESEND_INBOUND_WEBHOOK_SECRET");
   if (!secrets) return null;
-  if (d.INBOUND_EMAIL_DOMAIN === undefined) failEnv("RESEND_INBOUND_WEBHOOK_SECRET needs INBOUND_EMAIL_DOMAIN");
+  requireSet(d.INBOUND_EMAIL_DOMAIN, "RESEND_INBOUND_WEBHOOK_SECRET needs INBOUND_EMAIL_DOMAIN");
   // Compare decoded signing bytes (ignoring whsec_ prefix/padding) so bounce and inbound keys cannot collide.
-  const keyHex = (...vals: (string | undefined)[]) =>
-    vals.flatMap((s) => (s === undefined ? [] : [Buffer.from(s.replace(/^whsec_/, ""), "base64").toString("hex")]));
   const bounce = new Set(keyHex(d.RESEND_WEBHOOK_SECRET, d.RESEND_WEBHOOK_PREVIOUS_SECRET));
   if (keyHex(secrets.current, secrets.previous).some((k) => bounce.has(k)))
     failEnv("RESEND_INBOUND_WEBHOOK_SECRET and _PREVIOUS_SECRET must differ from the RESEND_WEBHOOK secrets");
-  return { domain: d.INBOUND_EMAIL_DOMAIN, secrets };
+  return { domain: d.INBOUND_EMAIL_DOMAIN!, secrets };
 }
 
 function parseTwilio(d: ParsedEnv) {
   const tokens = pair(d.TWILIO_AUTH_TOKEN, d.TWILIO_PREVIOUS_AUTH_TOKEN, "TWILIO_AUTH_TOKEN", "TWILIO_PREVIOUS_AUTH_TOKEN");
   if (!tokens) return null;
-  if (d.TWILIO_ACCOUNT_SID === undefined) failEnv("TWILIO_AUTH_TOKEN needs TWILIO_ACCOUNT_SID");
-  if (d.TWILIO_WEBHOOK_BASE_URL === undefined) failEnv("TWILIO_AUTH_TOKEN needs TWILIO_WEBHOOK_BASE_URL");
-  const problem = secureUrlProblem("TWILIO_WEBHOOK_BASE_URL", d.TWILIO_WEBHOOK_BASE_URL);
+  requireSet(d.TWILIO_ACCOUNT_SID, "TWILIO_AUTH_TOKEN needs TWILIO_ACCOUNT_SID");
+  requireSet(d.TWILIO_WEBHOOK_BASE_URL, "TWILIO_AUTH_TOKEN needs TWILIO_WEBHOOK_BASE_URL");
+  const problem = secureUrlProblem("TWILIO_WEBHOOK_BASE_URL", d.TWILIO_WEBHOOK_BASE_URL!);
   if (problem) failEnv(problem);
-  const url = URL.parse(d.TWILIO_WEBHOOK_BASE_URL);
+  const url = URL.parse(d.TWILIO_WEBHOOK_BASE_URL!);
   if (url && (url.search || url.hash)) failEnv("TWILIO_WEBHOOK_BASE_URL must not carry a query or fragment");
   return {
-    tokens, accountSid: d.TWILIO_ACCOUNT_SID,
-    webhookBaseUrl: trimTrailingSlashes(d.TWILIO_WEBHOOK_BASE_URL), keywordReplies: d.TWILIO_KEYWORD_REPLIES,
+    tokens, accountSid: d.TWILIO_ACCOUNT_SID!,
+    webhookBaseUrl: trimTrailingSlashes(d.TWILIO_WEBHOOK_BASE_URL!), keywordReplies: d.TWILIO_KEYWORD_REPLIES,
   };
 }
 
@@ -209,21 +210,22 @@ export function parseServerEnv(env: EnvMap) {
   const issues = [...(parsed.error?.issues ?? []), ...(jwt.error?.issues ?? []), ...(sessionCheck.error?.issues ?? [])];
   if (sessionCheck.success && env.DATABASE_URL) issues.push(...localStubIssues(sessionCheck.data, env.DATABASE_URL));
   if (!parsed.success || !jwt.success || !sessionCheck.success || issues.length > 0) throw new Error(formatEnvIssues(issues));
-  const d = parsed.data;
-  const images = parseImageEnv(env);
-  if (images !== null && d.SITES_STORE === undefined) failEnv("IMAGE_ADAPTER needs SITES_STORE (images live in the site store)");
-  const [stripe, plans] = [parseStripeEnv(env), parsePlanEnv(env)];
+  const d = parsed.data, images = parseImageEnv(env), [stripe, plans] = [parseStripeEnv(env), parsePlanEnv(env)];
+  if (images !== null) requireSet(d.SITES_STORE, "IMAGE_ADAPTER needs SITES_STORE (images live in the site store)");
   if (plans !== null && stripe === null) failEnv("STRIPE_PLAN_PRICES needs the STRIPE_ top-up variables (stripe.md S-9)");
-  const bookingKeys = pair(d.PUBLIC_BOOKING_KEY_SECRET, d.PUBLIC_BOOKING_KEY_PREVIOUS_SECRET, "PUBLIC_BOOKING_KEY_SECRET");
-  const unsubKeys = pair(d.UNSUBSCRIBE_TOKEN_SECRET, d.UNSUBSCRIBE_TOKEN_PREVIOUS_SECRET, "UNSUBSCRIBE_TOKEN_SECRET");
-  const signInKeys = pair(d.SIGN_IN_LIMITER_SECRET, d.SIGN_IN_LIMITER_PREVIOUS_SECRET, "SIGN_IN_LIMITER_SECRET");
+  const secret = (cur: keyof ParsedEnv, prev: keyof ParsedEnv) => pair(d[cur] as string | undefined, d[prev] as string | undefined, cur);
+  const [bookingKeys, unsubKeys, signInKeys, resendKeys, apKeys] = [
+    secret("PUBLIC_BOOKING_KEY_SECRET", "PUBLIC_BOOKING_KEY_PREVIOUS_SECRET"),
+    secret("UNSUBSCRIBE_TOKEN_SECRET", "UNSUBSCRIBE_TOKEN_PREVIOUS_SECRET"),
+    secret("SIGN_IN_LIMITER_SECRET", "SIGN_IN_LIMITER_PREVIOUS_SECRET"),
+    secret("RESEND_WEBHOOK_SECRET", "RESEND_WEBHOOK_PREVIOUS_SECRET"),
+    secret("ACTIVEPIECES_KEY_SECRET", "ACTIVEPIECES_KEY_PREVIOUS_SECRET"),
+  ];
   if (signInKeys && signInKeys.previous === signInKeys.current)
     failEnv("SIGN_IN_LIMITER_PREVIOUS_SECRET must differ from SIGN_IN_LIMITER_SECRET");
-  const resendKeys = pair(d.RESEND_WEBHOOK_SECRET, d.RESEND_WEBHOOK_PREVIOUS_SECRET, "RESEND_WEBHOOK_SECRET");
   const allowLoopback = d.ACTIVEPIECES_ALLOW_LOOPBACK === "on";
-  const apKeys = pair(d.ACTIVEPIECES_KEY_SECRET, d.ACTIVEPIECES_KEY_PREVIOUS_SECRET, "ACTIVEPIECES_KEY_SECRET");
-  if (!apKeys && allowLoopback) failEnv("ACTIVEPIECES_ALLOW_LOOPBACK needs ACTIVEPIECES_KEY_SECRET");
-  if (apKeys && allowLoopback) assertLoopbackOnly("ACTIVEPIECES_ALLOW_LOOPBACK", d.DATABASE_URL);
+  if (allowLoopback && !apKeys) failEnv("ACTIVEPIECES_ALLOW_LOOPBACK needs ACTIVEPIECES_KEY_SECRET");
+  if (allowLoopback && apKeys) assertLoopbackOnly("ACTIVEPIECES_ALLOW_LOOPBACK", d.DATABASE_URL);
   let tenants: string[];
   try { tenants = parseOutreachTenants(env.OUTREACH_TENANTS); }
   catch { failEnv("OUTREACH_TENANTS must hold comma-separated tenant UUIDs"); }

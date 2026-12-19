@@ -15,6 +15,9 @@ const PANEL =
 
 type ContentProps = ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: ReactNode; footer?: ReactNode };
 
+const CLOSE_CLS = "focus-inset -mr-2 -mt-1 inline-flex size-11 items-center justify-center rounded-pill text-muted " +
+  "transition-quick hover:bg-inset hover:text-fg";
+
 /** Bottom sheet on phones, centered panel from 640px up; restores focus since sheets open from state. */
 export function DialogContent({
   className, children, title, description, footer, onOpenAutoFocus, onCloseAutoFocus, onEscapeKeyDown, ...props
@@ -23,10 +26,7 @@ export function DialogContent({
   return (
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay backdrop-blur-xs data-[state=open]:animate-enter" />
-      <DialogPrimitive.Content
-        className={cn(PANEL, className)}
-        {...(description ? {} : { "aria-describedby": undefined })}
-        {...props}
+      <DialogPrimitive.Content className={cn(PANEL, className)} {...(description ? {} : { "aria-describedby": undefined })} {...props}
         onOpenAutoFocus={(event) => {
           const active = document.activeElement;
           opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
@@ -36,16 +36,13 @@ export function DialogContent({
           onCloseAutoFocus?.(event);
           const target = opener.current;
           opener.current = null;
-          if (event.defaultPrevented || !target?.isConnected) return;
-          event.preventDefault();
-          target.focus({ preventScroll: true });
+          if (!event.defaultPrevented && target?.isConnected) { event.preventDefault(); target.focus({ preventScroll: true }); }
         }}
         onEscapeKeyDown={(event) => {
           // Escape on a toast in the sheet dismisses the toast, not the sheet.
           if (event.target instanceof Element && event.target.closest("[data-testid=toast]")) event.preventDefault();
           else onEscapeKeyDown?.(event);
-        }}
-      >
+        }}>
         <div className="flex items-start justify-between gap-4 border-b border-border-soft px-4 pt-4 pb-3 sm:px-6">
           <div>
             <DialogPrimitive.Title className="text-xl font-extrabold tracking-[-0.02em] text-fg">{title}</DialogPrimitive.Title>
@@ -53,14 +50,9 @@ export function DialogContent({
               <DialogPrimitive.Description className="mt-0.5 text-sm text-muted">{description}</DialogPrimitive.Description>
             ) : null}
           </div>
-          <DialogPrimitive.Close aria-label="Close"
-            className="focus-inset -mr-2 -mt-1 inline-flex size-11 items-center justify-center rounded-pill text-muted transition-quick
-              hover:bg-inset hover:text-fg">
-            <X size={20} aria-hidden />
-          </DialogPrimitive.Close>
+          <DialogPrimitive.Close aria-label="Close" className={CLOSE_CLS}><X size={20} aria-hidden /></DialogPrimitive.Close>
         </div>
-        <div data-slot="dialog-body"
-          className={cn("min-w-0 overflow-x-hidden overflow-y-auto px-4 py-4 sm:px-6", footer ? null : "sm:pb-6")}>
+        <div data-slot="dialog-body" className={cn("min-w-0 overflow-x-hidden overflow-y-auto px-4 py-4 sm:px-6", !footer && "sm:pb-6")}>
           {children}
         </div>
         <SheetToasts />

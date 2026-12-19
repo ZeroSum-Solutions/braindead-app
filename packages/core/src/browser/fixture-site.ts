@@ -19,19 +19,16 @@ export async function startFixtureSite(options: FixtureSiteOptions): Promise<Fix
   const requests: FixtureRequest[] = [];
   let [deleteHits, outsideHits, outsideOrigin] = [0, 0, ""];
   const server: Server = createServer(async (req, res) => {
-    const url = new URL(req.url ?? "/", "http://fixture.invalid");
-    const method = req.method ?? "GET";
+    const url = new URL(req.url ?? "/", "http://fixture.invalid"), method = req.method ?? "GET";
     if ((req.headers.host ?? "").startsWith("localhost")) outsideHits += 1;
     requests.push({ method, path: url.pathname, query: url.search });
     const signedIn = /(?:^|; )sid=ok(?:;|$)/.test(req.headers.cookie ?? "");
-    const send = (status: number, type: string, body: string | Uint8Array, headers: Record<string, string> = {}) => {
-      res.writeHead(status, { "content-type": type, ...headers });
-      res.end(body);
-    };
-    if (url.pathname.startsWith("/delete")) { deleteHits += 1; return send(200, "text/plain", "deleted"); }
-    if (url.pathname === "/login" && method === "GET")
-      return send(200, "text/html", `<html><body><h1>Supplier portal</h1>
-<form method="post" action="/login"><input name="username"><input name="password" type="password"><button>Sign in</button></form></body></html>`);
+    const send = (status: number, type: string, body: string | Uint8Array, headers: Record<string, string> = {}) =>
+      (res.writeHead(status, { "content-type": type, ...headers }), res.end(body));
+    if (url.pathname.startsWith("/delete")) return deleteHits += 1, send(200, "text/plain", "deleted");
+    if (url.pathname === "/login" && method === "GET") return send(200, "text/html",
+      `<html><body><h1>Supplier portal</h1><form method="post" action="/login">` +
+      `<input name="username"><input name="password" type="password"><button>Sign in</button></form></body></html>`);
     if (url.pathname === "/login" && method === "POST") {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk as Buffer);
@@ -44,8 +41,8 @@ export async function startFixtureSite(options: FixtureSiteOptions): Promise<Fix
       if (!signedIn) return send(302, "text/plain", "", { location: "/login" });
       const links = options.invoices.map((inv) => `<li><a href="/invoices/${inv.name}">${inv.name}</a></li>`).join("\n");
       const extra = (options.listExtraHtml ?? "").replaceAll("{{outside}}", outsideOrigin);
-      return send(200, "text/html", `<html><body><h1>Invoices ${url.searchParams.get("month") ?? ""}</h1>
-<form method="get" action="/invoices"><input name="month"><button>Filter</button></form><ul>${links}</ul>${extra}</body></html>`);
+      return send(200, "text/html", `<html><body><h1>Invoices ${url.searchParams.get("month") ?? ""}</h1>` +
+        `<form method="get" action="/invoices"><input name="month"><button>Filter</button></form><ul>${links}</ul>${extra}</body></html>`);
     }
     const invoice = /^\/invoices\/([^/]+)$/.exec(url.pathname);
     if (invoice && method === "GET") {
@@ -55,14 +52,12 @@ export async function startFixtureSite(options: FixtureSiteOptions): Promise<Fix
     return send(404, "text/plain", "not found");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = (server.address() as AddressInfo).port;
-  outsideOrigin = `http://localhost:${port}`;
-  return {
-    origin: `http://127.0.0.1:${port}`, outsideOrigin, requests,
+  outsideOrigin = `http://localhost:${(server.address() as AddressInfo).port}`;
+  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, outsideOrigin, requests,
     deleteHits: () => deleteHits, outsideHits: () => outsideHits,
     close: () => new Promise<void>((resolve, reject) => {
       server.closeAllConnections();
-      server.close((err) => (err ? reject(err) : resolve()));
+      server.close((e) => (e ? reject(e) : resolve()));
     }),
   };
 }

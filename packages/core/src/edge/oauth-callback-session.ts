@@ -3,8 +3,7 @@ import { NotFound, TenantDenied } from "@zs/contracts";
 import { readClock } from "../booking/slots.js";
 import {
   GOOGLE_EVENTS_SCOPE, GoogleRequestFailed, PENDING_GRANT_LIFETIME_MS, browserKeyMatches, getCalendarConnection,
-  googleConnectIdempotencyKey, pkceVerifier, sealRefreshToken, signPendingGrant, verifyConnectState,
-  type GoogleTokenGrant,
+  googleConnectIdempotencyKey, pkceVerifier, sealRefreshToken, signPendingGrant, verifyConnectState, type GoogleTokenGrant,
 } from "../calendar/index.js";
 import { requireMember } from "../members/access.js";
 import type { EdgeDependencies } from "./session.js";
@@ -46,10 +45,7 @@ export function createOAuthCallbackSession(deps: EdgeDependencies) {
       try {
         const found = await existing();
         if (found !== "none") return found === "active" ? connected : fail("conflict");
-      } catch (err) {
-        if (err instanceof TenantDenied) return fail("forbidden");
-        throw err;
-      }
+      } catch (err) { if (err instanceof TenantDenied) return fail("forbidden"); throw err; }
       if (!input.code || input.code.length > 2048) return fail("exchange_failed");
       let grant: GoogleTokenGrant;
       try {

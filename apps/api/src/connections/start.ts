@@ -15,22 +15,18 @@ const NOTEWORTHY = new Set<ConnectionsWorkerReport["kind"]>([
   "cooldown", "account_mismatch", "link_orphan", "key_refused", "link_refused", "database_error",
 ]);
 const NATIVE_NOTEWORTHY = new Set<ShopifyNativeReport["kind"]>(["needs_reauth", "non_expiring_refused", "hub_failed", "claim_locked"]);
+type Logger = { info(m: string, e: unknown): void; warn(m: string, e: unknown): void };
 
-export const connectionsWorkerReporter = (log: { info(m: string, e: unknown): void; warn(m: string, e: unknown): void }) =>
-  (event: ConnectionsWorkerReport): void => {
-    if (event.kind === "run")
-      log.info("Connections run", {
-        tenantId: event.tenantId, connectionId: event.connectionId,
-        tool: event.tool, code: event.code, ms: event.ms,
-      });
-    else if (NOTEWORTHY.has(event.kind)) log.warn("Connections worker", event);
-  };
-
-export const shopifyNativeReporter = (log: { info(m: string, e: unknown): void; warn(m: string, e: unknown): void }) =>
-  (event: ShopifyNativeReport): void => {
-    if (NATIVE_NOTEWORTHY.has(event.kind)) log.warn("Shopify native", event);
-    else log.info("Shopify native", event);
-  };
+export const connectionsWorkerReporter = (log: Logger) => (event: ConnectionsWorkerReport): void => {
+  if (event.kind === "run")
+    log.info("Connections run", { tenantId: event.tenantId, connectionId: event.connectionId,
+      tool: event.tool, code: event.code, ms: event.ms });
+  else if (NOTEWORTHY.has(event.kind)) log.warn("Connections worker", event);
+};
+export const shopifyNativeReporter = (log: Logger) => (event: ShopifyNativeReport): void => {
+  if (NATIVE_NOTEWORTHY.has(event.kind)) log.warn("Shopify native", event);
+  else log.info("Shopify native", event);
+};
 
 export const startConnectionsWorker = (
   env: ConnectionsWorkerRuntimeEnv,

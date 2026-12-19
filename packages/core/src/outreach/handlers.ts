@@ -12,7 +12,8 @@ import {
 import type { Transaction } from "@zs/db";
 import type { z } from "zod";
 import type { ActionHandler } from "../actions/dispatch.js";
-import { clockInstant, parseOrFail, pgCode, pgConstraint, tenantVisible } from "../crm/rows.js";
+import { asObj, pgErrCode, pgErrConstraint } from "../common.js";
+import { clockInstant, parseOrFail, tenantVisible } from "../crm/rows.js";
 import { derivedId } from "../edge/ids.js";
 import { outreachAllowed, type OutreachAccessInput } from "./config.js";
 import { hardSuppressionHit } from "./hard-suppression.js";
@@ -27,6 +28,7 @@ import {
 
 const idInUse = () => new Conflict("The ID is already in use", { reason: "id_in_use" });
 const refuse = (reason: string) => new Conflict(`Outreach refused: ${reason}`, { reason });
+const need = (ok: unknown, reason: string) => { if (!ok) throw refuse(reason); };
 const ROLE_PARTS = new Set(["postmaster", "abuse", "mailer-daemon", "noreply", "no-reply"]);
 const openerOf = (row: { readonly opener?: string | undefined }) => row.opener?.trim() || null;
 
@@ -35,9 +37,11 @@ const resolveExisting = (type: string, table: string) => async (tx: Transaction,
   return (await q1(tx, `SELECT 1 FROM ${table} WHERE tenant_id=$1 AND id=$2`, [t.tenantId, t.id]))
     ? { tenantId: t.tenantId, type, id: t.id } : null;
 };
-const resolveCampaign = resolveExisting(OUTREACH_CAMPAIGN_TARGET, "outreach_campaigns");
-const resolveProspect = resolveExisting(OUTREACH_PROSPECT_TARGET, "outreach_prospects");
-const resolveMailbox = resolveExisting(OUTREACH_MAILBOX_TARGET, "outreach_mailboxes");
+const [resolveCampaign, resolveProspect, resolveMailbox] = [
+  resolveExisting(OUTREACH_CAMPAIGN_TARGET, "outreach_campaigns"),
+  resolveExisting(OUTREACH_PROSPECT_TARGET, "outreach_prospects"),
+  resolveExisting(OUTREACH_MAILBOX_TARGET, "outreach_mailboxes"),
+];
 const campaignOut = async (tx: Transaction, tid: string, cid: string, row?: CampaignRow) =>
   ({ ...campaignRecord(row ?? (await loadCampaign(tx, tid, cid))!, await campaignMailboxIds(tx, tid, cid)) });
 const mbOut = (row: { id: string; email: string; status: string }, type: string) =>
@@ -52,8 +56,7 @@ const outreachAction = <S extends z.ZodType<{ payload: Record<string, unknown> }
   resolveTarget, ...(mapError ? { mapError } : {}),
   handle({ tx, command, binding, now, config }) {
     const { payload: p } = parseOrFail(schema, command);
-    const access = typeof config === "object" && config !== null
-      ? (config as { outreach?: OutreachAccessInput }).outreach : undefined;
+    const access = asObj(config)?.outreach as OutreachAccessInput | undefined;
     if (!outreachAllowed(access, binding.tenantId)) throw new TenantDenied();
     return fn({ tx, tid: binding.tenantId, actorId: binding.actorId, p, command, now, at: clockInstant(now) });
   },
@@ -70,29 +73,23 @@ export const createCampaignHandler = outreachAction(
   async ({ tx, tid, actorId, p, at }) => {
     if (unknownVariableProblem(p.steps)) throw new ValidationFailed("unknown_variable");
     const mbIds = [...new Set(p.mailboxIds.map((id) => id.toLowerCase()))];
-    const found = await qRows(tx, "SELECT id FROM outreach_mailboxes WHERE tenant_id=$1 AND id = ANY($2::uuid[])", [tid, mbIds]);
-    if (found.length !== mbIds.length) throw new ValidationFailed("Unknown mailbox");
+    if ((await qRows(tx, "SELECT id FROM outreach_mailboxes WHERE tenant_id=$1 AND id = ANY($2::uuid[])", [tid, mbIds])).length
+      !== mbIds.length) throw new ValidationFailed("Unknown mailbox");
     const cap = p.dailyCapPerMailbox ?? OUTREACH_DEFAULT_DAILY_CAP;
     const digest = contentDigest({ steps: p.steps, window: p.window, dailyCapPerMailbox: cap, mailboxIds: mbIds });
-    await tx.query(
-      `INSERT INTO outreach_campaigns (tenant_id,id,name,window_start_min,window_end_min,daily_cap_per_mailbox,
-         content_digest,created_by,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`,
-      [tid, p.campaignId, p.name, clockMinutes(p.window.start), clockMinutes(p.window.end), cap, digest, actorId, at]);
-    await tx.query(
-      `INSERT INTO outreach_campaign_steps (tenant_id,campaign_id,step_number,delay_business_days,subject,body)
-       SELECT $1, $2, s.n, s.d, s.subj, s.body FROM unnest($3::int[],$4::int[],$5::text[],$6::text[]) AS s(n,d,subj,body)`,
-      [tid, p.campaignId, p.steps.map((_, i) => i + 1), p.steps.map((s) => s.delayBusinessDays),
-        p.steps.map((s) => s.subject ?? null), p.steps.map((s) => s.body)]);
-    await tx.query(
-      "INSERT INTO outreach_campaign_mailboxes (tenant_id,campaign_id,mailbox_id) SELECT $1,$2,m FROM unnest($3::uuid[]) AS m",
+    await tx.query(`INSERT INTO outreach_campaigns (tenant_id,id,name,window_start_min,window_end_min,daily_cap_per_mailbox,
+      content_digest,created_by,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`,
+    [tid, p.campaignId, p.name, clockMinutes(p.window.start), clockMinutes(p.window.end), cap, digest, actorId, at]);
+    await tx.query(`INSERT INTO outreach_campaign_steps (tenant_id,campaign_id,step_number,delay_business_days,subject,body)
+      SELECT $1, $2, s.n, s.d, s.subj, s.body FROM unnest($3::int[],$4::int[],$5::text[],$6::text[]) AS s(n,d,subj,body)`,
+    [tid, p.campaignId, p.steps.map((_, i) => i + 1), p.steps.map((s) => s.delayBusinessDays),
+      p.steps.map((s) => s.subject ?? null), p.steps.map((s) => s.body)]);
+    await tx.query("INSERT INTO outreach_campaign_mailboxes (tenant_id,campaign_id,mailbox_id) SELECT $1,$2,m FROM unnest($3::uuid[]) AS m",
       [tid, p.campaignId, mbIds]);
-    return {
-      result: await campaignOut(tx, tid, p.campaignId),
-      event: { type: "outreach.campaign.created",
-        payload: { campaignId: p.campaignId, steps: p.steps.length, mailboxes: mbIds.length } },
-    };
+    return { result: await campaignOut(tx, tid, p.campaignId), event: { type: "outreach.campaign.created",
+      payload: { campaignId: p.campaignId, steps: p.steps.length, mailboxes: mbIds.length } } };
   },
-  (e) => (pgCode(e) === "23505" && pgConstraint(e) === "outreach_campaigns_pkey" ? idInUse() : undefined),
+  (e) => (pgErrCode(e) === "23505" && pgErrConstraint(e) === "outreach_campaigns_pkey" ? idInUse() : undefined),
 );
 
 export const importProspectsHandler = outreachAction(
@@ -100,8 +97,8 @@ export const importProspectsHandler = outreachAction(
   async ({ tx, tid, p, at }) => {
     await tx.query("SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))", [`outreach-import:${tid}`]);
     const camp = (await loadCampaign(tx, tid, p.campaignId, true))!;
-    if (camp.status === "active") throw refuse("campaign_active");
-    if (camp.status !== "draft" && camp.status !== "paused") throw refuse("campaign_not_activatable");
+    need(camp.status !== "active", "campaign_active");
+    need(camp.status === "draft" || camp.status === "paused", "campaign_not_activatable");
     const [steps, mbIds] = [await loadCampaignSteps(tx, tid, camp.id), await campaignMailboxIds(tx, tid, camp.id)];
     const held = (await q1<{ n: number }>(tx,
       "SELECT count(*)::int AS n FROM outreach_prospects WHERE tenant_id=$1 AND campaign_id=$2", [tid, camp.id]))!.n;
@@ -120,9 +117,8 @@ export const importProspectsHandler = outreachAction(
       "SELECT mailbox_id, count(*)::int AS n FROM outreach_prospects WHERE tenant_id=$1 AND campaign_id=$2 GROUP BY mailbox_id",
       [tid, camp.id])) load.set(r.mailbox_id, r.n);
     const least = () => [...load.entries()].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))[0]![0];
-    const rejected: Array<{ index: number; reason: OutreachRowReason }> = [];
-    const kept = new Set<string>();
-    const rows: Array<readonly string[] | readonly (string | null)[]> = [];
+    const [rejected, kept, rows]: [Array<{ index: number; reason: OutreachRowReason }>, Set<string>, (string | null)[][]] =
+      [[], new Set(), []];
     let imported = 0;
     const reasonOf = (row: (typeof p.prospects)[number], email: string | null): OutreachRowReason | null => {
       if (!email) return "invalid_email";
@@ -130,15 +126,16 @@ export const importProspectsHandler = outreachAction(
       if (row.excluded) return dup ? "duplicate" : null;
       const vals = { firstName: row.firstName.trim(), company: row.company.trim(),
         industry: row.industry?.trim() ?? null, opener: openerOf(row) };
-      if (ROLE_PARTS.has(email.slice(0, email.lastIndexOf("@")))) return "role_address";
-      if (missingVariables(steps, vals).length > 0) return "missing_field";
-      if (renderTooLong(steps, vals)) return "render_too_long";
       const name = [vals.firstName, row.lastName ?? ""].join(" ").trim();
-      if (hardSuppressionHit({ email, website: row.website ?? null, company: vals.company, name })) return "hard_suppressed";
-      if (suppressed.has(email)) return "suppressed";
-      if (denied.has(email)) return "consent_denied";
-      if (dup) return "duplicate";
-      return row.mailboxId !== undefined && !load.has(row.mailboxId.toLowerCase()) ? "mailbox_not_in_campaign" : null;
+      const checks: ReadonlyArray<[boolean, OutreachRowReason]> = [
+        [ROLE_PARTS.has(email.slice(0, email.lastIndexOf("@"))), "role_address"],
+        [missingVariables(steps, vals).length > 0, "missing_field"],
+        [renderTooLong(steps, vals), "render_too_long"],
+        [Boolean(hardSuppressionHit({ email, website: row.website ?? null, company: vals.company, name })), "hard_suppressed"],
+        [suppressed.has(email), "suppressed"], [denied.has(email), "consent_denied"], [dup, "duplicate"],
+        [row.mailboxId !== undefined && !load.has(row.mailboxId.toLowerCase()), "mailbox_not_in_campaign"],
+      ];
+      return checks.find(([hit]) => hit)?.[1] ?? null;
     };
     for (const [index, row] of p.prospects.entries()) {
       const email = emails[index]!;
@@ -146,8 +143,7 @@ export const importProspectsHandler = outreachAction(
       if (reason) { rejected.push({ index, reason }); continue; }
       const named = row.mailboxId?.toLowerCase();
       const mb = named !== undefined && load.has(named) ? named : least();
-      load.set(mb, load.get(mb)! + 1);
-      kept.add(email);
+      load.set(mb, load.get(mb)! + 1); kept.add(email);
       const status = row.excluded ? "excluded" : "pending";
       if (status === "pending") imported += 1;
       rows.push([derivedId(tid, "outreach-prospect", email), mb, email, row.firstName.trim(), row.lastName ?? null,
@@ -155,18 +151,15 @@ export const importProspectsHandler = outreachAction(
     }
     if (held + rows.length > OUTREACH_MAX_PROSPECTS_PER_CAMPAIGN)
       throw new ValidationFailed("A campaign holds at most 5,000 prospects");
-    if (rows.length > 0) await tx.query(
-      `INSERT INTO outreach_prospects (tenant_id,id,campaign_id,mailbox_id,email,first_name,last_name,company,
-         industry,opener,website,status,created_at,updated_at)
-       SELECT $1, t.id, $2, t.mb, t.em, t.fn, t.ln, t.co, t.ind, t.op, t.web, t.st, $3, $3
-         FROM unnest($4::uuid[],$5::uuid[],$6::text[],$7::text[],$8::text[],$9::text[],$10::text[],
-           $11::text[],$12::text[],$13::text[]) AS t(id,mb,em,fn,ln,co,ind,op,web,st)`,
-      [tid, camp.id, at, ...Array.from({ length: 10 }, (_, col) => rows.map((r) => r[col]))]);
+    if (rows.length > 0) await tx.query(`INSERT INTO outreach_prospects (tenant_id,id,campaign_id,mailbox_id,email,first_name,last_name,
+        company,industry,opener,website,status,created_at,updated_at)
+      SELECT $1, t.id, $2, t.mb, t.em, t.fn, t.ln, t.co, t.ind, t.op, t.web, t.st, $3, $3
+        FROM unnest($4::uuid[],$5::uuid[],$6::text[],$7::text[],$8::text[],$9::text[],$10::text[],
+          $11::text[],$12::text[],$13::text[]) AS t(id,mb,em,fn,ln,co,ind,op,web,st)`,
+    [tid, camp.id, at, ...Array.from({ length: 10 }, (_, col) => rows.map((r) => r[col]))]);
     const excluded = rows.length - imported;
-    return {
-      result: { imported, excluded, rejected },
-      event: { type: "outreach.prospects.imported", payload: { campaignId: camp.id, imported, excluded, rejected: rejected.length } },
-    };
+    return { result: { imported, excluded, rejected }, event: { type: "outreach.prospects.imported",
+      payload: { campaignId: camp.id, imported, excluded, rejected: rejected.length } } };
   },
 );
 
@@ -174,62 +167,44 @@ export const activateCampaignHandler = outreachAction(
   resolveCampaign, activateOutreachCampaignCommandSchema,
   async ({ tx, tid, p, command, now, at }) => {
     const camp = (await loadCampaign(tx, tid, p.campaignId, true))!;
-    if (camp.status !== "draft" && camp.status !== "paused") throw refuse("campaign_not_activatable");
+    need(camp.status === "draft" || camp.status === "paused", "campaign_not_activatable");
     const open = await qRows<{ id: string; status: string }>(tx,
       "SELECT id, status FROM outreach_prospects WHERE tenant_id=$1 AND campaign_id=$2 AND status IN ('pending','active') ORDER BY id",
       [tid, camp.id]);
-    if (camp.content_digest !== p.contentDigest || prospectsDigest(open) !== p.prospectsDigest || open.length !== p.prospectCount)
-      throw refuse("campaign_changed");
-    if (open.length === 0) throw refuse("no_prospects");
-    if (await q1(tx, `SELECT 1 FROM outreach_campaign_mailboxes cm
+    need(camp.content_digest === p.contentDigest && prospectsDigest(open) === p.prospectsDigest && open.length === p.prospectCount,
+      "campaign_changed");
+    need(open.length > 0, "no_prospects");
+    need(!(await q1(tx, `SELECT 1 FROM outreach_campaign_mailboxes cm
       LEFT JOIN outreach_mailboxes m ON m.tenant_id=cm.tenant_id AND m.id=cm.mailbox_id
-      WHERE cm.tenant_id=$1 AND cm.campaign_id=$2 AND m.status IS DISTINCT FROM 'active'`, [tid, camp.id]))
-      throw refuse("mailbox_unavailable");
+      WHERE cm.tenant_id=$1 AND cm.campaign_id=$2 AND m.status IS DISTINCT FROM 'active'`, [tid, camp.id])), "mailbox_unavailable");
     const profile = await loadOutreachProfile(tx, tid);
-    if (!profile?.time_zone) throw refuse("time_zone_missing");
-    const addrErr = profileAddrProblem(profile);
-    if (addrErr) throw refuse(addrErr);
-    const tplErr = templateProblem(await loadCampaignSteps(tx, tid, camp.id));
-    if (tplErr) throw refuse(tplErr);
-    await tx.query(
-      `UPDATE outreach_campaigns SET status='active', paused_reason=NULL, activation_approval_id=$3, activated_at=$4, updated_at=$4
-        WHERE tenant_id=$1 AND id=$2`, [tid, camp.id, command.approvalReference.id, at]);
-    await tx.query(
-      `UPDATE outreach_prospects SET status='active', next_step=1, next_due_on=$3::date, updated_at=$4
-        WHERE tenant_id=$1 AND campaign_id=$2 AND status='pending'`,
-      [tid, camp.id, localMoment(profile.time_zone, now.getTime()).date, at]);
-    return {
-      result: await campaignOut(tx, tid, camp.id),
-      event: { type: "outreach.campaign.activated",
-        payload: { campaignId: camp.id, prospects: open.length, approvalId: command.approvalReference.id } },
-    };
+    need(profile?.time_zone, "time_zone_missing");
+    const [addrErr, tplErr] = [profileAddrProblem(profile!), templateProblem(await loadCampaignSteps(tx, tid, camp.id))];
+    need(!addrErr, addrErr ?? ""); need(!tplErr, tplErr ?? "");
+    await tx.query(`UPDATE outreach_campaigns SET status='active', paused_reason=NULL, activation_approval_id=$3,
+      activated_at=$4, updated_at=$4 WHERE tenant_id=$1 AND id=$2`, [tid, camp.id, command.approvalReference.id, at]);
+    await tx.query(`UPDATE outreach_prospects SET status='active', next_step=1, next_due_on=$3::date, updated_at=$4
+      WHERE tenant_id=$1 AND campaign_id=$2 AND status='pending'`,
+    [tid, camp.id, localMoment(profile!.time_zone!, now.getTime()).date, at]);
+    return { result: await campaignOut(tx, tid, camp.id), event: { type: "outreach.campaign.activated",
+      payload: { campaignId: camp.id, prospects: open.length, approvalId: command.approvalReference.id } } };
   },
 );
 
-export const pauseCampaignHandler = outreachAction(
-  resolveCampaign, pauseOutreachCampaignCommandSchema,
+export const pauseCampaignHandler = outreachAction(resolveCampaign, pauseOutreachCampaignCommandSchema,
   async ({ tx, tid, p, at }) => {
     const cur = (await loadCampaign(tx, tid, p.campaignId, true))!;
     const changed = await pauseCampaign(tx, tid, cur.id, "owner", at);
-    return {
-      result: await campaignOut(tx, tid, cur.id, changed ? undefined : cur),
-      event: { type: "outreach.campaign.paused", payload: { campaignId: cur.id, changed } },
-    };
-  },
-);
-
-export const stopProspectHandler = outreachAction(
-  resolveProspect, stopOutreachProspectCommandSchema,
+    return { result: await campaignOut(tx, tid, cur.id, changed ? undefined : cur),
+      event: { type: "outreach.campaign.paused", payload: { campaignId: cur.id, changed } } };
+  });
+export const stopProspectHandler = outreachAction(resolveProspect, stopOutreachProspectCommandSchema,
   async ({ tx, tid, p, at }) => {
     const changed = await stopProspect(tx, tid, p.prospectId, "stopped", at);
     const row = (await loadProspect(tx, tid, p.prospectId))!;
-    return {
-      result: { ...prospectRecord(row) },
-      event: { type: "outreach.prospect.stopped", payload: { prospectId: row.id, campaignId: row.campaign_id, changed } },
-    };
-  },
-);
-
+    return { result: { ...prospectRecord(row) },
+      event: { type: "outreach.prospect.stopped", payload: { prospectId: row.id, campaignId: row.campaign_id, changed } } };
+  });
 export const connectMailboxHandler = outreachAction(
   async (tx, t) => {
     if (t.type !== OUTREACH_MAILBOX_TARGET) throw new ValidationFailed("Mailboxes need an outreach_mailbox target");
@@ -245,24 +220,18 @@ export const connectMailboxHandler = outreachAction(
          daily_limit=$7, paused_until=NULL, pause_reason=NULL, updated_at=$9 WHERE outreach_mailboxes.id = $2
        RETURNING id, email, status`,
       [tid, p.mailboxId, p.email, p.displayName, p.sealedRefreshToken, p.grantedScopes, p.dailyLimit, actorId, at]);
-    if (!row) throw refuse("mailbox_id_mismatch");
-    return mbOut(row, "outreach.mailbox.connected");
+    need(row, "mailbox_id_mismatch");
+    return mbOut(row!, "outreach.mailbox.connected");
   },
 );
-
-export const disconnectMailboxHandler = outreachAction(
-  resolveMailbox, disconnectOutreachMailboxCommandSchema,
+export const disconnectMailboxHandler = outreachAction(resolveMailbox, disconnectOutreachMailboxCommandSchema,
   async ({ tx, tid, p, at }) => mbOut((await q1<{ id: string; email: string; status: string }>(tx,
     `UPDATE outreach_mailboxes SET status='disconnected', sealed_refresh_token=NULL, updated_at=$3
-      WHERE tenant_id=$1 AND id=$2 RETURNING id, email, status`, [tid, p.mailboxId, at]))!, "outreach.mailbox.disconnected"),
-);
+      WHERE tenant_id=$1 AND id=$2 RETURNING id, email, status`, [tid, p.mailboxId, at]))!, "outreach.mailbox.disconnected"));
 
 export const outreachHandlers: Readonly<Record<string, ActionHandler>> = Object.freeze({
-  [OUTREACH_CAMPAIGN_CREATE_ACTION]: createCampaignHandler,
-  [OUTREACH_PROSPECTS_IMPORT_ACTION]: importProspectsHandler,
-  [OUTREACH_CAMPAIGN_ACTIVATE_ACTION]: activateCampaignHandler,
-  [OUTREACH_CAMPAIGN_PAUSE_ACTION]: pauseCampaignHandler,
-  [OUTREACH_PROSPECT_STOP_ACTION]: stopProspectHandler,
-  [OUTREACH_MAILBOX_CONNECT_ACTION]: connectMailboxHandler,
+  [OUTREACH_CAMPAIGN_CREATE_ACTION]: createCampaignHandler, [OUTREACH_PROSPECTS_IMPORT_ACTION]: importProspectsHandler,
+  [OUTREACH_CAMPAIGN_ACTIVATE_ACTION]: activateCampaignHandler, [OUTREACH_CAMPAIGN_PAUSE_ACTION]: pauseCampaignHandler,
+  [OUTREACH_PROSPECT_STOP_ACTION]: stopProspectHandler, [OUTREACH_MAILBOX_CONNECT_ACTION]: connectMailboxHandler,
   [OUTREACH_MAILBOX_DISCONNECT_ACTION]: disconnectMailboxHandler,
 });

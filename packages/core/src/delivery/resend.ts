@@ -1,11 +1,11 @@
 // M5 Resend email adapter behind DeliveryProvider (resend.md R-1..R-6).
 import { z } from "zod";
-import { asRecord, classifyHttpOutcome, parseEnvKeys, parseOrThrow, postProvider, secureUrlField, type Fetch } from "./http.js";
+import { asObj } from "../common.js";
+import { classifyHttpOutcome, parseEnvKeys, parseOrThrow, postProvider, secureUrlField, type Fetch } from "./http.js";
 import type { DeliveryProvider, ProviderSendOutcome, ProviderSendRequest } from "./provider.js";
 
 export const RESEND_DEDUPE_WINDOW_MS = 86_400_000;
 export const RESEND_DEFAULT_BASE_URL = "https://api.resend.com";
-const RESPONSE_LIMIT = 64 * 1024;
 const TAG_RE = /^[A-Za-z0-9_-]{1,256}$/;
 const RESERVED = new Set([
   "from", "to", "cc", "bcc", "subject", "reply-to", "sender", "content-type",
@@ -24,10 +24,9 @@ export const resendConfigSchema = z.strictObject({
 export type ResendConfig = z.input<typeof resendConfigSchema>;
 
 const errorName = (body: unknown): string | null => {
-  const n = asRecord(body)?.name;
+  const n = asObj(body)?.name;
   return typeof n === "string" ? (n.toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 60) || null) : null;
 };
-
 /** R-3: 408/409 stay `uncertain`; 400/413/422 `rejected`; other 4xx `failed`. */
 export const classifyResendResponse = (status: number, body: unknown): ProviderSendOutcome =>
   classifyHttpOutcome("resend", status, body, {
@@ -45,27 +44,23 @@ function buildBody(
     [!TAG_RE.test(req.tenantId) || !TAG_RE.test(req.deliveryId), "invalid_tag"],
   ] as const).find(([hit]) => hit);
   if (bad) return { ok: false, code: `resend_${bad[1]}` };
-  const headers: Record<string, string> = {};
-  const lower = new Map<string, string>();
+  const headers: Record<string, string> = {}, lower = new Map<string, string>();
   for (const [k, v] of Object.entries(req.headers)) {
     if (!/^[A-Za-z0-9-]{1,100}$/.test(k) || RESERVED.has(k.toLowerCase()) || /[\r\n\u0000]/.test(v) || v.length > 2000)
       return { ok: false, code: "resend_invalid_header" };
-    headers[k] = v;
-    lower.set(k.toLowerCase(), v);
+    headers[k] = v; lower.set(k.toLowerCase(), v);
   }
   const unsub = lower.get("list-unsubscribe");
   if (!unsub || !/<https:\/\/[^<>\s]+>/.test(unsub) || lower.get("list-unsubscribe-post") !== "List-Unsubscribe=One-Click")
     return { ok: false, code: "resend_unsubscribe_missing" };
   return {
-    ok: true,
-    body: JSON.stringify({
+    ok: true, body: JSON.stringify({
       from: cfg.from, to: [req.to], subject: req.subject, text: req.text, headers,
       ...(cfg.replyTo === undefined ? {} : { reply_to: cfg.replyTo }),
       tags: [{ name: "zs_tenant", value: req.tenantId }, { name: "zs_delivery", value: req.deliveryId }],
     }),
   };
 }
-
 export function createResendProvider(deps: { readonly config: ResendConfig; readonly fetch?: Fetch }): DeliveryProvider {
   const cfg = parseOrThrow(resendConfigSchema, deps.config, "Invalid Resend config");
   const doFetch: Fetch = deps.fetch ?? ((input, init) => fetch(input, init));
@@ -76,17 +71,14 @@ export function createResendProvider(deps: { readonly config: ResendConfig; read
       const built = buildBody(cfg, req);
       if (!built.ok) return { status: "rejected", code: built.code };
       return postProvider(doFetch, endpoint, {
-        method: "POST",
-        headers: {
+        method: "POST", body: built.body, headers: {
           Authorization: `Bearer ${cfg.apiKey}`, "Content-Type": "application/json",
           "Idempotency-Key": req.idempotencyKey, "User-Agent": "zs-business-delivery",
         },
-        body: built.body,
-      }, "resend", RESPONSE_LIMIT, signal, classifyResendResponse);
+      }, "resend", 64 * 1024, signal, classifyResendResponse);
     },
   };
 }
-
 export function parseResendEnv(env: Readonly<Record<string, string | undefined>>): ResendConfig {
   // Local schema keeps env var names tree-shakeable out of API bundles.
   const d = parseEnvKeys(z.object({

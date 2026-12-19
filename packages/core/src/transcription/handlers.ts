@@ -38,85 +38,59 @@ async function lockLeased(tx: Transaction, tenantId: string, jobId: string, toke
 export const enqueueTranscriptionHandler: ActionHandler = {
   resolveTarget: resolveJob,
   async handle({ tx, command, binding, now, config }) {
-    const { payload } = parseOrFail(enqueueCommandSchema, command);
-    const at = clockInstant(now);
+    const { payload: p } = parseOrFail(enqueueCommandSchema, command), tid = binding.tenantId, at = clockInstant(now);
     let jobId: string, sourceId: string | null = null, declaredBytes: number | null = null;
-    if (payload.sourceKind === "voicemail") {
-      if (binding.actorId !== transcriptionActorId(binding.tenantId)) throw new TenantDenied();
-      const voicemails = (config as TranscriptionDispatchConfig).voicemails;
-      if (!voicemails || !(await voicemails.find(tx, binding.tenantId, payload.voicemailId))) throw new NotFound();
-      if (!(await voicemails.transcriptionAllowed(tx, binding.tenantId)))
+    if (p.sourceKind === "voicemail") {
+      if (binding.actorId !== transcriptionActorId(tid)) throw new TenantDenied();
+      const vm = (config as TranscriptionDispatchConfig).voicemails;
+      if (!vm || !(await vm.find(tx, tid, p.voicemailId))) throw new NotFound();
+      if (!(await vm.transcriptionAllowed(tx, tid)))
         throw new Conflict("Voicemail transcription is not turned on", { reason: "consent_required" });
-      jobId = voicemailJobId(binding.tenantId, payload.voicemailId);
-      sourceId = payload.voicemailId;
-    } else {
-      jobId = payload.jobId;
-      declaredBytes = payload.declaredBytes;
-    }
+      jobId = voicemailJobId(tid, p.voicemailId); sourceId = p.voicemailId;
+    } else { jobId = p.jobId; declaredBytes = p.declaredBytes; }
     if (command.target.id !== jobId) throw new ValidationFailed("The job ID does not match the request");
-    await insertUnique(tx,
-      `INSERT INTO transcription_jobs
-         (tenant_id,id,source_kind,source_id,declared_bytes,status,attempts,next_attempt_at,requested_by,created_at,updated_at)
-       VALUES ($1,$2,$3,$4,$5,'queued',0,$6,$7,$6,$6)`,
-      [binding.tenantId, jobId, payload.sourceKind, sourceId, declaredBytes, at, binding.actorId]);
-    return {
-      result: { jobId, status: "queued" } as JsonValue,
-      event: { type: "transcription.job.queued", payload: { jobId } },
-    };
+    await insertUnique(tx, `INSERT INTO transcription_jobs
+        (tenant_id,id,source_kind,source_id,declared_bytes,status,attempts,next_attempt_at,requested_by,created_at,updated_at)
+      VALUES ($1,$2,$3,$4,$5,'queued',0,$6,$7,$6,$6)`, [tid, jobId, p.sourceKind, sourceId, declaredBytes, at, binding.actorId]);
+    return { result: { jobId, status: "queued" } as JsonValue, event: { type: "transcription.job.queued", payload: { jobId } } };
   },
 };
-
 export const completeTranscriptionHandler: ActionHandler = {
   resolveTarget: resolveJob,
   async handle({ tx, command, binding, now, generateId }) {
-    const { payload } = parseOrFail(completeCommandSchema, command);
-    assertActorJob(binding.actorId, transcriptionActorId(binding.tenantId), command.target.id, payload.jobId);
+    const { payload: p } = parseOrFail(completeCommandSchema, command), tid = binding.tenantId;
+    assertActorJob(binding.actorId, transcriptionActorId(tid), command.target.id, p.jobId);
     const at = clockInstant(now);
-    await lockLeased(tx, binding.tenantId, payload.jobId, payload.leaseToken, payload.attempt);
+    await lockLeased(tx, tid, p.jobId, p.leaseToken, p.attempt);
     const job = (await one<{ source_kind: string; source_id: string | null }>(tx,
-      "SELECT source_kind, source_id FROM transcription_jobs WHERE tenant_id=$1 AND id=$2",
-      [binding.tenantId, payload.jobId]))!;
-    const { transcript } = payload, transcriptId = generateId();
-    await tx.query(
-      `INSERT INTO transcripts
-         (tenant_id,id,job_id,source_kind,source_id,attempt,model_ids,language,duration_ms,speaker_count,segments,created_at,expires_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11::jsonb,$12,$13)`,
-      [binding.tenantId, transcriptId, payload.jobId, job.source_kind, job.source_id, payload.attempt,
-        JSON.stringify(transcript.modelIds), transcript.language, transcript.durationMs,
-        speakersOf(transcript.segments).length, JSON.stringify(transcript.segments), at,
-        new Date(now.getTime() + TRANSCRIPT_RETENTION_MS).toISOString()]);
-    await tx.query(
-      `UPDATE transcription_jobs SET status='completed', last_error_code=NULL, completed_at=$3, updated_at=$3
-        WHERE tenant_id=$1 AND id=$2`, [binding.tenantId, payload.jobId, at]);
-    return {
-      result: { jobId: payload.jobId, transcriptId, status: "completed" } as JsonValue,
-      event: { type: "transcription.job.completed", payload: { jobId: payload.jobId, transcriptId } },
-    };
+      "SELECT source_kind, source_id FROM transcription_jobs WHERE tenant_id=$1 AND id=$2", [tid, p.jobId]))!;
+    const { transcript: t } = p, transcriptId = generateId();
+    await tx.query(`INSERT INTO transcripts
+        (tenant_id,id,job_id,source_kind,source_id,attempt,model_ids,language,duration_ms,speaker_count,segments,created_at,expires_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11::jsonb,$12,$13)`,
+    [tid, transcriptId, p.jobId, job.source_kind, job.source_id, p.attempt, JSON.stringify(t.modelIds), t.language, t.durationMs,
+      speakersOf(t.segments).length, JSON.stringify(t.segments), at, new Date(now.getTime() + TRANSCRIPT_RETENTION_MS).toISOString()]);
+    await tx.query("UPDATE transcription_jobs SET status='completed', last_error_code=NULL, completed_at=$3, updated_at=$3" +
+      " WHERE tenant_id=$1 AND id=$2", [tid, p.jobId, at]);
+    return { result: { jobId: p.jobId, transcriptId, status: "completed" } as JsonValue,
+      event: { type: "transcription.job.completed", payload: { jobId: p.jobId, transcriptId } } };
   },
 };
-
 export const failTranscriptionHandler: ActionHandler = {
   resolveTarget: resolveJob,
   async handle({ tx, command, binding, now }) {
-    const { payload } = parseOrFail(failCommandSchema, command);
-    assertActorJob(binding.actorId, transcriptionActorId(binding.tenantId), command.target.id, payload.jobId);
-    const at = clockInstant(now);
-    const job = await lockLeased(tx, binding.tenantId, payload.jobId, payload.leaseToken, payload.attempt);
-    const dead = TRANSCRIPTION_FINAL_ERRORS.includes(payload.errorCode) || job.attempts >= TRANSCRIPTION_MAX_ATTEMPTS;
+    const { payload: p } = parseOrFail(failCommandSchema, command), tid = binding.tenantId;
+    assertActorJob(binding.actorId, transcriptionActorId(tid), command.target.id, p.jobId);
+    const at = clockInstant(now), job = await lockLeased(tx, tid, p.jobId, p.leaseToken, p.attempt);
+    const dead = TRANSCRIPTION_FINAL_ERRORS.includes(p.errorCode) || job.attempts >= TRANSCRIPTION_MAX_ATTEMPTS;
     const status = dead ? "dead_letter" : "failed";
     const nextAttemptAt = dead ? null : new Date(now.getTime() + RETRY_BASE_MS * 2 ** (job.attempts - 1)).toISOString();
-    await tx.query(
-      `UPDATE transcription_jobs SET status=$3, last_error_code=$4,
-         next_attempt_at=coalesce($5::timestamptz, next_attempt_at), lease_expires_at=$6, updated_at=$6
-        WHERE tenant_id=$1 AND id=$2`,
-      [binding.tenantId, payload.jobId, status, payload.errorCode, nextAttemptAt, at]);
-    return {
-      result: { jobId: payload.jobId, status, nextAttemptAt } as JsonValue,
-      event: {
-        type: dead ? "transcription.job.dead_letter" : "transcription.job.failed",
-        payload: { jobId: payload.jobId, errorCode: payload.errorCode },
-      },
-    };
+    await tx.query(`UPDATE transcription_jobs SET status=$3, last_error_code=$4,
+        next_attempt_at=coalesce($5::timestamptz, next_attempt_at), lease_expires_at=$6, updated_at=$6 WHERE tenant_id=$1 AND id=$2`,
+    [tid, p.jobId, status, p.errorCode, nextAttemptAt, at]);
+    return { result: { jobId: p.jobId, status, nextAttemptAt } as JsonValue,
+      event: { type: dead ? "transcription.job.dead_letter" : "transcription.job.failed",
+        payload: { jobId: p.jobId, errorCode: p.errorCode } } };
   },
 };
 

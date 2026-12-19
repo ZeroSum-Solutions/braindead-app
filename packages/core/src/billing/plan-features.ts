@@ -18,13 +18,11 @@ export interface PlanFeatureDeploy { readonly voiceWebhook: boolean }
 const AGENT_FEATURES = [
   "inquiry_followup", "appointment_reminder", "review_request",
 ] as const satisfies readonly ("inquiry_followup" | TemplatedKind)[];
-
 export async function freshRunners(tx: Transaction, now: Date): Promise<ReadonlySet<PlanRunner>> {
-  const rows = (await tx.query<{ runner: PlanRunner; beat_at: Date; fresh_for_seconds: number }>(
-    "SELECT runner, beat_at, fresh_for_seconds FROM runner_heartbeats")).rows;
+  const { rows } = await tx.query<{ runner: PlanRunner; beat_at: Date; fresh_for_seconds: number }>(
+    "SELECT runner, beat_at, fresh_for_seconds FROM runner_heartbeats");
   return new Set(rows.filter((r) => now.getTime() - r.beat_at.getTime() <= r.fresh_for_seconds * 1000).map((r) => r.runner));
 }
-
 export async function planFeatureFacts(
   tx: Transaction, tenantId: string, now: Date, deploy: PlanFeatureDeploy,
 ): Promise<Record<PlanFeatureKind, PlanFeatureFacts>> {
@@ -50,10 +48,8 @@ export async function planFeatureFacts(
     facts[kind] = { running: live(kind, rev?.channel ?? null), blockedBy, approved, equipped };
   }
   const voice = await one<{ textback_enabled: boolean }>(tx, "SELECT textback_enabled FROM voice_numbers WHERE tenant_id=$1", [tenantId]);
-  facts.missed_call_textback = {
-    running: deploy.voiceWebhook && live("missed_call_textback", null),
-    blockedBy: voice?.textback_enabled ? null : "disabled", approved: true, equipped: (await smsSenderNumber(tx, tenantId)) !== null,
-  };
+  facts.missed_call_textback = { running: deploy.voiceWebhook && live("missed_call_textback", null),
+    blockedBy: voice?.textback_enabled ? null : "disabled", approved: true, equipped: (await smsSenderNumber(tx, tenantId)) !== null };
   return facts;
 }
 

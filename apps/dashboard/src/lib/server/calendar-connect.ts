@@ -9,11 +9,9 @@ import { isHttps, jsonAnswer, reportSetupProblem, trustProxyFromEnv, type LiveSe
 import { isSameOrigin } from "./origin";
 
 export { namesGrant };
-export const CONNECT_COOKIE = "zs-calendar-connect"; export const GRANT_COOKIE = "zs-calendar-grant";
-export const CONNECT_RETURN_PATH = "/account/connections";
-const COOKIE_PATH = "/api"; const COOKIE_MAX_AGE_SECONDS = 10 * 60;
-const REASON = /^[a-z_]{1,40}$/; const MAX_PARAM_LENGTH = 4096;
-const CONNECT_START = ["v1", "calendar", "google", "connect"];
+export const CONNECT_COOKIE = "zs-calendar-connect", GRANT_COOKIE = "zs-calendar-grant";
+const CONNECT_RETURN_PATH = "/account/connections", COOKIE_PATH = "/api", COOKIE_MAX_AGE_SECONDS = 10 * 60;
+const REASON = /^[a-z_]{1,40}$/, MAX_PARAM_LENGTH = 4096, CONNECT_START = ["v1", "calendar", "google", "connect"];
 const GRANT_READERS = [["GET", ["v1", "calendar", "google", "pending"]], ["POST", ["v1", "calendar", "google", "confirm"]]] as const;
 export const isConnectStart = (m: string, p: readonly string[]) => m === "POST" && isRoute(p, CONNECT_START);
 export const readsPendingGrant = (m: string, p: readonly string[]) => GRANT_READERS.some(([v, r]) => v === m && isRoute(p, r));
@@ -38,11 +36,9 @@ export function discardPendingGrant(req: Request, setup: LiveSetup | null): Resp
   return emptyNoStore(204, [expiredGrantCookie(req, trustProxy)]);
 }
 
-export interface BoundStart { readonly body: Uint8Array<ArrayBuffer>; readonly cookie: string }
-export function bindConnectStart(req: Request, bytes: Uint8Array, trustProxy: boolean): BoundStart | null {
+export function bindConnectStart(req: Request, bytes: Uint8Array, trustProxy: boolean) {
   const bound = bindJsonBody(bytes, browserKeyOf(req));
-  if (!bound) return null;
-  return { body: bound.body, cookie: calCookie(CONNECT_COOKIE, bound.key, isHttps(req, trustProxy), COOKIE_MAX_AGE_SECONDS) };
+  return bound && { body: bound.body, cookie: calCookie(CONNECT_COOKIE, bound.key, isHttps(req, trustProxy), COOKIE_MAX_AGE_SECONDS) };
 }
 
 const calLanding = (outcome: Record<string, string>, cookie?: string) =>

@@ -8,7 +8,7 @@ import {
   type EdgeDependencies, type InboundTextOutcome, type KeywordReplies, type SmsStatusOutcome, type TwilioAuthTokens,
 } from "@zs/core";
 import type { AppEnv } from "../app.js";
-import { limitBody } from "./http.js";
+import { jsonHandled, limitBody } from "./http.js";
 import { createMemoryRateLimiter, type RateLimiter } from "./limiter.js";
 
 export interface TwilioWebhookConfig {
@@ -24,15 +24,12 @@ const xml = (c: Context<AppEnv>, body: string) => c.body(body, 200, { "Content-T
 export function twilioWebhookRoutes(
   edge: EdgeDependencies, config: TwilioWebhookConfig, requestEdge: (c: Context<AppEnv>) => EdgeDependencies,
 ) {
-  const base = trimTrailingSlashes(config.webhookBaseUrl);
-  const limiter = config.limiter ?? createMemoryRateLimiter(edge.clock);
-  const voiceLimiter = { take: (ch: Parameters<RateLimiter["take"]>[0]) => limiter.take(ch) };
+  const base = trimTrailingSlashes(config.webhookBaseUrl), limiter = config.limiter ?? createMemoryRateLimiter(edge.clock);
   const tenantOf = (c: Context<AppEnv>) => c.req.param("tenantId") ?? "";
-  const voiceSession = (c: Context<AppEnv>) => createVoiceSession(requestEdge(c), { webhookBaseUrl: base, limiter: voiceLimiter });
-
+  const voiceSession = (c: Context<AppEnv>) =>
+    createVoiceSession(requestEdge(c), { webhookBaseUrl: base, limiter: { take: (ch) => limiter.take(ch) } });
   const withVerified = (handler: (c: Context<AppEnv>, f: Record<string, string>) => Promise<Response>) => async (c: Context<AppEnv>) => {
-    const params = parseTwilioForm(new Uint8Array(await c.req.arrayBuffer()));
-    const url = new URL(c.req.url);
+    const params = parseTwilioForm(new Uint8Array(await c.req.arrayBuffer())), url = new URL(c.req.url);
     const sigOk = params && verifyTwilioSignature({
       tokens: config.tokens, url: `${base}${url.pathname}${url.search}`, params, signature: c.req.header("x-twilio-signature"),
     });
@@ -45,33 +42,31 @@ export function twilioWebhookRoutes(
     if (!callSidSchema.safeParse(f.CallSid).success) return c.json(apiErrorBody("ValidationFailed", "Invalid CallSid"), 400);
     return xml(c, await answer(c, f).catch(retryable));
   });
-
-  return new Hono<AppEnv>().use("/webhooks/twilio/*", limitBody(TWILIO_WEBHOOK_BODY_LIMIT))
+  const app = new Hono<AppEnv>().use("/webhooks/twilio/*", limitBody(TWILIO_WEBHOOK_BODY_LIMIT))
     .post("/webhooks/twilio/status/:tenantId/:deliveryId", withVerified(async (c, fields) => {
       const cb = twilioStatusCallbackSchema.safeParse(fields);
       if (!cb.success) return c.json({ handled: false, reason: "unread_callback" }, 200);
       const s = createSmsStatusSession(requestEdge(c), config.providerName === undefined ? {} : { providerName: config.providerName });
       const out = await s.receive(tenantOf(c), c.req.param("deliveryId") ?? "", cb.data).catch(retryable);
       config.report?.({ kind: "status", messageSid: cb.data.MessageSid, outcome: out });
-      return c.json(out.handled ? { handled: true } : { handled: false, reason: out.reason }, 200);
+      return jsonHandled(c, out);
     }))
     .post("/webhooks/twilio/inbound/:tenantId", withVerified(async (c, fields) => {
       const msg = twilioInboundSchema.safeParse(fields);
       if (!msg.success) return xml(c, twiml(null));
-      const s = createTwilioInboundSession(
-        requestEdge(c), config.keywordReplies === undefined ? {} : { keywordReplies: config.keywordReplies },
-      );
-      const out = await s.receive(tenantOf(c), msg.data).catch(retryable);
+      const opts = config.keywordReplies === undefined ? {} : { keywordReplies: config.keywordReplies };
+      const out = await createTwilioInboundSession(requestEdge(c), opts).receive(tenantOf(c), msg.data).catch(retryable);
       config.report?.({ kind: "inbound", messageSid: msg.data.MessageSid, outcome: out });
       return xml(c, twiml(out.handled ? out.reply : null));
-    }))
-    .post("/webhooks/twilio/voice/:tenantId", voice((c, f) =>
-      voiceSession(c).incoming(tenantOf(c), { CallSid: f.CallSid!, From: f.From ?? "", To: f.To ?? "" })))
-    .post("/webhooks/twilio/voice/:tenantId/dial", voice((c, f) =>
-      voiceSession(c).dial(tenantOf(c), { CallSid: f.CallSid!, DialCallStatus: f.DialCallStatus ?? "" })))
-    .post("/webhooks/twilio/voice/:tenantId/gather", voice((c, f) =>
-      voiceSession(c).gather(tenantOf(c), { CallSid: f.CallSid!, Digits: f.Digits }, c.req.query("v"))))
-    .post("/webhooks/twilio/voice/:tenantId/recording", voice((c, f) => voiceSession(c).recording(tenantOf(c), {
+    }));
+  for (const [suffix, fn] of [
+    ["", (c, f) => voiceSession(c).incoming(tenantOf(c), { CallSid: f.CallSid!, From: f.From ?? "", To: f.To ?? "" })],
+    ["/dial", (c, f) => voiceSession(c).dial(tenantOf(c), { CallSid: f.CallSid!, DialCallStatus: f.DialCallStatus ?? "" })],
+    ["/gather", (c, f) => voiceSession(c).gather(tenantOf(c), { CallSid: f.CallSid!, Digits: f.Digits }, c.req.query("v"))],
+    ["/recording", (c, f) => voiceSession(c).recording(tenantOf(c), {
       CallSid: f.CallSid!, RecordingSid: f.RecordingSid, RecordingStatus: f.RecordingStatus, RecordingDuration: f.RecordingDuration,
-    }, c.req.query("step"))));
+    }, c.req.query("step"))],
+  ] as [string, (c: Context<AppEnv>, f: Record<string, string>) => Promise<string>][])
+    app.post(`/webhooks/twilio/voice/:tenantId${suffix}`, voice(fn));
+  return app;
 }

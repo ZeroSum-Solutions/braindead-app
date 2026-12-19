@@ -9,8 +9,8 @@ import type { AppEnv } from "../app.js";
 import { jsonBody } from "../routes/request.js";
 import { bookerAssets } from "./assets.js";
 import { createClientAddress, type ClientIpConfig } from "./client-ip.js";
-import { admitLimit, callerBucket, limitBody, noStore } from "./http.js";
-import { createMemoryRateLimiter, DEFAULT_RATE_LIMITS, type RateLimiter, type RateLimits } from "./limiter.js";
+import { admitLimit, callerBucket, limitBody, noStore, rateLimitsOf } from "./http.js";
+import { type RateLimiter, type RateLimits } from "./limiter.js";
 
 export type BotCheck = (input: { token: string | null; address: string }) => Promise<boolean>;
 export const allowAllBots: BotCheck = async () => true;
@@ -27,10 +27,8 @@ export class RateLimited extends Error {
 export function publicRoutes(
   edge: EdgeDependencies, config: PublicIntakeConfig, requestEdge: (c: Context<AppEnv>) => EdgeDependencies,
 ) {
-  const limits: RateLimits = { ...DEFAULT_RATE_LIMITS, ...config.limits };
-  const limiter = config.limiter ?? createMemoryRateLimiter(edge.clock);
-  const botCheck = config.botCheck ?? allowAllBots;
-  const resolveIp = createClientAddress(config.clientIp);
+  const { limits, limiter } = rateLimitsOf(edge, config);
+  const botCheck = config.botCheck ?? allowAllBots, resolveIp = createClientAddress(config.clientIp);
 
   const admit = async (c: Context<AppEnv>, kind: "read" | "write") => {
     const { address, bucket } = callerBucket(c, resolveIp);
@@ -82,10 +80,10 @@ export function publicRoutes(
     (c: Context) => c.html(ok ? hit : a.missingHtml, ok ? 200 : 404, headers);
   const site = new Hono()
     .get("/book/:key", (c) => htmlFor(verifyBookingKey(config.keySecrets, c.req.param("key")), a.pageHtml, a.pageHeaders)(c))
-    .get("/booker.js", (c) => c.body(a.bookerJs, 200, a.scriptHeaders))
-    .get("/booker.css", (c) => c.body(a.bookerCss, 200, a.styleHeaders))
-    .get("/embed.js", (c) => c.body(a.embedJs, 200, a.scriptHeaders))
-    .get("/manage/:token", (c) => htmlFor(verifyManageToken(config.keySecrets, c.req.param("token")), a.manageHtml, a.manageHeaders)(c))
-    .get("/manage.js", (c) => c.body(a.manageJs, 200, a.scriptHeaders));
+    .get("/manage/:token", (c) => htmlFor(verifyManageToken(config.keySecrets, c.req.param("token")), a.manageHtml, a.manageHeaders)(c));
+  for (const [path, body, hdrs] of [
+    ["/booker.js", a.bookerJs, a.scriptHeaders], ["/booker.css", a.bookerCss, a.styleHeaders],
+    ["/embed.js", a.embedJs, a.scriptHeaders], ["/manage.js", a.manageJs, a.scriptHeaders],
+  ] as const) site.get(path, (c) => c.body(body, 200, hdrs));
   return { api, site };
 }

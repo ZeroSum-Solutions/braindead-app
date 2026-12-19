@@ -79,9 +79,6 @@ export type BusinessProfile = z.infer<typeof businessProfileSchema>;
 export const agentBusinessProfileSchema = businessProfileSchema.omit({ factMarks: true }).extend({
   policies: z.array(obj({ title: z.string(), text: z.string() })),
 });
-export type AgentBusinessProfile = z.infer<typeof agentBusinessProfileSchema>;
-export const automationBusinessProfileSchema = agentBusinessProfileSchema;
-export type AutomationBusinessProfile = AgentBusinessProfile;
 
 export const businessProfileChangesSchema = businessProfileSchema
   .omit({ factMarks: true, revision: true, updatedAt: true })

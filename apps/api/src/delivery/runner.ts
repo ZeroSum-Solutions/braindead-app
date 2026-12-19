@@ -12,7 +12,7 @@ export const smsNotConfigured: DeliveryProvider = {
   name: "sms-not-configured", dedupeWindowMs: 86_400_000,
   send: async () => ({ status: "rejected", code: "sms_provider_not_configured" }),
 };
-export interface DeliveryRunnerDeps {
+interface DeliveryRunnerDeps {
   readonly env: DeliveryRunnerEnv; readonly pool: Pool; readonly clock: { now(): Date };
   readonly generateId: () => string; readonly fetch?: (input: string, init: RequestInit) => Promise<Response>;
   readonly report?: (event: DeliveryReport) => void;

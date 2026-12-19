@@ -8,6 +8,7 @@ import {
 import type { Transaction } from "@zs/db";
 import { z } from "zod";
 import { readClock } from "../booking/slots.js";
+import { qFirst, safeReport } from "../common.js";
 import { ConnectionsRefused } from "../edge/errors.js";
 import { derivedId } from "../edge/ids.js";
 import { memberDispatch, parseInput, type EdgeDependencies, type Principal } from "../edge/session.js";
@@ -18,9 +19,7 @@ import { countTokensWithAccess, getConnection, listConnections, listLiveConnecti
 import {
   callbackCharges, callbackStatusCharges, connectCharges, connectRefundCharges, runCharges, type ConnectionsQuotaReport,
 } from "./limits.js";
-import {
-  CONNECTOR_TIMEOUT_MS, TENANT_LIVE_SHOPIFY_SQL, chargeLimiter, safeReport, tryConnector, withDeadline,
-} from "./shared.js";
+import { CONNECTOR_TIMEOUT_MS, chargeLimiter, requireNotConnected, tryConnector, withDeadline } from "./shared.js";
 import {
   CONNECT_ATTEMPT_LIFETIME_MS, CONNECT_GRANT_LIFETIME_MS, attemptBrowserMatches, connectGrantId, connectIdempotencyKey,
   signConnectAttempt, signConnectGrant, verifyConnectAttempt, verifyConnectGrant, type ConnectAttempt, type ConnectGrant,
@@ -28,7 +27,6 @@ import {
 
 export const CALLBACK_WORKER_BUDGET_MS = CONNECTOR_TIMEOUT_MS; // C-5: inside the 10 s deadline
 export const REFUND_BUDGET_MS = 1_500; // C-4: two quick limiter calls
-
 const configOf = (deps: EdgeDependencies) => { if (!deps.connections) throw new NotFound(); return deps.connections; };
 const isComposioError = (e: unknown): boolean => e instanceof ComposioError;
 
@@ -39,26 +37,21 @@ const bodyOf = (body: unknown): unknown => { if (body instanceof UnreadBody) thr
 export function createConnectionsSession(deps: EdgeDependencies, principal: Principal) {
   const tenantId = uuidSchema.parse(principal.tenantId), actorId = uuidSchema.parse(principal.actorId);
   const lowerTenant = tenantId.toLowerCase(), lowerActor = actorId.toLowerCase();
-  const run = memberDispatch(deps, { tenantId, actorId });
-  const now = () => new Date(readClock(deps.clock));
+  const run = memberDispatch(deps, { tenantId, actorId }), now = () => new Date(readClock(deps.clock));
   const read = <T>(work: (tx: Transaction) => Promise<T>) => deps.db.tenant(tenantId, async (tx) => {
-    await requireMember(tx, tenantId, actorId, "integrations");
-    return work(tx);
+    await requireMember(tx, tenantId, actorId, "integrations"); return work(tx);
   });
-  const owned = <T extends { tenantId: string; actorId: string }>(t: T | null): T | null =>
+  const owned = <T extends { tenantId: string; actorId: string }>(t: T | null) =>
     t && t.tenantId === lowerTenant && t.actorId === lowerActor ? t : null;
   const stagedGrant = (token: unknown): ConnectGrant & { readonly grantId: string } => {
     const grant = owned(verifyConnectGrant(configOf(deps).stateSecrets, typeof token === "string" ? token : undefined, now()));
     if (!grant) throw new NotFound("No connection waits for you");
     return { ...grant, grantId: connectGrantId(token as string) };
   };
-  const dispatchConn = (
-    actionType: string, id: string, idempotencyKey: string, payload: Parameters<typeof run>[0]["payload"],
-  ) =>
-    run({
-      actionType, target: { tenantId, type: "connection", id }, idempotencyKey, payload,
-      approvalReference: { tenantId, id: derivedId(tenantId, idempotencyKey, "approval") },
-    });
+  const dispatchConn = (actionType: string, id: string, idempotencyKey: string, payload: Parameters<typeof run>[0]["payload"]) => run({
+    actionType, target: { tenantId, type: "connection", id }, idempotencyKey, payload,
+    approvalReference: { tenantId, id: derivedId(tenantId, idempotencyKey, "approval") },
+  });
 
   return {
     async list(): Promise<ConnectionList> {
@@ -74,11 +67,7 @@ export function createConnectionsSession(deps: EdgeDependencies, principal: Prin
         const named = typeof toolkitParam === "string" && toolkitSchema.safeParse(toolkitParam).success ? toolkitParam : undefined;
         if (!named || !catalogToolkit(named)) throw new NotFound();
         const parsed = parseInput(connectConnectionRequestSchema, bodyOf(body));
-        const liveSql = named === "shopify" ? TENANT_LIVE_SHOPIFY_SQL
-          : "SELECT 1 FROM connections WHERE tenant_id=$1 AND toolkit=$2 AND status IN ('active','reauthorize','disconnecting')";
-        if ((await tx.query(liveSql, named === "shopify" ? [tenantId] : [tenantId, named])).rowCount) {
-          throw new Conflict("This app is already connected", { reason: "already_connected" });
-        }
+        await requireNotConnected(tx, tenantId, named);
         return { toolkit: named, request: parsed, memberId: member.memberId };
       });
       const receipt = await chargeLimiter(connections.limiter, connectCharges(tenantId), signal, true);
@@ -91,10 +80,7 @@ export function createConnectionsSession(deps: EdgeDependencies, principal: Prin
             const opts = { signal: withDeadline(signal, REFUND_BUDGET_MS) };
             const allowance = await connections.limiter.take(connectRefundCharges(tenantId), opts);
             if (!allowance.ok) outcome = "capped";
-            else {
-              phase = "refund";
-              outcome = (await connections.limiter.refund(receipt, opts)) > 0 ? "refunded" : "nothing_to_give";
-            }
+            else { phase = "refund"; outcome = (await connections.limiter.refund(receipt, opts)) > 0 ? "refunded" : "nothing_to_give"; }
           }
         } catch { outcome = phase === "refund" ? "commit_unknown" : "failed"; }
         safeReport(connections.report, { kind: "connect_refund", tenantId, outcome });
@@ -153,10 +139,10 @@ export function createConnectionsSession(deps: EdgeDependencies, principal: Prin
       const connections = configOf(deps);
       const attemptId = await read(async () => {
         const open = (t: unknown) => (typeof t === "string" ? t : undefined);
-        const g = owned(verifyConnectGrant(connections.stateSecrets, open(tokens.grant), now()));
-        const a = g ?? owned(verifyConnectAttempt(connections.stateSecrets, open(tokens.attempt), now()));
-        if (!a) throw new NotFound();
-        return a.attemptId;
+        const found = owned(verifyConnectGrant(connections.stateSecrets, open(tokens.grant), now()))
+          ?? owned(verifyConnectAttempt(connections.stateSecrets, open(tokens.attempt), now()));
+        if (!found) throw new NotFound();
+        return found.attemptId;
       });
       const ans = await tryConnector(connections.connector.cancel({ tenantId, attemptId }, withDeadline(signal)), isComposioError);
       if (ans.outcome === "cancelled") return { cancelled: true, revokeFailed: ans.revokeFailed };
@@ -209,11 +195,9 @@ export function createConnectionsCallback(deps: EdgeDependencies) {
     try { await deps.db.tenant(a.tenantId, (tx) => requireMember(tx, a.tenantId, a.actorId, "integrations")); }
     catch (e) { if (e instanceof TenantDenied) return fail("forbidden"); throw e; }
     const charges = status ? callbackStatusCharges(a.tenantId, a.attemptId) : callbackCharges(a.tenantId);
-    const taken = await connections.limiter.take(charges, signal ? { signal } : {});
-    if (!taken.ok) return fail("rate_limited");
-    const existing = await deps.db.tenant(a.tenantId, (tx) => tx.query<{ status: string; toolkit: string; composio_account_id: string }>(
-      "SELECT status, toolkit, composio_account_id FROM connections WHERE tenant_id=$1 AND id=$2",
-      [a.tenantId, a.connectionId]).then((r) => r.rows[0]));
+    if (!(await connections.limiter.take(charges, signal ? { signal } : {})).ok) return fail("rate_limited");
+    const existing = await deps.db.tenant(a.tenantId, (tx) => qFirst<{ status: string; toolkit: string; composio_account_id: string }>(
+      tx, "SELECT status, toolkit, composio_account_id FROM connections WHERE tenant_id=$1 AND id=$2", [a.tenantId, a.connectionId]));
     if (existing) {
       return existing.status === "active" && existing.toolkit === a.toolkit && existing.composio_account_id === a.composioAccountId
         ? { kind: "connected" } : fail("conflict");
@@ -228,10 +212,8 @@ export function createConnectionsCallback(deps: EdgeDependencies) {
     if (ans.outcome === "refused") return ans.reason === "invalid_attempt" ? { kind: "invalid" } : fail(ans.reason);
     if (ans.composioAccountId !== a.composioAccountId) return fail("not_connected");
     const grant = signConnectGrant(connections.stateSecrets.current, {
-      tenantId: a.tenantId, actorId: a.actorId, toolkit: a.toolkit, attemptId: a.attemptId, connectionId: a.connectionId,
-      composioAccountId: ans.composioAccountId, authConfigId: a.authConfigId, browserHash: a.browserHash,
-      accountDomain: ans.accountDomain, externalAccountId: ans.externalAccountId, accountLabel: ans.accountLabel,
-      expiresAt: now().getTime() + CONNECT_GRANT_LIFETIME_MS,
+      ...a, composioAccountId: ans.composioAccountId, accountDomain: ans.accountDomain,
+      externalAccountId: ans.externalAccountId, accountLabel: ans.accountLabel, expiresAt: now().getTime() + CONNECT_GRANT_LIFETIME_MS,
     });
     return grant === null ? fail("provider_unavailable") : { kind: "confirm", grant };
   }
@@ -251,11 +233,6 @@ export type ConnectionRunResult =
   | { readonly ok: true; readonly data: unknown; readonly truncated: boolean }
   | { readonly ok: false; readonly error: { readonly code: ConnectionToolErrorCode; readonly retryAfterSeconds?: number } };
 
-const jsonSchemaOf = (schema: z.ZodType): Record<string, unknown> => {
-  const { $schema: _, ...rest } = z.toJSONSchema(schema, { io: "input", unrepresentable: "any" }) as Record<string, unknown>;
-  return rest;
-};
-
 /** C-10: MCP tools for a `connections:read` token's tenant. */
 export function createConnectionsTools(deps: EdgeDependencies, tenantId: string) {
   const tenant = uuidSchema.parse(tenantId);
@@ -268,9 +245,11 @@ export function createConnectionsTools(deps: EdgeDependencies, tenantId: string)
       configOf(deps);
       const found = await live(connectionId);
       if (!found || (found.status !== "active" && found.status !== "reauthorize")) return null;
-      return connectionToolkit(found.toolkit)?.tools.map(
-        (t) => ({ name: t.name, description: t.description, inputSchema: jsonSchemaOf(t.inputSchema) }),
-      ) ?? null;
+      return connectionToolkit(found.toolkit)?.tools.map((t) => {
+        const { $schema: _, ...inputSchema } = z.toJSONSchema(t.inputSchema, { io: "input", unrepresentable: "any" }) as
+          Record<string, unknown>;
+        return { name: t.name, description: t.description, inputSchema };
+      }) ?? null;
     },
     async run(
       input: { connectionId: string; tool: string; arguments: Record<string, unknown> }, signal?: AbortSignal,

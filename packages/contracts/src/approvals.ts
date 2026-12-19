@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  actionCommandSchema, actionOutSchema, actionResultSchema, idCmdSchema, idSchema, instantSchema,
-  intRange, jsonValueSchema, obj, pageQuerySchema, pageSchema, postgresText, targetSchema,
+  actionCommandSchema, actionOutSchema, actionResultSchema, idSchema, instantSchema,
+  intRange, jsonValueSchema, obj, pageQuerySchema, pageSchema, postgresText, targetCmd, targetSchema,
 } from "./primitives.js";
 
 /** M3b approval record (approvals.md A-1..A-16). */
@@ -22,12 +22,12 @@ export const proposedActionSchema = obj({
 export const requestApprovalInputSchema = obj({
   approvalId: idSchema, action: proposedActionSchema, summary: noteSchema, expiresInMinutes: expiresInMinutesSchema,
 });
-export const requestApprovalCommandSchema = idCmdSchema("approval.request", "approval", requestApprovalInputSchema, "approvalId");
+const approvalCmd = targetCmd("approval", "approvalId");
+export const requestApprovalCommandSchema = approvalCmd("approval.request", requestApprovalInputSchema);
 export const decideApprovalInputSchema = obj({ approvalId: idSchema, note: noteSchema.optional() });
-const decisionCmd = <T extends string>(actionType: T) => idCmdSchema(actionType, "approval", decideApprovalInputSchema, "approvalId");
-export const approveApprovalCommandSchema = decisionCmd("approval.approve");
-export const rejectApprovalCommandSchema = decisionCmd("approval.reject");
-export const revokeApprovalCommandSchema = decisionCmd("approval.revoke");
+export const approveApprovalCommandSchema = approvalCmd("approval.approve", decideApprovalInputSchema);
+export const rejectApprovalCommandSchema = approvalCmd("approval.reject", decideApprovalInputSchema);
+export const revokeApprovalCommandSchema = approvalCmd("approval.revoke", decideApprovalInputSchema);
 
 /** A-16: resolved message send bound at proposal time. */
 export const approvalSendSchema = obj({

@@ -2,9 +2,9 @@
 import type { Pool } from "pg";
 import { memberEmailSchema, uuidSchema, type MemberRole } from "@zs/contracts";
 import { lockMembership } from "@zs/core";
-import { asService, type Transaction } from "@zs/db";
+import { asService } from "@zs/db";
 import { describeError, refuser } from "./hosted.js";
-import { DryRunRollback, runDryRollback, runManagedFlow, verifyClaim } from "./script-utils.js";
+import { DryRunRollback, qOne, readMemberRow, readTenantName, runDryRollback, runManagedFlow, verifyClaim } from "./script-utils.js";
 
 export interface ProvisionOwnerDeps {
   readonly service: Pool; readonly clock: { now(): Date }; readonly generateId: () => string; readonly auth: AuthAdmin;
@@ -37,9 +37,6 @@ const RESIGN_NOTE = "The user's tenant claim was just set: tokens issued before 
 const PENDING_NOTE =
   "No Supabase Auth user has this email yet: the owner is a pending member. Create the user "
   + "(Supabase dashboard > Authentication > Add user, or let them sign up), then re-run this step to bind it.";
-const memberByEmail = async (tx: Transaction, tenantId: string, email: string) =>
-  (await tx.query<{ id: string; user_id: string | null; role: MemberRole }>(
-    "SELECT id, user_id, role::text AS role FROM tenant_members WHERE tenant_id=$1 AND email=$2", [tenantId, email])).rows[0];
 const refuseOtherTenant = (found: { tenantId: string | null } | null, tenantId: string) => {
   if (found?.tenantId && found.tenantId !== tenantId)
     refuse(`that Supabase user's tenant claim already names another tenant (${found.tenantId})`);
@@ -48,14 +45,13 @@ const sameState = (a: MemberState | null, b: MemberState | null) =>
   a !== null && b !== null && a.memberId === b.memberId && a.role === b.role && a.userId === b.userId;
 
 export async function readMemberByEmail(service: Pool, tenantId: string, email: string): Promise<MemberState | null> {
-  const row = await asService(service, (tx) => memberByEmail(tx, tenantId, email));
+  const row = await asService(service, (tx) => readMemberRow<MemberRole>(tx, tenantId, email));
   return row ? { memberId: row.id, role: row.role, userId: row.user_id } : null;
 }
 
 export async function provisionOwner(deps: ProvisionOwnerDeps, input: ProvisionOwnerInput): Promise<ProvisionOwnerSummary> {
-  const tenant = uuidSchema.safeParse(input.tenantId);
+  const tenant = uuidSchema.safeParse(input.tenantId), parsedEmail = memberEmailSchema.safeParse(input.email);
   if (!tenant.success) refuse("the tenant id must be a UUID");
-  const parsedEmail = memberEmailSchema.safeParse(input.email);
   if (!parsedEmail.success) refuse("the email is not a valid address");
   const [tenantId, email] = [tenant.data, parsedEmail.data];
   const found = await deps.auth.findUser(email);
@@ -72,17 +68,15 @@ export async function provisionOwner(deps: ProvisionOwnerDeps, input: ProvisionO
       claimMissing = current.tenantId !== tenantId;
     }
     await lockMembership(tx, tenantId, "exclusive");
-    const tenantRow = (await tx.query<{ name: string }>("SELECT name FROM tenants WHERE tenant_id=$1", [tenantId])).rows[0];
+    const tenantRow = await readTenantName(tx, tenantId);
     if (!tenantRow) refuse(`tenant ${tenantId} does not exist`);
-    const activeOwnersBefore = Number((await tx.query<{ n: string }>(
-      "SELECT count(*) AS n FROM tenant_members WHERE tenant_id=$1 AND role='owner' AND user_id IS NOT NULL", [tenantId],
-    )).rows[0]!.n);
-    const existing = await memberByEmail(tx, tenantId, email);
+    const activeOwnersBefore = Number((await qOne<{ n: string }>(
+      tx, "SELECT count(*) AS n FROM tenant_members WHERE tenant_id=$1 AND role='owner' AND user_id IS NOT NULL", [tenantId]))!.n);
+    const existing = await readMemberRow<MemberRole>(tx, tenantId, email);
     if (userId !== null) {
-      const other = (await tx.query<{ id: string }>(
-        "SELECT id FROM tenant_members WHERE tenant_id=$1 AND user_id=$2 AND id IS DISTINCT FROM $3::uuid",
-        [tenantId, userId, existing?.id ?? null],
-      )).rows[0];
+      const other = await qOne<{ id: string }>(
+        tx, "SELECT id FROM tenant_members WHERE tenant_id=$1 AND user_id=$2 AND id IS DISTINCT FROM $3::uuid",
+        [tenantId, userId, existing?.id ?? null]);
       if (other) refuse(`that Supabase user is already bound to member ${other.id} of this tenant under another email`);
     }
 

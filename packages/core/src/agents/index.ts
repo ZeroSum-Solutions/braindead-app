@@ -5,9 +5,9 @@ export {
   type FakeFollowUpModel, type FollowUpModel, type ModelUsage, type TextModel, type TextModelRequest, type TextModelResult,
 } from "./model.js";
 export { FAKE_MODEL_PRICES, priceUsage, worstCase, type ModelPrice, type ModelPrices } from "./cost.js";
-export { createCerebrasModel, CEREBRAS_DEFAULT_MODEL } from "./adapters/cerebras.js";
-export { createDeepSeekModel, DEEPSEEK_DEFAULT_MODEL } from "./adapters/deepseek.js";
-export type { FetchLike } from "./adapters/chat-completions.js";
+export {
+  CEREBRAS_DEFAULT_MODEL, DEEPSEEK_DEFAULT_MODEL, createCerebrasModel, createDeepSeekModel, type FetchLike,
+} from "./adapters/chat-completions.js";
 export { AGENT_KIND_LANES, assertKindModel, modelForLane, VENDOR_MODEL_PRICES, type NoPersonalDataSource, type PersonalDataSource } from "./lanes.js";
 export { getRun, listRuns } from "./records.js";
 export { followUpRunId, ModelTimedOut, runFollowUps, type FollowUpRunConfig, type FollowUpRunReport, type RunTimers } from "./runner.js";

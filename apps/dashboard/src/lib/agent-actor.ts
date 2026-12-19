@@ -1,5 +1,7 @@
 /** Matches core `derivedId(tenantId, "followup-agent", "actor")` (RFC 9562 v8 UUID); null without Web Crypto. */
-export async function agentActorId(tenantId: string, subtle: SubtleCrypto | null = globalThis.crypto?.subtle ?? null): Promise<string | null> {
+export async function agentActorId(
+  tenantId: string, subtle: SubtleCrypto | null = globalThis.crypto?.subtle ?? null,
+): Promise<string | null> {
   if (!subtle) return null;
   const digest = await subtle.digest("SHA-256", new TextEncoder().encode([tenantId, "followup-agent", "actor"].join("\u0000")));
   const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");

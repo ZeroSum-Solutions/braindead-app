@@ -4,19 +4,15 @@ import {
 } from "@zs/contracts";
 
 export interface AttemptLimits { perAddress: number; global: number }
-export const DEFAULT_ATTEMPT_LIMITS: AttemptLimits = { ...SIGN_IN_DEFAULT_LIMITS };
+const DEFAULT_ATTEMPT_LIMITS: AttemptLimits = { ...SIGN_IN_DEFAULT_LIMITS };
 export const DIRECT_ADDRESS = SIGN_IN_DIRECT_ADDRESS;
 type Vars = Record<string, string | undefined>;
-export type Admission =
-  | { readonly ok: true }
-  | { readonly ok: false; readonly retryAfterSeconds: number }
+export type Admission = { readonly ok: true } | { readonly ok: false; readonly retryAfterSeconds: number }
   | { readonly ok: false; readonly unavailable: true };
 export interface SignInLimiter { admit(address: string, signal?: AbortSignal): Promise<Admission> }
-export interface SharedLimiterConfig {
-  apiUrl: string; secret: string | null; limits: AttemptLimits; fetch?: typeof fetch; timeoutMs?: number;
-}
+interface SharedLimiterConfig { apiUrl: string; secret: string | null; limits: AttemptLimits; fetch?: typeof fetch; timeoutMs?: number }
 
-const DEFAULT_TIMEOUT_MS = 5000; const MAX_ADDRESS_LENGTH = 64; const LOOPBACK_HOSTS = new Set(["localhost", "[::1]"]);
+const DEFAULT_TIMEOUT_MS = 5000, MAX_ADDRESS_LENGTH = 64, LOOPBACK_HOSTS = new Set(["localhost", "[::1]"]);
 const boundedAddress = (a: string) => (a.length === 0 || a.length > MAX_ADDRESS_LENGTH ? SIGN_IN_DIRECT_ADDRESS : a);
 
 export function attemptLimitsFromEnv(vars: Vars = process.env): AttemptLimits {

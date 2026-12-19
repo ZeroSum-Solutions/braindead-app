@@ -5,12 +5,11 @@ import {
   retryableAsUnavailable, type EdgeDependencies, type EmailFeedbackOutcome, type ResendWebhookSecrets,
 } from "@zs/core";
 import type { AppEnv } from "../app.js";
-import { limitBody, verifySvixResend } from "./http.js";
+import { jsonHandled, limitBody, verifySvixResend } from "./http.js";
 
-export const RESEND_WEBHOOK_BODY_LIMIT = 256 * 1024;
+const RESEND_WEBHOOK_BODY_LIMIT = 256 * 1024;
 export interface ResendWebhookConfig {
-  readonly secrets: ResendWebhookSecrets;
-  readonly providerName?: string;
+  readonly secrets: ResendWebhookSecrets; readonly providerName?: string;
   readonly report?: (event: { readonly id: string; readonly type: string; readonly outcome: EmailFeedbackOutcome }) => void;
 }
 const retryable = (error: unknown): never => { throw retryableAsUnavailable(error); };
@@ -38,6 +37,6 @@ export function resendWebhookRoutes(
     );
     const outcome = await session.receive(verified.id, event.data).catch(retryable);
     config.report?.({ id: verified.id, type: event.data.type, outcome });
-    return c.json(outcome.handled ? { handled: true } : { handled: false, reason: outcome.reason }, 200);
+    return jsonHandled(c, outcome);
   });
 }

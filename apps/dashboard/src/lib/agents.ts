@@ -83,20 +83,16 @@ export function costLine(status: Pick<FollowUpStatus, "costSpentMicros" | "costC
 function blockedText(
   blockedBy: FollowUpStopReason | null,
   s: { quietStartMinute: number; quietEndMinute: number; timeZone: string },
-  c: {
-    disabled: string | null; verb: string; quiet: string; daily: string; cost: string;
-  },
+  c: { disabled: string | null; verb: string; quiet: string; daily: string; cost: string },
 ): string | null {
-  switch (blockedBy) {
-    case null: return null;
-    case "disabled": return c.disabled;
-    case "global_killed": return `Support paused it. Nothing is ${c.verb} until support turns it back on.`;
-    case "tenant_killed": return `It is stopped. Nothing is ${c.verb} until an owner resumes it.`;
-    case "quiet_hours": return `It is quiet hours (${quietHoursLabel(s)}). ${c.quiet}`;
-    case "daily_cap": return c.daily;
-    case "cost_cap": return c.cost;
-    case "stalled": return "A run stopped answering and was closed. The next run starts fresh.";
-  }
+  if (!blockedBy) return null;
+  const msgs: Record<FollowUpStopReason, string | null> = {
+    disabled: c.disabled, global_killed: `Support paused it. Nothing is ${c.verb} until support turns it back on.`,
+    tenant_killed: `It is stopped. Nothing is ${c.verb} until an owner resumes it.`,
+    quiet_hours: `It is quiet hours (${quietHoursLabel(s)}). ${c.quiet}`, daily_cap: c.daily, cost_cap: c.cost,
+    stalled: "A run stopped answering and was closed. The next run starts fresh.",
+  };
+  return msgs[blockedBy];
 }
 export function blockedSentence(status: FollowUpStatus, reach: AgentReach = { runnable: true }): string | null {
   if (!reach.runnable && !status.globalKilled && !status.killed && status.settings.enabled)
@@ -160,7 +156,8 @@ export function timeZoneChoices(current: string): string[] {
 }
 
 export const KIND_COPY: Record<TemplatedKind, {
-  title: string; description: string; sendLabel: string; noun: string; timingLabel: string; when: "before" | "after"; condition: string | null;
+  title: string; description: string; sendLabel: string; noun: string;
+  timingLabel: string; when: "before" | "after"; condition: string | null;
 }> = {
   appointment_reminder: {
     title: "Appointment reminders", description: "Reminds each customer of their appointment, in wording an owner approved.",
@@ -223,21 +220,18 @@ const placeholderError = (kind: TemplatedKind, unknown: readonly string[]) =>
 
 export function readTemplateForm(kind: TemplatedKind, form: TemplateForm, expectedRevision: number):
   { ok: true; request: CreateTemplateRevisionRequest } | { ok: false; errors: Partial<Record<TemplateField, string>> } {
-  const errors: Partial<Record<TemplateField, string>> = {};
-  const email = form.channel === "email";
-  const subject = email ? form.subject.trim() : null;
-  const body = form.body.trim();
-  const range = TEMPLATE_TIMING_HOURS[kind];
-  const timing = whole(form.timingHours);
+  const errors: Partial<Record<TemplateField, string>> = {}, email = form.channel === "email";
+  const subject = email ? form.subject.trim() : null, body = form.body.trim();
+  const range = TEMPLATE_TIMING_HOURS[kind], timing = whole(form.timingHours);
+  const badVars = (text: string) => { const u = unknownPlaceholders(kind, text); return u.length > 0 ? placeholderError(kind, u) : null; };
   if (subject !== null) {
-    const unknown = unknownPlaceholders(kind, subject);
     if (!subject) errors.subject = "Add a subject for the email.";
     else if (subject.length > TEMPLATE_SUBJECT_MAX) errors.subject = `A subject can be up to ${TEMPLATE_SUBJECT_MAX} characters.`;
-    else if (unknown.length > 0) errors.subject = placeholderError(kind, unknown);
+    else { const err = badVars(subject); if (err) errors.subject = err; }
   }
-  const unknown = unknownPlaceholders(kind, body);
+  const bodyVarErr = body ? badVars(body) : null;
   if (!body) errors.body = "Write the message.";
-  else if (unknown.length > 0) errors.body = placeholderError(kind, unknown);
+  else if (bodyVarErr) errors.body = bodyVarErr;
   else if (!email && body.length > SMS_BODY_MAX)
     errors.body = `A text message can be up to ${SMS_BODY_MAX.toLocaleString("en-US")} characters.`;
   if (!Number.isInteger(timing) || timing < range.min || timing > range.max)

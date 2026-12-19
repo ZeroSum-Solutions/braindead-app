@@ -10,67 +10,58 @@ import { cn } from "@/lib/utils";
 
 type Tone = "success" | "info" | "danger";
 export interface ToastItem { id: number; tone: Tone; message: string; sheet: string | null; topic?: string; keepOnNavigate?: boolean }
-export interface ToastOptions { topic?: string; keepOnNavigate?: boolean }
+type ToastOptions = { topic?: string; keepOnNavigate?: boolean };
 
 export const TOAST_MS = 10_000;
 export const MAX_TOASTS = 2;
 const capFor = (sheet: string | null, phone: boolean) => (sheet === null && !phone ? MAX_TOASTS : 1);
 const sticky = (item: ToastItem) => item.tone === "danger";
 
-export function shownToasts(items: readonly ToastItem[], sheet: string | null, phone = false): { toasts: ToastItem[]; waiting: number } {
+export function shownToasts(items: readonly ToastItem[], sheet: string | null, phone = false) {
   const here = items.filter((item) => item.sheet === sheet);
   const older = here.slice(0, -1).reverse();
-  const picked = [...here.slice(-1), ...older.filter(sticky), ...older.filter((item) => !sticky(item))].slice(0, capFor(sheet, phone));
+  const picked = [...here.slice(-1), ...older.filter(sticky), ...older.filter((i) => !sticky(i))].slice(0, capFor(sheet, phone));
   const toasts = here.filter((item) => picked.includes(item));
   return { toasts, waiting: here.length - toasts.length };
 }
-
-function capped(items: ToastItem[], sheet: string | null, phone: boolean): ToastItem[] {
+const capped = (items: ToastItem[], sheet: string | null, phone: boolean) => {
   const { toasts } = shownToasts(items, sheet, phone);
-  return items.filter((item) => item.sheet !== sheet || sticky(item) || toasts.includes(item));
-}
-
-export function addToast(items: readonly ToastItem[], next: ToastItem, phone = false): ToastItem[] {
-  const kept = items.filter((item) =>
-    !(next.topic !== undefined && item.topic === next.topic) &&
-    !(item.sheet === next.sheet && item.message === next.message && item.tone === next.tone),
-  );
-  return capped([...kept, next], next.sheet, phone);
-}
-
-export const clearTopic = (items: readonly ToastItem[], topic: string): ToastItem[] => items.filter((i) => i.topic !== topic);
+  return items.filter((i) => i.sheet !== sheet || sticky(i) || toasts.includes(i));
+};
+export const addToast = (items: readonly ToastItem[], next: ToastItem, phone = false) => capped([
+  ...items.filter((i) =>
+    !(next.topic !== undefined && i.topic === next.topic) &&
+    !(i.sheet === next.sheet && i.message === next.message && i.tone === next.tone)),
+  next,
+], next.sheet, phone);
+export const clearTopic = (items: readonly ToastItem[], topic: string) => items.filter((i) => i.topic !== topic);
 export const pageKey = (pathname: string, search: string) => (search ? `${pathname}?${search}` : pathname);
-export const afterRouteChange = (items: readonly ToastItem[]): ToastItem[] =>
-  items.filter((item) => item.keepOnNavigate).map(({ keepOnNavigate: _, ...item }) => item);
-export const afterSheetOpened = (items: readonly ToastItem[]): ToastItem[] => items.filter((i) => i.sheet !== null || sticky(i));
-export const afterSheetClosed = (items: readonly ToastItem[], sheet: string, under: string | null, phone = false): ToastItem[] =>
-  capped(items.map((item) => (item.sheet === sheet ? { ...item, sheet: under } : item)), under, phone);
-export const afterScreenChange = (items: readonly ToastItem[], phone: boolean): ToastItem[] => capped([...items], null, phone);
+export const afterRouteChange = (items: readonly ToastItem[]) =>
+  items.filter((i) => i.keepOnNavigate).map(({ keepOnNavigate: _, ...i }) => i);
+export const afterSheetOpened = (items: readonly ToastItem[]) => items.filter((i) => i.sheet !== null || sticky(i));
+export const afterSheetClosed = (items: readonly ToastItem[], sheet: string, under: string | null, phone = false) =>
+  capped(items.map((i) => (i.sheet === sheet ? { ...i, sheet: under } : i)), under, phone);
+export const afterScreenChange = (items: readonly ToastItem[], phone: boolean) => capped([...items], null, phone);
 
 const PHONE = "(width < 40rem)";
 const isPhone = () => !!window.matchMedia?.(PHONE).matches;
-function watchPhone(change: () => void) {
+const watchPhone = (change: () => void) => {
   const query = window.matchMedia?.(PHONE);
   query?.addEventListener("change", change);
   return () => query?.removeEventListener("change", change);
-}
+};
 
 type Push = (message: string, tone?: Tone, options?: ToastOptions) => void;
 interface ToastState {
-  items: ToastItem[];
-  dismiss: (id: number) => void;
-  clear: (topic: string) => void;
-  openSheet: (sheet: string) => void;
-  closeSheet: (sheet: string) => void;
+  items: ToastItem[]; dismiss: (id: number) => void; clear: (topic: string) => void;
+  openSheet: (sheet: string) => void; closeSheet: (sheet: string) => void;
 }
 const ToastContext = createContext<Push | null>(null);
 const ToastStateContext = createContext<ToastState | null>(null);
 const ICONS = { success: CheckCircle, danger: WarningCircle, info: Info } as const;
-const TOAST_BOX =
-  "pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-lg bg-ink py-1 pr-1 pl-4 text-sm font-semibold " +
-  "text-ink-on shadow-raised animate-enter";
-const DOCK =
-  "pointer-events-none fixed inset-x-0 bottom-[calc(var(--tabbar-height)+env(safe-area-inset-bottom)+12px)] z-[60] " +
+const TOAST_BOX = "pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-lg bg-ink py-1 pr-1 pl-4 " +
+  "text-sm font-semibold text-ink-on shadow-raised animate-enter";
+const DOCK = "pointer-events-none fixed inset-x-0 bottom-[calc(var(--tabbar-height)+env(safe-area-inset-bottom)+12px)] z-[60] " +
   "flex flex-col items-center gap-2 px-4 lg:bottom-6 lg:items-end lg:px-8";
 
 function Toast({ item, onDismiss, className }: { item: ToastItem; onDismiss: (id: number) => void; className?: string | undefined }) {
@@ -81,13 +72,11 @@ function Toast({ item, onDismiss, className }: { item: ToastItem; onDismiss: (id
     return () => clearTimeout(timer);
   }, [item, paused, onDismiss]);
   const Icon = ICONS[item.tone];
-  const pause = {
-    onMouseEnter: () => setPaused(true), onMouseLeave: () => setPaused(false),
-    onFocus: () => setPaused(true), onBlur: () => setPaused(false),
-  };
+  const on = () => setPaused(true);
+  const off = () => setPaused(false);
   return (
-    <div data-testid="toast" data-tone={item.tone} {...pause} onKeyDown={(e) => e.key === "Escape" && onDismiss(item.id)}
-      className={cn(TOAST_BOX, className)}>
+    <div data-testid="toast" data-tone={item.tone} onMouseEnter={on} onMouseLeave={off} onFocus={on} onBlur={off}
+      onKeyDown={(e) => e.key === "Escape" && onDismiss(item.id)} className={cn(TOAST_BOX, className)}>
       <Icon size={20} weight="regular" aria-hidden
         className={cn("mt-3 shrink-0", item.tone === "danger" && "text-[color-mix(in_oklab,var(--danger),var(--ink-on)_55%)]")} />
       <span className="min-w-0 flex-1 py-2.5 break-words">{item.message}</span>
@@ -99,32 +88,24 @@ function Toast({ item, onDismiss, className }: { item: ToastItem; onDismiss: (id
   );
 }
 
-function ToastList({ view, onDismiss, className }: {
-  view: { toasts: ToastItem[]; waiting: number };
-  onDismiss: (id: number) => void;
-  className?: string | undefined;
-}) {
-  return (
-    <>
-      {view.waiting > 0 ? (
-        <p data-testid="toast-waiting"
-          className={cn("w-full max-w-sm rounded-pill bg-ink px-4 py-1.5 text-xs font-semibold text-ink-on shadow-raised", className)}>
-          {`${view.waiting} more ${view.waiting === 1 ? "message" : "messages"}. Dismiss one to see the next.`}
-        </p>
-      ) : null}
-      {view.toasts.map((item) => <Toast key={item.id} item={item} onDismiss={onDismiss} className={className} />)}
-    </>
-  );
-}
+const ToastList = ({ view, onDismiss, className }: {
+  view: { toasts: ToastItem[]; waiting: number }; onDismiss: (id: number) => void; className?: string | undefined;
+}) => (
+  <>
+    {view.waiting > 0 ? (
+      <p data-testid="toast-waiting"
+        className={cn("w-full max-w-sm rounded-pill bg-ink px-4 py-1.5 text-xs font-semibold text-ink-on shadow-raised", className)}>
+        {`${view.waiting} more ${view.waiting === 1 ? "message" : "messages"}. Dismiss one to see the next.`}
+      </p>
+    ) : null}
+    {view.toasts.map((item) => <Toast key={item.id} item={item} onDismiss={onDismiss} className={className} />)}
+  </>
+);
 
 function PageWatch({ onChange }: { onChange: () => void }) {
   const page = pageKey(usePathname(), useSearchParams().toString());
-  const shownPage = useRef(page);
-  useEffect(() => {
-    if (shownPage.current === page) return;
-    shownPage.current = page;
-    onChange();
-  }, [page, onChange]);
+  const shown = useRef(page);
+  useEffect(() => { if (shown.current !== page) { shown.current = page; onChange(); } }, [page, onChange]);
   return null;
 }
 
@@ -142,8 +123,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback<Push>((message, tone = "success", options) => {
     const item: ToastItem = {
       id: ++next.current, tone, message, sheet: sheets.current.at(-1) ?? null,
-      ...(options?.topic ? { topic: options.topic } : {}),
-      ...(options?.keepOnNavigate ? { keepOnNavigate: true } : {}),
+      ...(options?.topic ? { topic: options.topic } : {}), ...(options?.keepOnNavigate ? { keepOnNavigate: true } : {}),
     };
     setItems((cur) => addToast(cur, item, onPhone.current));
   }, []);
@@ -155,14 +135,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const closeSheet = useCallback((sheet: string) => {
     sheets.current = sheets.current.filter((open) => open !== sheet);
     setSheetCount(sheets.current.length);
-    const under = sheets.current.at(-1) ?? null;
-    setItems((cur) => afterSheetClosed(cur, sheet, under, onPhone.current));
+    setItems((cur) => afterSheetClosed(cur, sheet, sheets.current.at(-1) ?? null, onPhone.current));
   }, []);
   const routeChanged = useCallback(() => setItems(afterRouteChange), []);
   useEffect(() => {
-    if (onPhone.current === phone) return;
-    onPhone.current = phone;
-    setItems((cur) => afterScreenChange(cur, phone));
+    if (onPhone.current !== phone) { onPhone.current = phone; setItems((cur) => afterScreenChange(cur, phone)); }
   }, [phone]);
   const state = useMemo(() => ({ items, dismiss, clear, openSheet, closeSheet }), [items, dismiss, clear, openSheet, closeSheet]);
   return (
@@ -196,13 +173,12 @@ export function SheetToasts() {
   );
 }
 
-export function useToast() {
+export const useToast = () => {
   const push = useContext(ToastContext);
   if (!push) throw new Error("useToast must be used inside <ToastProvider>");
   return push;
-}
-
-export function useClearToasts(): (topic: string) => void {
+};
+export const useClearToasts = () => {
   const clear = useContext(ToastStateContext)?.clear;
   return useCallback((topic: string) => clear?.(topic), [clear]);
-}
+};

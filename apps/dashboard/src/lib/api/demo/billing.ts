@@ -1,7 +1,6 @@
 /** Demo Hub plan (Studio trial) and wallet; Stripe Checkout and Portal are disabled in demo mode. */
 import * as C from "@zs/contracts";
 import { ApiError } from "../errors";
-import type { BillingApi } from "../types";
 import * as S from "./shared";
 
 export const DEMO_PLAN_OFF = "Demo mode does not open Stripe. Plans and billing work in the live hub.";
@@ -13,18 +12,18 @@ const ALL_OFF: Record<C.PlanFeatureKind, C.PlanFeatureSwitch> = {
   appointment_reminder: "disabled", review_request: "disabled", inquiry_followup: "disabled", missed_call_textback: "disabled",
 };
 
-export function createDemoBilling(options: DemoBillingOptions = {}): BillingApi {
+export function createDemoBilling(options: DemoBillingOptions = {}) {
   const clock = S.clockOf(options.clock), wait = options.wait ?? S.createWait(options.latencyMs ?? 0);
   const ahead = (days: number) => S.isoAt(clock.now(), days * S.DAY_MS);
   const stripeOff = async () => { await wait(); throw new ApiError("not_found", DEMO_PLAN_OFF, 404, "NotFound"); };
-  const plan = (switches: Record<C.PlanFeatureKind, C.PlanFeatureSwitch>): C.BillingPlan => ({
+  const plan = (sw: Record<C.PlanFeatureKind, C.PlanFeatureSwitch>): C.BillingPlan => ({
     billingProvider: "stripe", status: "trialing", plan: "studio", interval: "month", founding: false, foundingInvite: false,
     extraConnections: 0, trialEnd: ahead(9), currentPeriodEnd: ahead(9), cancelAtPeriodEnd: false, trialAvailable: false, trialDays: 0,
     paymentFailedAt: null, readOnlyAfter: null, readOnly: false, limits: { ...C.PLAN_CATALOG.studio.limits },
-    features: C.planFeatures(C.PLAN_CATALOG.studio.limits, switches),
+    features: C.planFeatures(C.PLAN_CATALOG.studio.limits, sw),
     catalog: (Object.values(C.PLAN_CATALOG) as C.PlanCatalogEntry[]).map((e) => ({
       plan: e.plan, name: e.name, prices: { ...e.prices }, foundingPrices: null,
-      limits: { ...e.limits }, features: C.planFeatures(e.limits, switches),
+      limits: { ...e.limits }, features: C.planFeatures(e.limits, sw),
     })),
     extraConnectionPrice: C.EXTRA_CONNECTION_PRICE, currency: "usd", checkoutEnabled: false, portalEnabled: false, shopifyManageUrl: null,
   });
@@ -33,7 +32,7 @@ export function createDemoBilling(options: DemoBillingOptions = {}): BillingApi 
     getWallet: async () => {
       await wait();
       if (options.actor) S.requireOwner(options.actor);
-      return { currency: "usd", balance: 4118, reserved: 250, available: 3868 };
+      return { currency: "usd" as const, balance: 4118, reserved: 250, available: 3868 };
     },
     startPlanCheckout: stripeOff, openBillingPortal: stripeOff,
   };

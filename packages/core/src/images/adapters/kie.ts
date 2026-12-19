@@ -1,11 +1,12 @@
 // IM-17: Kie.ai task adapter. Key goes only to API/upload hosts; result files fetch without credentials.
 // TODO verify: docs.kie.ai unreachable at build (2026-10-24); details marked TODO verify follow summaries.
 import type { ImagePreset } from "@zs/contracts";
+import { asObj, tryJson } from "../../common.js";
 import { decodePng, readImageInfo } from "../png.js";
 import { ImageAdapterRefused, ImageOutcomeUnknown, type ImageWorkflowPort, type LookupResult, type PresetInput } from "../port.js";
 import {
-  buildVendorOutput, checkHostUrl, dataUri, downloadFile, fetchSafe, isObject, pollUntilDone,
-  readJsonObject, studioPrompt, validateVendorOptions, workflowHash, type VendorAdapterOptions,
+  buildVendorOutput, checkHostUrl, dataUri, downloadFile, fetchSafe, pollUntilDone,
+  provenanceFor, readJsonObject, studioPrompt, validateVendorOptions, type VendorAdapterOptions,
 } from "./shared.js";
 
 export type KieAdapterConfig = VendorAdapterOptions;
@@ -21,19 +22,14 @@ export const KIE_HOSTS: ReadonlySet<string> = new Set([
 const CREATE_TASK = `https://${KIE_API_HOST}/api/v1/jobs/createTask`;
 const RECORD_INFO = `https://${KIE_API_HOST}/api/v1/jobs/recordInfo`;
 const UPLOAD_BASE64 = `https://${KIE_UPLOAD_HOST}/api/file-base64-upload`; // TODO verify: upload path.
-
 /** TODO verify: model IDs on Kie market pages (listed unverified in allowlist.ts, IM-19). */
 export const KIE_MODELS = Object.freeze({
-  cutout: "recraft/remove-background",
-  background: "bytedance/seedream-v4-text-to-image",
-  upscale: "topaz/image-upscale",
+  cutout: "recraft/remove-background", background: "bytedance/seedream-v4-text-to-image", upscale: "topaz/image-upscale",
 });
 const PRESET_MODELS: Readonly<Record<ImagePreset, string>> = {
   background_remove: KIE_MODELS.cutout,
-  studio_background_swap: `${KIE_MODELS.cutout}+${KIE_MODELS.background}`,
-  upscale_2k: KIE_MODELS.upscale,
+  studio_background_swap: `${KIE_MODELS.cutout}+${KIE_MODELS.background}`, upscale_2k: KIE_MODELS.upscale,
 };
-
 const CUTOUT_MIN_SIDE = 256, CUTOUT_MAX_SIDE = 4096; // TODO verify: cut-out input limits (256..4096 px).
 const UPSCALE_FACTORS = [1, 2, 4, 8] as const, UPSCALE_TARGET = 2048; // TODO verify: upscaler factors & string form.
 /** TODO verify: background model `image_size` presets and aspect ratios. */
@@ -41,33 +37,23 @@ const BACKGROUND_SIZES: readonly (readonly [string, number])[] = [
   ["square_hd", 1], ["portrait_4_3", 3 / 4], ["portrait_16_9", 9 / 16], ["landscape_4_3", 4 / 3], ["landscape_16_9", 16 / 9],
 ];
 const TASK_ID = /^[A-Za-z0-9_-]{1,96}$/, SEPARATOR = ",";
-
 export const upscaleFactor = (width: number, height: number): number =>
   UPSCALE_FACTORS.find((f) => Math.max(width, height) * f >= UPSCALE_TARGET) ?? UPSCALE_FACTORS[UPSCALE_FACTORS.length - 1]!;
-
 export const backgroundSize = (width: number, height: number): string => {
   const ratio = width / height;
   return BACKGROUND_SIZES.reduce((best, s) =>
     Math.abs(Math.log(s[1] / ratio)) < Math.abs(Math.log(best[1] / ratio)) ? s : best)[0];
 };
-
 const SHAPES: Readonly<Record<ImagePreset, unknown>> = {
   background_remove: { v: 1, tasks: [{ model: KIE_MODELS.cutout, input: ["image"] }] },
-  studio_background_swap: {
-    v: 1,
-    tasks: [
-      { model: KIE_MODELS.cutout, input: ["image"] },
-      { model: KIE_MODELS.background, input: ["prompt", "image_size", "image_resolution:1K", "max_images:1"] },
-    ],
-  },
+  studio_background_swap: { v: 1, tasks: [{ model: KIE_MODELS.cutout, input: ["image"] },
+    { model: KIE_MODELS.background, input: ["prompt", "image_size", "image_resolution:1K", "max_images:1"] }] },
   upscale_2k: { v: 1, tasks: [{ model: KIE_MODELS.upscale, input: ["image_url", "upscale_factor"] }], target: UPSCALE_TARGET },
 };
 /** TODO verify: Kie body `code` values; HTTP/body 4xx is definite refusal. */
 const bodyCode = (body: Record<string, unknown> | null): number | null =>
   body && typeof body.code === "number" ? body.code : null;
-type TaskState =
-  | { readonly state: "pending" | "failed" | "unreadable" }
-  | { readonly state: "success"; readonly url: string };
+type TaskState = { readonly state: "pending" | "failed" | "unreadable" } | { readonly state: "success"; readonly url: string };
 
 export function createKieImageWorkflowPort(config: KieAdapterConfig): ImageWorkflowPort {
   const { pollIntervalMs, timeoutMs, requestTimeoutMs } = validateVendorOptions("Kie.ai", config);
@@ -84,7 +70,7 @@ export function createKieImageWorkflowPort(config: KieAdapterConfig): ImageWorkf
       }),
     });
     if (!res) throw new ImageAdapterRefused("The Kie.ai upload could not be reached");
-    const body = await readJsonObject(res), data = isObject(body?.data) ? body.data : null;
+    const body = await readJsonObject(res), data = asObj(body?.data);
     const url = typeof data?.downloadUrl === "string" ? data.downloadUrl : null; // TODO verify: `data.downloadUrl`.
     if (!res.ok || (bodyCode(body) ?? 200) !== 200 || !url)
       throw new ImageAdapterRefused(`The Kie.ai upload failed (http_${res.status})`);
@@ -103,25 +89,20 @@ export function createKieImageWorkflowPort(config: KieAdapterConfig): ImageWorkf
     if ((res.status >= 400 && res.status < 500) || (code !== null && code >= 400 && code < 500))
       throw new ImageAdapterRefused(`Kie.ai refused the task (http_${res.status}, code_${code ?? "none"})`);
     if (!res.ok || (code !== null && code !== 200)) return unknown();
-    const data = isObject(body?.data) ? body.data : null;
-    const taskId = typeof data?.taskId === "string" ? data.taskId : "";
+    const taskId = typeof asObj(body?.data)?.taskId === "string" ? (asObj(body?.data)!.taskId as string) : "";
     return TASK_ID.test(taskId) ? taskId : unknown();
   }
 
   async function status(taskId: string): Promise<TaskState> {
     const res = await send(`${RECORD_INFO}?taskId=${encodeURIComponent(taskId)}`, { method: "GET", headers: authed });
-    if (!res) return { state: "pending" };
-    const body = await readJsonObject(res);
-    if (!res.ok || bodyCode(body) !== 200) return { state: "pending" };
-    const data = isObject(body?.data) ? body.data : null;
-    const state = typeof data?.state === "string" ? data.state : "";
+    const body = res ? await readJsonObject(res) : null;
+    if (!res?.ok || bodyCode(body) !== 200) return { state: "pending" };
+    const data = asObj(body?.data), state = typeof data?.state === "string" ? data.state : "";
     if (state === "fail") return { state: "failed" };
     if (state !== "success") return { state: "pending" }; // TODO verify: pending states (waiting/queuing/generating).
     // TODO verify: `resultJson` is a JSON string `{"resultUrls": [...]}`.
-    let result: unknown;
-    try { result = JSON.parse(String(data?.resultJson)); } catch { return { state: "unreadable" }; }
-    const urls = isObject(result) && Array.isArray(result.resultUrls) ? result.resultUrls : [];
-    return typeof urls[0] === "string" ? { state: "success", url: urls[0] } : { state: "unreadable" };
+    const parsed = tryJson(String(data?.resultJson)), urls = parsed.ok && asObj(parsed.value)?.resultUrls;
+    return Array.isArray(urls) && typeof urls[0] === "string" ? { state: "success", url: urls[0] } : { state: "unreadable" };
   }
 
   async function settle(input: PresetInput, providerJobId: string, ids: readonly string[]): Promise<LookupResult> {
@@ -136,11 +117,7 @@ export function createKieImageWorkflowPort(config: KieAdapterConfig): ImageWorkf
       if (!bytes) return { state: "pending" };
       files.push(bytes);
     }
-    const prov = {
-      adapter: "kie" as const, modelId: PRESET_MODELS[input.preset],
-      workflowHash: workflowHash("kie", input.preset, SHAPES[input.preset]),
-      promptText: studioPrompt(input), providerJobId, vendorCostMicros: config.vendorCostMicros[input.preset],
-    };
+    const prov = provenanceFor("kie", PRESET_MODELS[input.preset], SHAPES[input.preset], input, providerJobId, config.vendorCostMicros);
     return { state: "done", output: buildVendorOutput(input, files[0]!, files[1] ?? null, prov) };
   }
 

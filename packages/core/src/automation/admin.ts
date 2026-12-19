@@ -46,28 +46,38 @@ export const integrationsAuthorize = (tenantId: string, actorId: string): Author
 const TOKEN_LIST_LIMIT = 1_000;
 
 export function createAutomationAdmin(deps: EdgeDependencies, config: AutomationEdgeConfig, principal: Principal) {
-  const tenantId = uuidSchema.parse(principal.tenantId);
-  const actorId = uuidSchema.parse(principal.actorId);
+  const tenantId = uuidSchema.parse(principal.tenantId), actorId = uuidSchema.parse(principal.actorId);
   const run = directDispatch(deps, tenantId, actorId, integrationsAuthorize(tenantId, actorId));
-  const now = () => clockNow(deps.clock);
-  const read = memberTx(deps, tenantId, actorId, "integrations");
+  const now = () => clockNow(deps.clock), read = memberTx(deps, tenantId, actorId, "integrations");
   const checkUrl = (url: string | undefined) => {
     const problem = url === undefined ? null : webhookUrlProblem(url, config.urlPolicy);
     if (problem) throw validationError("Invalid request", [{ path: ["url"], message: `The URL is refused: ${problem}` }]);
   };
-  const withSecret = (endpoint: WebhookEndpoint): WebhookEndpointWithSecret =>
-    parseInput(webhookEndpointWithSecretSchema, {
-      endpoint, signingSecret: webhookSigningSecret(config.keySecrets.current, tenantId, endpoint.id, endpoint.secretVersion),
-    }, "result");
+  const withSecret = (endpoint: WebhookEndpoint): WebhookEndpointWithSecret => parseInput(webhookEndpointWithSecretSchema, {
+    endpoint, signingSecret: webhookSigningSecret(config.keySecrets.current, tenantId, endpoint.id, endpoint.secretVersion),
+  }, "result");
   const exec = async <T>(
     actionType: string, targetType: string, rawKey: unknown, targetId: string | undefined,
     payload: (id: string) => JsonValue, outSchema: Parameters<typeof parseInput<T>>[0],
   ): Promise<T> => {
     const key = parseInput(idempotencyKeySchema, rawKey, "Idempotency-Key");
     const id = targetId ?? derivedId(tenantId, key, targetType);
-    const out = await run(actionCommand(tenantId, actionType, targetType, id, key, payload(id)));
-    return parseInput(outSchema, out.result, "result");
+    return parseInput(outSchema, (await run(actionCommand(tenantId, actionType, targetType, id, key, payload(id)))).result, "result");
   };
+
+  const byId = <T>(
+    action: string, targetType: string, label: string, reqSchema: Parameters<typeof parseInput<Record<string, unknown>>>[0],
+    outSchema: Parameters<typeof parseInput<T>>[0], idKey: string, stripUndefined = false,
+  ) => async (rawId: unknown, body: unknown, key: unknown): Promise<T> => {
+    const id = parseInput(uuidSchema, rawId, label);
+    const req = parseInput(reqSchema, body);
+    const fields = stripUndefined ? Object.fromEntries(Object.entries(req).filter(([, v]) => v !== undefined)) : req;
+    return exec(action, targetType, key, id, () => ({ [idKey]: id, ...fields }) as JsonValue, outSchema);
+  };
+  const updateEndpoint = byId(UPDATE_ENDPOINT_ACTION, "webhook_endpoint", "endpoint ID",
+    updateWebhookEndpointRequestSchema, webhookEndpointSchema, "endpointId", true);
+  const rotateEndpoint = byId(ROTATE_ENDPOINT_ACTION, "webhook_endpoint", "endpoint ID",
+    rotateWebhookSecretRequestSchema, webhookEndpointSchema, "endpointId");
 
   return {
     principal: { tenantId, actorId } as Principal,
@@ -83,29 +93,20 @@ export function createAutomationAdmin(deps: EdgeDependencies, config: Automation
         `SELECT ${ENDPOINT_COLUMNS} FROM webhook_endpoints WHERE tenant_id=$1 ORDER BY created_at, id`, [tenantId]);
       return parseInput(webhookEndpointListSchema, { items: rows.map((r) => endpointRecord(r, at)) }, "result");
     }),
-    async updateEndpoint(endpointId: unknown, body: unknown, key: unknown): Promise<WebhookEndpoint> {
-      const id = parseInput(uuidSchema, endpointId, "endpoint ID");
-      const req = parseInput(updateWebhookEndpointRequestSchema, body);
-      checkUrl(req.url);
-      const entries = Object.entries({ endpointId: id, ...req }).filter(([, v]) => v !== undefined);
-      return exec(UPDATE_ENDPOINT_ACTION, "webhook_endpoint", key, id,
-        () => Object.fromEntries(entries) as JsonValue, webhookEndpointSchema);
+    updateEndpoint: async (id: unknown, body: unknown, key: unknown): Promise<WebhookEndpoint> => {
+      checkUrl(parseInput(updateWebhookEndpointRequestSchema, body).url);
+      return updateEndpoint(id, body, key);
     },
-    async rotateEndpointSecret(endpointId: unknown, body: unknown, key: unknown): Promise<WebhookEndpointWithSecret> {
-      const id = parseInput(uuidSchema, endpointId, "endpoint ID");
-      const req = parseInput(rotateWebhookSecretRequestSchema, body);
-      return withSecret(await exec(ROTATE_ENDPOINT_ACTION, "webhook_endpoint", key, id,
-        () => ({ endpointId: id, ...req }), webhookEndpointSchema));
-    },
+    rotateEndpointSecret: async (id: unknown, body: unknown, key: unknown): Promise<WebhookEndpointWithSecret> =>
+      withSecret(await rotateEndpoint(id, body, key)),
     listDeliveries: (endpointId: unknown, query: unknown): Promise<WebhookDeliveryPage> => {
       const id = parseInput(uuidSchema, endpointId, "endpoint ID");
       const q = parseInput(listWebhookDeliveriesQuerySchema, query, "query");
       return read(async (tx) => {
         if (!(await loadEndpoint(tx, tenantId, id))) throw new NotFound();
         const rows = await many<DeliveryRow>(tx,
-          `SELECT ${DELIVERY_COLUMNS} FROM webhook_deliveries
-            WHERE tenant_id=$1 AND endpoint_id=$2 AND ($3::text IS NULL OR status=$3)
-            ORDER BY created_at DESC, id LIMIT $4 OFFSET $5`,
+          `SELECT ${DELIVERY_COLUMNS} FROM webhook_deliveries WHERE tenant_id=$1 AND endpoint_id=$2
+            AND ($3::text IS NULL OR status=$3) ORDER BY created_at DESC, id LIMIT $4 OFFSET $5`,
           [tenantId, id, q.status ?? null, q.limit + 1, q.offset]);
         return {
           items: rows.slice(0, q.limit).map(deliveryRecord), limit: q.limit, offset: q.offset,
@@ -113,11 +114,8 @@ export function createAutomationAdmin(deps: EdgeDependencies, config: Automation
         };
       });
     },
-    async replayDelivery(deliveryId: unknown, body: unknown, key: unknown): Promise<WebhookDelivery> {
-      const id = parseInput(uuidSchema, deliveryId, "delivery ID");
-      parseInput(replayWebhookDeliveryRequestSchema, body);
-      return exec(REPLAY_DELIVERY_ACTION, "webhook_delivery", key, id, () => ({ deliveryId: id }), webhookDeliverySchema);
-    },
+    replayDelivery: byId(REPLAY_DELIVERY_ACTION, "webhook_delivery", "delivery ID",
+      replayWebhookDeliveryRequestSchema, webhookDeliverySchema, "deliveryId"),
     async createToken(body: unknown, key: unknown): Promise<AutomationTokenWithSecret> {
       const { siteIds, ...legacy } = parseInput(createAutomationTokenRequestSchema, body);
       // Omit empty siteIds so pre-revision-4 idempotency payloads continue to match.
@@ -143,11 +141,8 @@ export function createAutomationAdmin(deps: EdgeDependencies, config: Automation
         return parseInput(automationUsageSchema, usage, "result");
       });
     },
-    async revokeToken(tokenId: unknown, body: unknown, key: unknown): Promise<AutomationToken> {
-      const id = parseInput(uuidSchema, tokenId, "token ID");
-      parseInput(revokeAutomationTokenRequestSchema, body);
-      return exec(REVOKE_TOKEN_ACTION, "automation_token", key, id, () => ({ tokenId: id }), automationTokenSchema);
-    },
+    revokeToken: byId(REVOKE_TOKEN_ACTION, "automation_token", "token ID",
+      revokeAutomationTokenRequestSchema, automationTokenSchema, "tokenId"),
   };
 }
 export type AutomationAdmin = ReturnType<typeof createAutomationAdmin>;

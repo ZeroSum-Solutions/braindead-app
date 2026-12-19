@@ -13,17 +13,11 @@ const onSchema = z.object({
 });
 
 export interface IntakeSweepRunnerEnv {
-  readonly runtimeDatabaseUrl: string;
-  readonly serviceDatabaseUrl: string;
-  readonly databaseCaCert: string | undefined;
+  readonly runtimeDatabaseUrl: string; readonly serviceDatabaseUrl: string; readonly databaseCaCert: string | undefined;
   readonly r2: { readonly endpoint: string; readonly bucket: string; readonly accessKeyId: string; readonly secretAccessKey: string };
-  readonly batch: number;
-  readonly runBudgetMs: number;
+  readonly batch: number; readonly runBudgetMs: number;
 }
-export interface IntakeSweepEnv {
-  readonly runner: IntakeSweepRunnerEnv | null;
-  readonly cronSecret: string | null;
-}
+interface IntakeSweepEnv { readonly runner: IntakeSweepRunnerEnv | null; readonly cronSecret: string | null }
 
 export const parseIntakeSweepEnv = (env: Readonly<Record<string, string | undefined>>): IntakeSweepEnv =>
   parseCronSwitch(env, "INTAKE_SWEEP_WORKER", onSchema, (d) => {

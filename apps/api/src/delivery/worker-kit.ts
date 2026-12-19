@@ -6,11 +6,9 @@ import type { ScopedDatabase, Transaction } from "@zs/db";
 import type { Pool } from "pg";
 import { DELIVERY_CRON_BUDGET_LIMIT_MS, PLACEHOLDER_CRON_SECRET } from "../cron-common.js";
 import { int, LOOPBACK, problems, switchSchema } from "../env-schema.js";
+export { defined, optPair } from "../calendar/google-env.js";
 
 export type CronEnv<R> = { readonly runner: R | null; readonly cronSecret: string | null };
-export type ClockDeps = { readonly clock: { now(): Date }; readonly generateId: () => string };
-export const optPair = <T>(current: T, previous?: T) =>
-  ({ current, ...(previous === undefined ? {} : { previous }) });
 export const caCertSchema = z.string().includes("BEGIN CERTIFICATE").optional();
 export const r2Fields = {
   R2_ENDPOINT: z.url({ protocol: /^https$/ }), R2_BUCKET: z.string().min(3).max(63),
@@ -49,25 +47,20 @@ export function assertPinnedTls(name: string, url: string, caCert: string | unde
 
 export function assertCronBudgetFits(varName: string, runner: { readonly budgetMs: number } | null): void {
   if (runner !== null && runner.budgetMs > DELIVERY_CRON_BUDGET_LIMIT_MS)
-    throw new Error(
-      `Invalid environment: ${varName} must be at most ${DELIVERY_CRON_BUDGET_LIMIT_MS} `
-      + "for the cron function, which Vercel stops at 30 s",
-    );
+    throw new Error(`Invalid environment: ${varName} must be at most ${DELIVERY_CRON_BUDGET_LIMIT_MS} `
+      + "for the cron function, which Vercel stops at 30 s");
 }
-
 export const nonEmpty = (vars: Readonly<Record<string, string | undefined>>, name: string) =>
   vars[name] !== undefined && vars[name] !== "";
 export const pickNonEmpty = (vars: Readonly<Record<string, string | undefined>>, keys: readonly string[]) =>
   Object.fromEntries(keys.filter((k) => nonEmpty(vars, k)).map((k) => [k, vars[k]]));
 
 export function parseCronSwitch<S extends z.ZodRawShape, R>(
-  env: Readonly<Record<string, string | undefined>>,
-  switchVar: string, schema: z.ZodObject<S>,
+  env: Readonly<Record<string, string | undefined>>, switchVar: string, schema: z.ZodObject<S>,
   map: (data: z.infer<z.ZodObject<S>>, env: Readonly<Record<string, string | undefined>>) => R,
   opts?: { stripEmpty?: boolean },
 ): CronEnv<R> {
-  const cronSecret = parseCronSecret(env.CRON_SECRET);
-  const switched = switchSchema.safeParse(env[switchVar]);
+  const cronSecret = parseCronSecret(env.CRON_SECRET), switched = switchSchema.safeParse(env[switchVar]);
   if (!switched.success) throw new Error(`Invalid environment: ${switchVar} must be on or off`);
   if (switched.data === "off") return { runner: null, cronSecret };
   const parsed = schema.safeParse(opts?.stripEmpty ? pickNonEmpty(env, Object.keys(schema.shape)) : env);
@@ -76,10 +69,9 @@ export function parseCronSwitch<S extends z.ZodRawShape, R>(
 }
 
 export const serviceOf = (pool: Pool) => <T>(work: (tx: Transaction) => Promise<T>) => asService(pool, work);
-const workerSsl = (ca?: string) => (ca === undefined ? {} : { ssl: { ca, rejectUnauthorized: true } });
 const openWorkerPool = (url: string, ca: string | undefined, app: string, label: string, max = 2): Pool =>
   createRuntimePool({
-    connectionString: url, max, applicationName: app, ...workerSsl(ca),
+    connectionString: url, max, applicationName: app, ...(ca === undefined ? {} : { ssl: { ca, rejectUnauthorized: true } }),
     onError: (s) => console.error(`${label} pool error`, s),
   });
 export const openScopedDb = (pool: Pool): ScopedDatabase => createScopedDatabase(pool, {
@@ -97,18 +89,14 @@ export function withSinglePool<T extends object>(
 
 export async function withDualPools<T extends object>(
   env: { readonly runtimeDatabaseUrl: string; readonly serviceDatabaseUrl: string; readonly databaseCaCert: string | undefined },
-  names: {
-    readonly runtimeApp: string; readonly serviceApp: string; readonly label: string;
-    readonly runtimeMax?: number; readonly serviceMax?: number;
-  },
+  names: { readonly runtimeApp: string; readonly serviceApp: string; readonly label: string;
+    readonly runtimeMax?: number; readonly serviceMax?: number },
   build: (ctx: { runtimePool: Pool; servicePool: Pool; db: ScopedDatabase }) => T | Promise<T>,
 ): Promise<T & { servicePool: Pool; close(): Promise<void> }> {
   const runtimePool = openWorkerPool(
-    env.runtimeDatabaseUrl, env.databaseCaCert, names.runtimeApp, names.label, names.runtimeMax ?? 2,
-  );
+    env.runtimeDatabaseUrl, env.databaseCaCert, names.runtimeApp, names.label, names.runtimeMax ?? 2);
   const servicePool = openWorkerPool(
-    env.serviceDatabaseUrl, env.databaseCaCert, names.serviceApp, `${names.label} service`, names.serviceMax ?? 1,
-  );
+    env.serviceDatabaseUrl, env.databaseCaCert, names.serviceApp, `${names.label} service`, names.serviceMax ?? 1);
   const close = async () => { await Promise.all([runtimePool.end(), servicePool.end()]); };
   try {
     await assertRuntimeLogin(runtimePool);

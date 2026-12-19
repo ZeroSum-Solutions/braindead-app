@@ -10,17 +10,11 @@ import type { ClientIpConfig } from "./client-ip.js";
 import { CALLBACK_HEADERS, callbackRedirect } from "./http.js";
 
 export interface ConnectionsApiConfig {
-  readonly connector: ConnectorPort;
-  readonly stateSecrets: ConnectionStateSecrets;
-  readonly returnUrl: string;
-  readonly limiter?: ConnectionLimiter;
-  readonly reportQuota?: (event: ConnectionsQuotaReport) => void;
-  readonly shopify?: ShopifyPort;
-  readonly clientIp?: ClientIpConfig;
-  readonly embeddedAddressSecret?: string | null;
+  readonly connector: ConnectorPort; readonly stateSecrets: ConnectionStateSecrets; readonly returnUrl: string;
+  readonly limiter?: ConnectionLimiter; readonly reportQuota?: (event: ConnectionsQuotaReport) => void;
+  readonly shopify?: ShopifyPort; readonly clientIp?: ClientIpConfig; readonly embeddedAddressSecret?: string | null;
   readonly report?: (event: {
-    readonly route: "callback" | "status"; readonly outcome: string;
-    readonly tenantId?: string; readonly connectionId?: string;
+    readonly route: "callback" | "status"; readonly outcome: string; readonly tenantId?: string; readonly connectionId?: string;
   }) => void;
 }
 const MAX_QUERY_VALUE = 2048;

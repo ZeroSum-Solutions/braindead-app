@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { actionOutSchema, idCmdSchema, idSchema, instantSchema, listResponseSchema, obj } from "./primitives.js";
+import { actionOutSchema, idSchema, instantSchema, listResponseSchema, obj, targetCmd } from "./primitives.js";
 import { contactEmailInputSchema } from "./crm.js";
 
 /** M2a auth model: roles and permissions per tenant. */
@@ -16,8 +16,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<MemberRole, readonly Permission[]
 export const roleCan = (role: MemberRole, permission: Permission) => ROLE_PERMISSIONS[role].includes(permission);
 export const memberEmailSchema = contactEmailInputSchema;
 
-const memberCmd = <A extends string, P extends z.ZodObject<{ memberId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, "member", p, "memberId");
+const memberCmd = targetCmd("member", "memberId");
 export const inviteMemberInputSchema = obj({ memberId: idSchema, email: memberEmailSchema, role: memberRoleSchema });
 export const inviteMemberCommandSchema = memberCmd("member.invite", inviteMemberInputSchema);
 export const changeMemberRoleInputSchema = obj({ memberId: idSchema, role: memberRoleSchema });

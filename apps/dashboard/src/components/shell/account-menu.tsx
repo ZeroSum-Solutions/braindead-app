@@ -24,17 +24,14 @@ const ITEMS = [
 ] as const;
 
 export function AccountMenu({ variant }: { variant: "header" | "topbar" }) {
-  const { signOut } = useSession();
-  const identity = useIdentity();
+  const [{ signOut }, identity] = [useSession(), useIdentity()];
   const can = { all: true, log: useCan("reports"), setup: useCan(MANAGE_BUSINESS) };
-  const triggerCls =
-    "flex min-h-11 min-w-11 items-center justify-center gap-2.5 rounded-pill p-1 text-left transition-quick " +
-    "hover:bg-tray data-[state=open]:bg-tray";
+  const triggerCls = "flex min-h-11 min-w-11 items-center justify-center gap-2.5 rounded-pill p-1 text-left " +
+    "transition-quick hover:bg-tray data-[state=open]:bg-tray";
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger className={cn(triggerCls, variant === "header" && "xl:pr-3")}>
-        <span className="sr-only">Account menu</span>
-        <Avatar name={identity?.email} size="sm" />
+        <span className="sr-only">Account menu</span><Avatar name={identity?.email} size="sm" />
         {variant === "header" && identity ? (
           <>
             <span className="hidden min-w-0 leading-tight xl:block">
@@ -54,16 +51,12 @@ export function AccountMenu({ variant }: { variant: "header" | "topbar" }) {
           ) : null}
           {ITEMS.filter((item) => can[item.show]).map((item) => (
             <DropdownMenu.Item key={item.href} asChild>
-              <Link href={item.href} className={MENU_ITEM}>
-                <item.icon size={20} aria-hidden className="text-muted" />
-                {item.label}
-              </Link>
+              <Link href={item.href} className={MENU_ITEM}><item.icon size={20} aria-hidden className="text-muted" />{item.label}</Link>
             </DropdownMenu.Item>
           ))}
           <DropdownMenu.Separator className="my-1 h-px bg-border-soft" />
           <DropdownMenu.Item onSelect={() => signOut("signed_out")} className={cn(MENU_ITEM, "cursor-default")}>
-            <SignOut size={20} aria-hidden className="text-muted" />
-            Sign out
+            <SignOut size={20} aria-hidden className="text-muted" />Sign out
           </DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>

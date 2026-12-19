@@ -39,16 +39,16 @@ export function createR2SiteStore(config: R2SiteStoreConfig, deps: R2SiteStoreDe
   let origin: URL;
   try { origin = new URL(config.endpoint); } catch { throw new Error("R2 endpoint is not a URL"); }
   const loopback = origin.hostname === "127.0.0.1" || origin.hostname === "localhost";
-  if (origin.protocol !== "https:" && !(origin.protocol === "http:" && loopback)) throw new Error("R2 endpoint must use https");
-  if (origin.username || origin.password || origin.search || origin.hash || origin.pathname.replace(/\/+$/, "") !== "")
-    throw new Error("R2 endpoint must be an origin without path, query or credentials");
-  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(config.bucket)) throw new Error("R2 bucket name is not valid");
-  if (!config.accessKeyId || !config.secretAccessKey) throw new Error("R2 credentials are missing");
+  const failIf = (bad: boolean, msg: string) => { if (bad) throw new Error(msg); };
+  failIf(origin.protocol !== "https:" && !(origin.protocol === "http:" && loopback), "R2 endpoint must use https");
+  failIf(Boolean(origin.username || origin.password || origin.search || origin.hash || origin.pathname.replace(/\/+$/, "")),
+    "R2 endpoint must be an origin without path, query or credentials");
+  failIf(!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(config.bucket), "R2 bucket name is not valid");
+  failIf(!config.accessKeyId || !config.secretAccessKey, "R2 credentials are missing");
   const region = config.region ?? "auto", prefix = config.keyPrefix ?? "", timeoutMs = config.timeoutMs ?? 10_000;
-
   async function send(op: string, method: string, key: string, body?: Uint8Array, headers?: Record<string, string>) {
     const full = prefix + key, segs = full.split("/");
-    if (!full || segs.some((s) => s === "." || s === "..")) throw new Error(`R2 ${op}: key is not valid`);
+    failIf(!full || segs.some((s) => s === "." || s === ".."), `R2 ${op}: key is not valid`);
     const path = `/${config.bucket}/${segs.map(enc).join("/")}`;
     const { headers: signed } = signS3Request({
       method, host: origin.host, path, ...(headers ? { headers } : {}),
@@ -64,19 +64,24 @@ export function createR2SiteStore(config: R2SiteStoreConfig, deps: R2SiteStoreDe
     }
   }
   const fail = async (op: string, res: Response): Promise<never> => { await miss(res); throw new Error(`R2 ${op} failed with status ${res.status}`); };
-  const etagOf = (op: string, res: Response) => { const e = res.headers.get("etag"); if (!e) throw new Error(`R2 ${op} answered without an ETag`); return e; };
-
+  const etagOf = (op: string, res: Response) => {
+    const etag = res.headers.get("etag"); failIf(!etag, `R2 ${op} answered without an ETag`); return etag!;
+  };
+  const getOrHead = async (op: "get" | "head", key: string) => {
+    const res = await send(op, op.toUpperCase(), key);
+    if (res.status === 404) return miss(res);
+    if (res.status !== 200) return fail(op, res);
+    return res;
+  };
   return {
     async get(key) {
-      const res = await send("get", "GET", key);
-      if (res.status === 404) return miss(res);
-      if (res.status !== 200) return fail("get", res);
+      const res = await getOrHead("get", key);
+      if (!res) return null;
       return { body: new Uint8Array(await res.arrayBuffer()), contentType: res.headers.get("content-type"), etag: etagOf("get", res) };
     },
     async head(key) {
-      const res = await send("head", "HEAD", key);
-      if (res.status === 404) return miss(res);
-      if (res.status !== 200) return fail("head", res);
+      const res = await getOrHead("head", key);
+      if (!res) return null;
       const size = Number(res.headers.get("content-length"));
       if (!Number.isSafeInteger(size) || size < 0) throw new Error("R2 head answered without a content length");
       return { etag: etagOf("head", res), size };
@@ -94,7 +99,7 @@ export function createR2SiteStore(config: R2SiteStoreConfig, deps: R2SiteStoreDe
       const res = await send("delete", "DELETE", key);
       if (res.status === 404) {
         const body = await res.text().catch(() => null);
-        if (body === null || !body.includes("<Code>NoSuchKey</Code>")) throw new Error("R2 delete failed with status 404");
+        if (!body?.includes("<Code>NoSuchKey</Code>")) throw new Error("R2 delete failed with status 404");
         return;
       }
       if (res.status !== 200 && res.status !== 204) return fail("delete", res);

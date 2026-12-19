@@ -9,18 +9,12 @@ import { responseHeaders } from "../response-headers.js";
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
 export function cronRoutes(config: {
-  readonly cronSecret: string | null;
-  readonly runner: { run(): Promise<object> } | null;
-  readonly onError?: (error: unknown) => void;
-  readonly path?: string;
-  readonly killSwitch?: string;
-  readonly name?: string;
-  readonly alerts?: CronAlerts;
+  readonly cronSecret: string | null; readonly runner: { run(): Promise<object> } | null;
+  readonly onError?: (error: unknown) => void; readonly path?: string; readonly killSwitch?: string;
+  readonly name?: string; readonly alerts?: CronAlerts;
 }) {
-  const path = config.path ?? "/cron/delivery";
-  const job = path.replace(/^\/cron\//, "");
-  const killSwitch = config.killSwitch ?? "DELIVERY_WORKER";
-  const name = config.name ?? "Delivery";
+  const path = config.path ?? "/cron/delivery", job = path.replace(/^\/cron\//, "");
+  const killSwitch = config.killSwitch ?? "DELIVERY_WORKER", name = config.name ?? "Delivery";
   const app = new Hono().use("*", responseHeaders);
   app.get(path, async (c) => {
     if (config.cronSecret === null) return c.json(apiErrorBody("NotFound", "Route not found"), 404);
@@ -31,9 +25,8 @@ export function cronRoutes(config: {
     if (!config.runner) return c.json({ ran: false, reason: `${killSwitch} is off` }, 200);
     const run = startCronRun({ now: () => new Date() });
     let result: object;
-    try {
-      result = await config.runner.run();
-    } catch (error) {
+    try { result = await config.runner.run(); }
+    catch (error) {
       config.onError?.(error);
       await config.alerts?.failed(job, error, run);
       return c.json(apiErrorBody("Unavailable", `${name} run failed`), 503);

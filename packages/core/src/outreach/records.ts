@@ -1,6 +1,7 @@
 // OS-22: row shapes, mappers and shared query/mutation helpers (never selects tokens, cursors or leases).
 import type { OutreachCampaignRecord, OutreachMailboxRecord, OutreachProspectRecord } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
+import { qAll, qFirst } from "../common.js";
 import { addressProblem, type PostalAddress } from "./templates.js";
 
 export const CAMPAIGN_COLUMNS = "id,name,status,paused_reason,window_start_min,window_end_min,"
@@ -8,7 +9,6 @@ export const CAMPAIGN_COLUMNS = "id,name,status,paused_reason,window_start_min,w
 export const PROSPECT_COLUMNS = "id,campaign_id,mailbox_id,email,first_name,last_name,company,industry,opener,"
   + "website,status,next_step,to_char(next_due_on,'YYYY-MM-DD') AS next_due_on,stopped_at,created_at,updated_at";
 export const MAILBOX_COLUMNS = "id,email,display_name,status,paused_until,daily_limit";
-
 export interface CampaignRow {
   id: string; name: string; status: OutreachCampaignRecord["status"]; paused_reason: string | null;
   window_start_min: number; window_end_min: number; daily_cap_per_mailbox: number; content_digest: string;
@@ -30,13 +30,13 @@ export interface OutreachProfileRow {
 }
 
 export const codeText = (code: string, max = 100) => code.replace(/[^A-Za-z0-9_:.-]/g, "_").slice(0, max) || "unknown";
-export const qRows = async <T = Record<string, unknown>>(tx: Transaction, sql: string, p: readonly unknown[] = []): Promise<T[]> =>
-  (await tx.query(sql, p as unknown[])).rows as T[];
-export const q1 = async <T = Record<string, unknown>>(tx: Transaction, sql: string, p: readonly unknown[] = []): Promise<T | null> =>
-  ((await tx.query(sql, p as unknown[])).rows[0] as T | undefined) ?? null;
-
+export const qRows = qAll;
+export const q1 = async <T extends object = Record<string, unknown>>(
+  tx: Transaction, sql: string, p: readonly unknown[] = [],
+): Promise<T | null> => (await qFirst<T>(tx, sql, p)) ?? null;
+const iso = (d: Date | null) => d?.toISOString() ?? null;
 const clock = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-const loadRow = <T>(tx: Transaction, tbl: string, cols: string, tid: string, id: string, lock: boolean) =>
+const loadRow = <T extends object>(tx: Transaction, tbl: string, cols: string, tid: string, id: string, lock: boolean) =>
   q1<T>(tx, `SELECT ${cols} FROM ${tbl} WHERE tenant_id=$1 AND id=$2${lock ? " FOR UPDATE" : ""}`, [tid, id]);
 
 export const loadCampaign = (tx: Transaction, tid: string, id: string, lock = false) =>
@@ -55,11 +55,9 @@ export const campaignMailboxIds = async (tx: Transaction, tid: string, cid: stri
     [tid, cid])).map((r) => r.mailbox_id);
 export const profileAddrProblem = (p: OutreachProfileRow) =>
   addressProblem({ displayName: p.display_name, legalName: p.legal_name, postalAddress: p.postal_address });
-
 export const stopProspect = async (tx: Transaction, tid: string, pid: string, status: string, at: Date | string) =>
-  (await tx.query(
-    `UPDATE outreach_prospects SET status=$3, next_step=NULL, next_due_on=NULL, stopped_at=$4, updated_at=$4
-      WHERE tenant_id=$1 AND id=$2 AND status IN ('pending','active')`, [tid, pid, status, at])).rowCount === 1;
+  (await tx.query(`UPDATE outreach_prospects SET status=$3, next_step=NULL, next_due_on=NULL, stopped_at=$4, updated_at=$4
+    WHERE tenant_id=$1 AND id=$2 AND status IN ('pending','active')`, [tid, pid, status, at])).rowCount === 1;
 export const pauseCampaign = async (tx: Transaction, tid: string, cid: string, reason: string, at: Date | string) =>
   (await tx.query(
     "UPDATE outreach_campaigns SET status='paused', paused_reason=$3, updated_at=$4 WHERE tenant_id=$1 AND id=$2 AND status='active'",
@@ -69,12 +67,12 @@ export const campaignRecord = (r: CampaignRow, mailboxIds: readonly string[]): O
   id: r.id, name: r.name, status: r.status, pausedReason: r.paused_reason,
   window: { start: clock(r.window_start_min), end: clock(r.window_end_min) },
   dailyCapPerMailbox: r.daily_cap_per_mailbox, contentDigest: r.content_digest, mailboxIds: [...mailboxIds],
-  activationApprovalId: r.activation_approval_id, activatedAt: r.activated_at?.toISOString() ?? null,
+  activationApprovalId: r.activation_approval_id, activatedAt: iso(r.activated_at),
   createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
 });
 export const prospectRecord = (r: ProspectRow): OutreachProspectRecord => ({
   id: r.id, campaignId: r.campaign_id, mailboxId: r.mailbox_id, email: r.email, firstName: r.first_name,
   lastName: r.last_name, company: r.company, industry: r.industry, opener: r.opener, website: r.website,
-  status: r.status, nextStep: r.next_step, nextDueOn: r.next_due_on, stoppedAt: r.stopped_at?.toISOString() ?? null,
+  status: r.status, nextStep: r.next_step, nextDueOn: r.next_due_on, stoppedAt: iso(r.stopped_at),
   createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
 });

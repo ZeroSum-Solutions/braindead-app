@@ -5,9 +5,9 @@ import { basename } from "node:path";
 import { promisify } from "node:util";
 import type { Pool } from "pg";
 import { z } from "zod";
-import { PROJECT_REF, refuser } from "./hosted.js";
+import { PROJECT_REF, refuser, sameJson } from "./hosted.js";
 import { resolvePgTool } from "./pg-tools.js";
-import { assertPgArchive, sameLedger } from "./script-utils.js";
+import { assertPgArchive, qOne, qRows, sameLedger } from "./script-utils.js";
 
 export interface LedgerEntry { readonly name: string; readonly checksum: string }
 export interface BackupFacts {
@@ -40,15 +40,14 @@ const checkAge = (now: Date, ts: number, label: string, fail: (r: string) => nev
   if (Number.isNaN(age) || age < -FUTURE_SLACK_MS || age > MAX_BACKUP_AGE_MS)
     fail(`the backup must be made within the last two hours (${label})`);
 };
-
 export async function readLedger(pool: Pick<Pool, "query">): Promise<LedgerEntry[]> {
-  const ok = (await pool.query<{ ok: boolean }>("SELECT to_regclass('zs_internal.schema_migrations') IS NOT NULL AS ok")).rows[0]?.ok;
-  return ok ? (await pool.query<LedgerEntry>("SELECT name, checksum FROM zs_internal.schema_migrations ORDER BY name")).rows : [];
+  const ok = (await qOne<{ ok: boolean }>(pool, "SELECT to_regclass('zs_internal.schema_migrations') IS NOT NULL AS ok"))?.ok;
+  return ok ? qRows<LedgerEntry>(pool, "SELECT name, checksum FROM zs_internal.schema_migrations ORDER BY name") : [];
 }
 export async function currentTables(pool: Pick<Pool, "query">): Promise<string[]> {
-  return (await pool.query<{ table: string }>(
-    `SELECT n.nspname || ' ' || c.relname AS table FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname IN ('public', 'zs_internal') AND c.relkind = 'r' ORDER BY 1`)).rows.map((r) => r.table);
+  return (await qRows<{ table: string }>(pool,
+    "SELECT n.nspname || ' ' || c.relname AS table FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+    + "WHERE n.nspname IN ('public', 'zs_internal') AND c.relkind = 'r' ORDER BY 1")).map((r) => r.table);
 }
 
 export interface TakeBackupOptions {
@@ -94,23 +93,21 @@ async function loadCheckedManifest(archivePath: string, archive: Buffer, fail: (
   let parsed: ReturnType<typeof manifestSchema.safeParse>;
   try { parsed = manifestSchema.safeParse(JSON.parse(text)); } catch { fail("the backup manifest is not JSON"); }
   if (!parsed.success) fail("the backup manifest is malformed");
-  const manifest = parsed.data;
-  if (manifest.archive !== basename(archivePath)) fail("the backup manifest describes another archive file");
-  if (manifest.bytes !== archive.length || manifest.sha256 !== sha256Hex(archive)) fail("the archive's sha256 does not match its manifest");
-  return manifest;
+  const m = parsed.data;
+  if (m.archive !== basename(archivePath)) fail("the backup manifest describes another archive file");
+  if (m.bytes !== archive.length || m.sha256 !== sha256Hex(archive)) fail("the archive's sha256 does not match its manifest");
+  return m;
 }
-
 export const readBackupManifest = (archivePath: string, archive: Buffer) => loadCheckedManifest(archivePath, archive, refuseRestore);
-
 export async function verifyBackupManifest(
   archivePath: string, archive: Buffer, expected: { projectRef: string; ledger: readonly LedgerEntry[]; now: Date },
 ): Promise<BackupManifest> {
-  const manifest = await loadCheckedManifest(archivePath, archive, refuse);
-  if (manifest.projectRef !== expected.projectRef)
-    refuse(`the backup was taken from project ${manifest.projectRef}, not ZS_TARGET_REF ${expected.projectRef}`);
-  checkAge(expected.now, Date.parse(manifest.createdAt), `manifest created at ${manifest.createdAt}`, refuse);
-  if (!sameLedger(manifest.ledger, expected.ledger)) refuse("the backup manifest's migration ledger does not match this database");
-  return manifest;
+  const m = await loadCheckedManifest(archivePath, archive, refuse);
+  if (m.projectRef !== expected.projectRef)
+    refuse(`the backup was taken from project ${m.projectRef}, not ZS_TARGET_REF ${expected.projectRef}`);
+  checkAge(expected.now, Date.parse(m.createdAt), `manifest created at ${m.createdAt}`, refuse);
+  if (!sameLedger(m.ledger, expected.ledger)) refuse("the backup manifest's migration ledger does not match this database");
+  return m;
 }
 
 export interface CheckBackupOptions {
@@ -134,8 +131,7 @@ export async function checkBackup(path: string, options: CheckBackupOptions): Pr
   if (options.ledger.length > 0) {
     const { stdout: data } = await restore(["--data-only", "--schema=zs_internal", "--table=schema_migrations", "--file=-"]);
     const ledger = data.split("\n").filter((l) => /^\d{14}_[a-z0-9_]+\.sql\t/.test(l)).map((l) => l.split("\t")[0]).sort();
-    if (JSON.stringify(ledger) !== JSON.stringify(options.ledger.map((r) => r.name).sort()))
-      refuse("the backup's migration ledger does not match this database");
+    if (!sameJson(ledger, options.ledger.map((r) => r.name).sort())) refuse("the backup's migration ledger does not match this database");
   }
   return {
     bytes: bytes.length, sha256: manifest.sha256, createdAt: createdAt.toISOString(), tables: options.tables.length,

@@ -3,9 +3,9 @@ import type { Pool } from "pg";
 import { bookingTimeZoneSchema, memberEmailSchema } from "@zs/contracts";
 import { derivedId } from "@zs/core";
 import { asService, type Transaction } from "@zs/db";
-import { refuser } from "./hosted.js";
+import { pgCode, refuser } from "./hosted.js";
 import { provisionOwner, type ProvisionOwnerDeps, type ProvisionOwnerSummary } from "./provision-owner.js";
-import { runManagedFlow, verifyClaim } from "./script-utils.js";
+import { qOne, qRows, readMemberRow, readProfileZone, readTenantName, refuseAll, runManagedFlow, verifyClaim } from "./script-utils.js";
 
 export const TENANT_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{2,39}$/;
 export const tenantIdForKey = (key: string): string => derivedId("tenant", key);
@@ -52,15 +52,14 @@ export function checkTenantCreateInput(input: TenantCreateInput): Checked {
 async function readExisting(tx: Transaction, input: Checked): Promise<Existing> {
   if (input.timeZone !== null && (await tx.query("SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name=$1", [input.timeZone])).rowCount !== 1)
     refuse(`${input.timeZone} is not a time zone PostgreSQL knows`);
-  const tenant = (await tx.query<{ name: string; owner: string | null }>(
-    "SELECT name, provisioning_owner_email AS owner FROM tenants WHERE tenant_id=$1", [input.tenantId])).rows[0];
-  const zone = (await tx.query<{ time_zone: string | null }>(
-    "SELECT time_zone FROM business_profiles WHERE tenant_id=$1", [input.tenantId])).rows[0]?.time_zone ?? null;
-  const owners = (await tx.query<{ email: string }>(
-    "SELECT email FROM tenant_members WHERE tenant_id=$1 AND role='owner' ORDER BY email", [input.tenantId])).rows;
-  const elsewhere = (await tx.query<{ tenant_id: string; role: string }>(
-    "SELECT tenant_id, role::text AS role FROM tenant_members WHERE email=$1 AND tenant_id<>$2 ORDER BY tenant_id",
-    [input.email, input.tenantId])).rows;
+  const tenant = await qOne<{ name: string; owner: string | null }>(
+    tx, "SELECT name, provisioning_owner_email AS owner FROM tenants WHERE tenant_id=$1", [input.tenantId]);
+  const zone = await readProfileZone(tx, input.tenantId);
+  const owners = await qRows<{ email: string }>(
+    tx, "SELECT email FROM tenant_members WHERE tenant_id=$1 AND role='owner' ORDER BY email", [input.tenantId]);
+  const elsewhere = await qRows<{ tenant_id: string; role: string }>(
+    tx, "SELECT tenant_id, role::text AS role FROM tenant_members WHERE email=$1 AND tenant_id<>$2 ORDER BY tenant_id",
+    [input.email, input.tenantId]);
   return {
     tenantName: tenant?.name ?? null, intendedOwner: tenant?.owner ?? null, zone,
     ownerEmails: owners.map((r) => r.email), elsewhere: elsewhere.map((r) => ({ tenantId: r.tenant_id, role: r.role })),
@@ -68,18 +67,22 @@ async function readExisting(tx: Transaction, input: Checked): Promise<Existing> 
 }
 
 function refuseUnsafe(input: Checked, existing: Existing, found: { tenantId: string | null } | null): void {
-  if (found?.tenantId && found.tenantId !== input.tenantId)
-    refuse(`the owner's user already holds the tenant claim of tenant ${found.tenantId}; one tenant claim per user, so use another owner email`);
-  const other = existing.elsewhere[0];
-  if (other) refuse(`${input.email} is already a ${other.role} of tenant ${other.tenantId}; one tenant claim per user, so use another owner email`);
-  if (existing.tenantName === null) return;
-  if (existing.tenantName !== input.name) refuse(`tenant ${input.key} exists with another name (${existing.tenantName})`);
-  if (existing.intendedOwner !== null && existing.intendedOwner !== input.email)
-    refuse(`tenant ${input.key} was started for another owner email`);
-  if (existing.ownerEmails.length > 0 && !existing.ownerEmails.includes(input.email))
-    refuse(`tenant ${input.key} already has another owner email`);
-  if (input.timeZone !== null && existing.zone !== null && existing.zone !== input.timeZone)
-    refuse(`tenant ${input.key} has another time zone (${existing.zone})`);
+  const other = existing.elsewhere[0], has = existing.tenantName !== null;
+  refuseAll(refuse, [
+    [Boolean(found?.tenantId && found.tenantId !== input.tenantId),
+      `the owner's user already holds the tenant claim of tenant ${found?.tenantId}; `
+      + "one tenant claim per user, so use another owner email"],
+    [Boolean(other),
+      `${input.email} is already a ${other?.role} of tenant ${other?.tenantId}; one tenant claim per user, so use another owner email`],
+    [has && existing.tenantName !== input.name,
+      `tenant ${input.key} exists with another name (${existing.tenantName})`],
+    [has && existing.intendedOwner !== null && existing.intendedOwner !== input.email,
+      `tenant ${input.key} was started for another owner email`],
+    [has && existing.ownerEmails.length > 0 && !existing.ownerEmails.includes(input.email),
+      `tenant ${input.key} already has another owner email`],
+    [has && input.timeZone !== null && existing.zone !== null && existing.zone !== input.timeZone,
+      `tenant ${input.key} has another time zone (${existing.zone})`],
+  ]);
 }
 
 /** Holds session advisory locks on one dedicated connection; destroys it on unlock failure. */
@@ -89,10 +92,8 @@ export async function withSessionLocks<T>(pool: Pool, names: readonly string[], 
   try {
     await client.query("SELECT set_config('lock_timeout', $1, false)", ["30s"]);
     for (const name of names) {
-      try { await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [name]); }
-      catch (error) {
-        if ((error as { code?: string }).code === "55P03")
-          refuse("another tenant:create for this key or owner email is still running; try again in a minute");
+      try { await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [name]); } catch (error) {
+        if (pgCode(error) === "55P03") refuse("another tenant:create for this key or owner email is still running; try again in a minute");
         throw error;
       }
     }
@@ -150,14 +151,11 @@ async function execute(
   };
 }
 
-export const readTenantState = (service: Pool, tenantId: string, email: string) =>
-  asService(service, async (tx) => ({
-    name: (await tx.query<{ name: string }>("SELECT name FROM tenants WHERE tenant_id=$1", [tenantId])).rows[0]?.name ?? null,
-    timeZone: (await tx.query<{ time_zone: string | null }>(
-      "SELECT time_zone FROM business_profiles WHERE tenant_id=$1", [tenantId])).rows[0]?.time_zone ?? null,
-    owner: (await tx.query<{ id: string; role: string; user_id: string | null }>(
-      "SELECT id, role::text AS role, user_id FROM tenant_members WHERE tenant_id=$1 AND email=$2", [tenantId, email])).rows[0] ?? null,
-  }));
+export const readTenantState = (service: Pool, tenantId: string, email: string) => asService(service, async (tx) => ({
+  name: (await readTenantName(tx, tenantId))?.name ?? null,
+  timeZone: await readProfileZone(tx, tenantId),
+  owner: (await readMemberRow(tx, tenantId, email)) ?? null,
+}));
 
 export const runTenantCreate = (
   mode: { mode: "dry-run" } | { mode: "apply"; receiptPath?: string; backupPath?: string }, deps: TenantCreateRunDeps,

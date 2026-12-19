@@ -1,41 +1,65 @@
-// Industry templates (IT-4, IT-5, IT-11) and booking page edit (P-24).
+// Industry templates (IT-4..IT-6, IT-11) and booking page edit (P-24).
 import {
-  actionCommandSchema, applyTemplatePayloadSchema, BOOKING_PAGE_SET_PUBLISHED_ACTION,
-  BOOKING_PAGE_UPDATE_ACTION, Conflict, INDUSTRY_TEMPLATES, NotFound, parseTemplateDraft,
-  TEMPLATE_APPLIED_EVENT, TEMPLATE_APPLY_ACTION, templateApplyKey, updateBookingPageCommandSchema,
-  uuidSchema, ValidationFailed,
-  type BookingPagePublished, type BookingPageUpdated, type JsonValue, type Target, type TemplateApplied,
+  actionCommandSchema, applyTemplatePayloadSchema, BOOKING_PAGE_SET_PUBLISHED_ACTION, BOOKING_PAGE_UPDATE_ACTION,
+  Conflict, INDUSTRY_TEMPLATE_IDS, INDUSTRY_TEMPLATES, industryTemplatePreview, NotFound, parseTemplateDraft,
+  TEMPLATE_APPLIED_EVENT, TEMPLATE_APPLY_ACTION, templateApplyKey, updateBookingPageCommandSchema, uuidSchema,
+  ValidationFailed, type AppliedSetup, type BookingPagePublished, type BookingPageUpdated, type IndustryTemplateId,
+  type JsonValue, type SetupRead, type Target, type TemplateApplied,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { z } from "zod";
 import type { ActionHandler } from "../actions/dispatch.js";
+import { qFirst, qHit } from "../common.js";
 import { clockInstant, parseOrFail, tenantVisible } from "../crm/rows.js";
 import { requireMember } from "../members/access.js";
 import { templateDigest, templateIdFor } from "../templates/store.js";
-import { loadSetup } from "./reads.js";
 
-export const TENANT_SETUP_TARGET = "tenant_setup";
-export const BOOKING_PAGE_TARGET = "booking_page";
+export const [TENANT_SETUP_TARGET, BOOKING_PAGE_TARGET] = ["tenant_setup", "booking_page"] as const;
+interface SetupRow {
+  template_id: IndustryTemplateId; template_version: number; action_id: string; pipeline_id: string;
+  resource_id: string; booking_page_id: string; applied_at: Date; page_title: string; published: boolean;
+}
+export interface StoredSetup { readonly setup: AppliedSetup; readonly actionId: string; }
+export async function loadSetup(
+  tx: Transaction, tenantId: string, pageUrl: (pageId: string) => string | null = () => null,
+): Promise<StoredSetup | null> {
+  const r = await qFirst<SetupRow>(tx,
+    `SELECT s.template_id,s.template_version,s.action_id,s.pipeline_id,s.resource_id,s.booking_page_id,s.applied_at,
+            p.title AS page_title,p.published
+       FROM tenant_setups s JOIN booking_pages p ON p.tenant_id=s.tenant_id AND p.id=s.booking_page_id WHERE s.tenant_id=$1`, [tenantId]);
+  return r ? { actionId: r.action_id, setup: {
+    templateId: r.template_id, templateVersion: r.template_version, appliedAt: r.applied_at.toISOString(),
+    pipelineId: r.pipeline_id, resourceId: r.resource_id, bookingPageId: r.booking_page_id,
+    bookingPageTitle: r.page_title, bookingUrl: pageUrl(r.booking_page_id), published: r.published,
+  } } : null;
+}
+export const storedApplyResult = async (tx: Transaction, tenantId: string, actionId: string): Promise<JsonValue | null> =>
+  (await qFirst<{ result: JsonValue }>(tx,
+    "SELECT result FROM actions WHERE tenant_id=$1 AND id=$2", [tenantId, actionId]))?.result ?? null;
+export async function readSetup(tx: Transaction, tenantId: string, pageUrl?: (pageId: string) => string | null): Promise<SetupRead> {
+  const [stored, profile] = [await loadSetup(tx, tenantId, pageUrl),
+    await qFirst<{ time_zone: string | null }>(tx, "SELECT time_zone FROM business_profiles WHERE tenant_id=$1", [tenantId])];
+  return { applied: stored?.setup ?? null, timeZone: profile?.time_zone ?? null,
+    templates: INDUSTRY_TEMPLATE_IDS.map((id) => industryTemplatePreview(INDUSTRY_TEMPLATES[id])) };
+}
+
 const applySchema = actionCommandSchema.extend({ actionType: z.literal(TEMPLATE_APPLY_ACTION), payload: applyTemplatePayloadSchema });
 const publishSchema = actionCommandSchema.extend({
-  actionType: z.literal(BOOKING_PAGE_SET_PUBLISHED_ACTION),
-  payload: z.strictObject({ pageId: uuidSchema, published: z.boolean() }),
+  actionType: z.literal(BOOKING_PAGE_SET_PUBLISHED_ACTION), payload: z.strictObject({ pageId: uuidSchema, published: z.boolean() }),
 });
 /** PostgreSQL timezone check; `insensitive` matches business profile updates. */
-export async function zoneKnown(tx: Transaction, name: string, insensitive = false): Promise<boolean> {
-  const cond = insensitive ? "lower(name) = lower($1)" : "name = $1";
-  return (await tx.query(`SELECT 1 FROM pg_catalog.pg_timezone_names WHERE ${cond}`, [name])).rowCount === 1;
-}
-async function resolvePage(tx: Transaction, target: Target): Promise<Target | null> {
-  if (target.type !== BOOKING_PAGE_TARGET) throw new ValidationFailed("A page action requires a booking_page target");
-  if ((await tx.query("SELECT 1 FROM booking_pages WHERE tenant_id=$1 AND id=$2", [target.tenantId, target.id])).rowCount !== 1)
-    throw new NotFound("No such booking page");
-  return { tenantId: target.tenantId, type: BOOKING_PAGE_TARGET, id: target.id };
-}
+export const zoneKnown = async (tx: Transaction, name: string, insensitive = false): Promise<boolean> =>
+  (await tx.query(`SELECT 1 FROM pg_catalog.pg_timezone_names WHERE ${insensitive ? "lower(name) = lower($1)" : "name = $1"}`,
+    [name])).rowCount === 1;
 const pageHandler = (
   fn: (ctx: Parameters<ActionHandler["handle"]>[0]) => Promise<BookingPagePublished | BookingPageUpdated>,
 ): ActionHandler => ({
-  resolveTarget: resolvePage,
+  async resolveTarget(tx, target: Target) {
+    if (target.type !== BOOKING_PAGE_TARGET) throw new ValidationFailed("A page action requires a booking_page target");
+    if (!(await qHit(tx, "SELECT 1 FROM booking_pages WHERE tenant_id=$1 AND id=$2", [target.tenantId, target.id])))
+      throw new NotFound("No such booking page");
+    return { tenantId: target.tenantId, type: BOOKING_PAGE_TARGET, id: target.id };
+  },
   async handle(ctx) {
     await requireMember(ctx.tx, ctx.binding.tenantId, ctx.binding.actorId, "business");
     return { result: (await fn(ctx)) as unknown as JsonValue };
@@ -57,13 +81,12 @@ export const applyTemplateHandler: ActionHandler = {
       throw new ValidationFailed("A template apply uses the server's template key");
     if (!(await zoneKnown(tx, payload.timeZone))) throw new ValidationFailed("Unknown time zone");
     if (await loadSetup(tx, tid)) throw new Conflict("A template is already applied", { reason: "template_already_applied" });
-    const tpl = INDUSTRY_TEMPLATES[payload.templateId];
-    const at = clockInstant(now);
+    const [tpl, at] = [INDUSTRY_TEMPLATES[payload.templateId], clockInstant(now)];
     const id = { action: actionId(), pipeline: generateId(), resource: generateId(), page: generateId(),
       stages: tpl.pipeline.stages.map(() => generateId()) };
-    const profile = await tx.query(`UPDATE business_profiles SET time_zone=$2, revision=revision+1, updated_by=$3, updated_at=$4
-      WHERE tenant_id=$1 RETURNING tenant_id`, [tid, payload.timeZone, binding.actorId, at]);
-    if (profile.rowCount !== 1) throw new NotFound("The business profile is missing");
+    if (!(await qHit(tx, `UPDATE business_profiles SET time_zone=$2, revision=revision+1, updated_by=$3, updated_at=$4
+      WHERE tenant_id=$1 RETURNING tenant_id`, [tid, payload.timeZone, binding.actorId, at])))
+      throw new NotFound("The business profile is missing");
     const stages = tpl.pipeline.stages.map((s, pos) => ({ id: id.stages[pos], name: s.name, position: pos, outcome: s.outcome }));
     await tx.query(
       `WITH p AS (INSERT INTO crm_pipelines (tenant_id,id,name) VALUES ($1,$2,$3) RETURNING tenant_id,id)
@@ -113,19 +136,18 @@ export const applyTemplateHandler: ActionHandler = {
 export const setBookingPagePublishedHandler = pageHandler(async ({ tx, command, binding }) => {
   const { payload, target } = parseOrFail(publishSchema, command);
   if (payload.pageId !== target.id) throw new ValidationFailed("The page and the target differ");
-  const changed = await tx.query(
+  const changed = await qHit(tx,
     "UPDATE booking_pages SET published=$3 WHERE tenant_id=$1 AND id=$2 AND published IS DISTINCT FROM $3",
     [binding.tenantId, payload.pageId, payload.published]);
-  return { pageId: payload.pageId, published: payload.published, changed: changed.rowCount === 1 };
+  return { pageId: payload.pageId, published: payload.published, changed };
 });
 export const updateBookingPageHandler = pageHandler(async ({ tx, command, binding }) => {
   const { payload } = parseOrFail(updateBookingPageCommandSchema, command);
-  const cur = (await tx.query<{ title: string; description: string | null }>(
-    "SELECT title, description FROM booking_pages WHERE tenant_id=$1 AND id=$2 FOR UPDATE",
-    [binding.tenantId, payload.pageId])).rows[0];
+  const cur = await qFirst<{ title: string; description: string | null }>(tx,
+    "SELECT title, description FROM booking_pages WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [binding.tenantId, payload.pageId]);
   if (!cur) throw new NotFound("No such booking page");
-  const title = payload.changes.title ?? cur.title;
-  const description = "description" in payload.changes ? payload.changes.description ?? null : cur.description;
+  const [title, description] = [payload.changes.title ?? cur.title,
+    "description" in payload.changes ? payload.changes.description ?? null : cur.description];
   const changed = title !== cur.title || description !== cur.description;
   if (changed) await tx.query("UPDATE booking_pages SET title=$3, description=$4 WHERE tenant_id=$1 AND id=$2",
     [binding.tenantId, payload.pageId, title, description]);

@@ -1,12 +1,6 @@
 // Bounded document intake PDF sweep runner (document-intake.md DL-16).
-export interface IntakeSweepSummary {
-  readonly removed: number;
-  readonly batch: number;
-  readonly stopped: "empty" | "batch" | "budget";
-}
-export interface IntakeSweepRunner {
-  run(): Promise<IntakeSweepSummary>;
-}
+interface IntakeSweepSummary { readonly removed: number; readonly batch: number; readonly stopped: "empty" | "batch" | "budget" }
+export interface IntakeSweepRunner { run(): Promise<IntakeSweepSummary> }
 
 export const SWEEP_CHUNK = 1;
 

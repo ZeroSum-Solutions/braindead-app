@@ -1,11 +1,11 @@
 /** Demo company enrichment (enrichment.md E-4, E-6, E-14, E-17). */
 import * as C from "@zs/contracts";
 import { contactNotFound, proposalNotFound } from "../errors";
-import type { EnrichmentApi } from "../types";
+import type { EnrichmentDecision, WriteOptions } from "../types";
 import { contactId } from "./seed";
 import * as S from "./shared";
 
-export interface DemoEnrichmentContext extends Omit<S.DemoCtx, "parse"> {
+interface EnrichmentCtx extends Omit<S.DemoCtx, "parse"> {
   hasContact(id: string): boolean; contactName(id: string): string | null; contactDomain(id: string): string | null;
 }
 const FREE_MAIL = new Set([
@@ -17,8 +17,8 @@ const COLUMNS: Readonly<Record<C.EnrichmentField, keyof C.ContactProfileRecord>>
   employees: "companyEmployees", founded: "companyFounded", location: "companyLocation", linkedin_url: "companyLinkedinUrl",
 };
 const NUMERIC = new Set<C.EnrichmentField>(["employees", "founded"]);
-const requestId = (n: number) => S.seqUuid("7a9c1e3f-5b7d-4f9a-8b2c-", n);
-const resultId = (n: number) => S.seqUuid("6c8e0a2b-4d6f-4b8a-9c1e-", n);
+const reqId = (n: number) => S.seqUuid("7a9c1e3f-5b7d-4f9a-8b2c-", n);
+const resId = (n: number) => S.seqUuid("6c8e0a2b-4d6f-4b8a-9c1e-", n);
 export const proposalId = (n: number) => S.seqUuid("8d2f4b6a-1c3e-4a5b-9e7f-", n);
 export const BRENNAN_ID = contactId(4), VANDERMEER_ID = contactId(10);
 const LOOKUPS: [string, string, string, number, [C.EnrichmentField, string][]][] = [
@@ -34,9 +34,11 @@ const emptyProfile = (cid: string, updatedAt: string): C.ContactProfileRecord =>
   companyEmployees: null, companyFounded: null, companyLocation: null, companyLinkedinUrl: null, country: null,
   doNotEnrichAt: null, doNotEnrichReason: null, outsideEuUkAttestedAt: null, revision: 1, updatedAt,
 });
-type ProposalRow = { approvalId: string; result: C.EnrichmentResultRecord; requestedAt: string; status: "pending" | "approved" | "rejected" };
+type ProposalRow = {
+  approvalId: string; result: C.EnrichmentResultRecord; requestedAt: string; status: "pending" | "approved" | "rejected";
+};
 
-export function createDemoEnrichment(ctx: DemoEnrichmentContext): EnrichmentApi {
+export function createDemoEnrichment(ctx: EnrichmentCtx) {
   const start = ctx.now(), requests = new Map<string, C.EnrichmentRequestRecord[]>();
   const profiles = new Map<string, C.ContactProfileRecord>([[VANDERMEER_ID, {
     ...emptyProfile(VANDERMEER_ID, S.isoAt(start, -21 * S.DAY_MS)), companyName: "Vandermeer Gallery", companyIndustry: "Art dealer",
@@ -46,7 +48,7 @@ export function createDemoEnrichment(ctx: DemoEnrichmentContext): EnrichmentApi 
   LOOKUPS.forEach(([cid, domain, callId, hoursAgo, fields], idx) => {
     const fetchedAt = S.isoAt(start, -hoursAgo * S.HOUR_MS);
     const req: C.EnrichmentRequestRecord = {
-      id: requestId(idx + 1), contactId: cid, op: "company.enrich", status: "succeeded", reason: null,
+      id: reqId(idx + 1), contactId: cid, op: "company.enrich", status: "succeeded", reason: null,
       domain, priceCents: 5, createdAt: S.isoAt(start, -hoursAgo * S.HOUR_MS - S.MIN_MS), updatedAt: fetchedAt,
     };
     requests.set(cid, [req]);
@@ -54,7 +56,7 @@ export function createDemoEnrichment(ctx: DemoEnrichmentContext): EnrichmentApi 
       const pid = proposalId(++serial);
       proposals.push({
         approvalId: pid, requestedAt: S.isoAt(start, -hoursAgo * S.HOUR_MS + S.MIN_MS), status: "pending",
-        result: { id: resultId(serial), requestId: req.id, contactId: cid, field, value, provider: "treg", callId,
+        result: { id: resId(serial), requestId: req.id, contactId: cid, field, value, provider: "treg", callId,
           fetchedAt, expiresAt: S.isoAt(Date.parse(fetchedAt), 30 * S.DAY_MS), approvalId: pid },
       });
     }
@@ -66,15 +68,14 @@ export function createDemoEnrichment(ctx: DemoEnrichmentContext): EnrichmentApi 
     profiles.set(id, { ...profile, [COLUMNS[field]]: NUMERIC.has(field) ? Number(value) : value });
   };
   return {
-    async getContactEnrichment(cid) {
-      await ctx.wait();
-      if (!ctx.hasContact(cid)) throw contactNotFound();
+    async getContactEnrichment(cid: string) {
+      await ctx.wait(); if (!ctx.hasContact(cid)) throw contactNotFound();
       return S.clone<C.ContactEnrichment>({
         profile: profiles.get(cid) ?? null, requests: requests.get(cid) ?? [],
         results: proposals.filter((p) => p.result.contactId === cid && live(p)).map((p) => p.result),
       });
     },
-    async requestEnrichment(cid, opts) {
+    async requestEnrichment(cid: string, opts: WriteOptions) {
       await S.ensureOwner(ctx);
       return ctx.idempotent("enrichment.request", { contactId: cid }, opts, () => {
         if (!ctx.hasContact(cid)) throw S.forbidden();
@@ -99,7 +100,7 @@ export function createDemoEnrichment(ctx: DemoEnrichmentContext): EnrichmentApi 
           return {
             approvalId: p.approvalId, status: "pending" as const, contactId: p.result.contactId,
             contactName: ctx.contactName(p.result.contactId), resultId: p.result.id, field: p.result.field,
-            currentValue: cur === null || cur === undefined ? null : String(cur), proposedValue: p.result.value,
+            currentValue: cur == null ? null : String(cur), proposedValue: p.result.value,
             provider: p.result.provider, callId: p.result.callId, fetchedAt: p.result.fetchedAt,
             requestedAt: p.requestedAt, expiresAt: p.result.expiresAt,
           };
@@ -109,7 +110,7 @@ export function createDemoEnrichment(ctx: DemoEnrichmentContext): EnrichmentApi 
           || a.field.localeCompare(b.field));
       return S.clone(items);
     },
-    async decideEnrichmentProposal(approvalId, decision, opts) {
+    async decideEnrichmentProposal(approvalId: string, decision: EnrichmentDecision, opts: WriteOptions) {
       await S.ensureOwner(ctx);
       if (!C.uuidSchema.safeParse(approvalId).success) { await ctx.wait(); throw proposalNotFound(); }
       await ctx.idempotent(`enrichment.proposal.${decision}`, { approvalId }, opts, () => {

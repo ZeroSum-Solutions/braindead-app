@@ -17,31 +17,16 @@ import {
 import type { ScopedDatabase, Transaction, TransactionOptions } from "@zs/db";
 import { Unauthenticated, type TokenVerifier } from "./auth.js";
 import { responseHeaders } from "./response-headers.js";
-import { activepiecesRoutes } from "./routes/activepieces.js";
-import { agentKindRoutes, followUpRoutes } from "./routes/agents.js";
-import { actionRoutes } from "./routes/actions.js";
-import { approvalRoutes } from "./routes/approvals.js";
-import { billingRoutes } from "./routes/billing.js";
-import { bookingRoutes } from "./routes/booking.js";
-import { browserRoutes, browserRunnerRoutes, type BrowserApiConfig } from "./routes/browser.js";
-import { businessRoutes } from "./routes/business.js";
-import { calendarRoutes } from "./routes/calendar.js";
-import { connectionsRoutes } from "./routes/connections.js";
-import { crmRoutes } from "./routes/crm.js";
-import { intakeMemberRoutes, intakeWorkerAuth, intakeWorkerRoutes, type DocumentIntakeApiConfig } from "./routes/document-intake.js";
-import { enrichmentRoutes } from "./routes/enrichment.js";
-import { homeRoutes } from "./routes/home.js";
-import { inboxRoutes } from "./routes/inbox.js";
-import { intakeRoutes } from "./routes/intake.js";
-import { MEDIA_UPLOAD_PATH, mediaRoutes } from "./routes/media.js";
-import { memberRoutes } from "./routes/members.js";
-import { outreachRoutes } from "./routes/outreach.js";
-import { setupRoutes } from "./routes/setup.js";
-import { shopifyClaimsRoutes } from "./routes/shopify-claims.js";
-import { SITE_BLOB_PATH, siteRoutes } from "./routes/sites.js";
-import { sourceRoutes } from "./routes/sources.js";
-import { transcriptionRoutes, workerAuth, workerRoutes, type TranscriptionApiConfig } from "./routes/transcription.js";
-import { AUTOMATION_SITES_PREFIX, automationSiteRoutes } from "./routes/automation-sites.js";
+import { CORE_V1_ROUTES, MEDIA_UPLOAD_PATH, SITE_BLOB_PATH, mediaRoutes, siteRoutes } from "./routes/core.js";
+import {
+  AUTOMATION_SITES_PREFIX, activepiecesRoutes, agentKindRoutes, automationSiteRoutes, connectionsRoutes,
+  enrichmentRoutes, followUpRoutes, outreachRoutes, shopifyClaimsRoutes,
+} from "./routes/features.js";
+import {
+  browserRoutes, browserRunnerRoutes, intakeMemberRoutes, intakeWorkerAuth, intakeWorkerRoutes,
+  transcriptionRoutes, workerAuth, workerRoutes,
+  type BrowserApiConfig, type DocumentIntakeApiConfig, type TranscriptionApiConfig,
+} from "./routes/workers.js";
 import { MCP_PATH, mcpRoutes } from "./mcp/routes.js";
 import { ACTIVEPIECES_INBOUND_PREFIX, activepiecesInboundRoutes } from "./public/activepieces.js";
 import { connectionsCallbackRoutes, type ConnectionsApiConfig } from "./public/connections.js";
@@ -82,11 +67,6 @@ const HTTP_ERROR_CODES: Partial<Record<number, ApiErrorCode>> = {
 };
 const OUTREACH_IMPORT_PATH = /^\/v1\/outreach\/campaigns\/[^/]+\/prospects$/;
 const DEADLINE_PATHS = ["/v1/*", "/public/v1/*", "/webhooks/*", "/oauth/*", `${ACTIVEPIECES_INBOUND_PREFIX}/*`, "/worker/v1/*"];
-const CORE_V1_ROUTES = [
-  ["/v1/booking", bookingRoutes], ["/v1/crm", crmRoutes], ["/v1/intake", intakeRoutes], ["/v1/inbox", inboxRoutes],
-  ["/v1/home", homeRoutes], ["/v1", billingRoutes], ["/v1/actions", actionRoutes], ["/v1/approvals", approvalRoutes],
-  ["/v1/sources", sourceRoutes], ["/v1", calendarRoutes], ["/v1", memberRoutes], ["/v1", businessRoutes], ["/v1/setup", setupRoutes],
-] as const;
 
 function withDeadline(db: ScopedDatabase, signal: AbortSignal, remainingMs: () => number): ScopedDatabase {
   const platform = db.platform?.bind(db);
@@ -116,10 +96,8 @@ export function createApp(deps: AppDependencies) {
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"], maxAge: 600,
   }));
   app.get("/healthz", (c) => c.json({ ok: true }));
-  if (deps.ready) {
-    app.get("/readyz", async (c) => (await deps.ready!().catch(() => false)) ? c.json({ ok: true })
-      : c.json(mapError(new DatabaseUnavailable("connect")).body, 503, { "Retry-After": "1", "Cache-Control": "no-store" }));
-  }
+  if (deps.ready) app.get("/readyz", async (c) => (await deps.ready!().catch(() => false)) ? c.json({ ok: true })
+    : c.json(mapError(new DatabaseUnavailable("connect")).body, 503, { "Retry-After": "1", "Cache-Control": "no-store" }));
   const deadline: MiddlewareHandler<AppEnv> = async (c, next) => {
     const raw = c.req.raw.signal;
     if (raw?.aborted) throw new DatabaseUnavailable("aborted");
@@ -137,20 +115,20 @@ export function createApp(deps: AppDependencies) {
   let pgLimiter: ReturnType<typeof createPostgresRateLimiter> | undefined;
   const limiter = () => (pgLimiter ??= createPostgresRateLimiter(deps.db, deps.clock));
   const { publicIntake, stripe, stripePlans, shopifyAppHandle, twilioWebhook, googleCalendar: cal, connections: conn } = deps;
+  const { transcription, documentIntake: intake, images, browser, followUp, enrichment, activepieces, sites, outreach } = deps;
+  const bookingCfg = publicIntake && { secret: publicIntake.keySecrets.current, publicBaseUrl: publicIntake.publicBaseUrl };
   const edge = {
     db: deps.db, clock: deps.clock, generateId: deps.generateId,
-    ...(publicIntake ? { bookingKeys: { secret: publicIntake.keySecrets.current, publicBaseUrl: publicIntake.publicBaseUrl } } : {}),
+    ...(bookingCfg ? { bookingKeys: bookingCfg } : {}),
     ...(stripe ? { billing: { stripe, ...(stripePlans ? { plans: stripePlans } : {}) } } : {}),
     ...(shopifyAppHandle ? { shopifyBilling: { appHandle: shopifyAppHandle } } : {}),
     ...(twilioWebhook ? { voiceWebhook: true } : {}),
     ...(cal ? { calendar: { google: cal.google, stateSecrets: cal.stateSecrets, tokenPublicKey: cal.tokenPublicKey } } : {}),
-    ...(conn ? {
-      connections: {
-        connector: conn.connector, stateSecrets: conn.stateSecrets, limiter: conn.limiter ?? limiter(),
-        ...(conn.reportQuota ? { report: conn.reportQuota } : {}), ...(conn.shopify ? { shopify: conn.shopify } : {}),
-      },
-    } : {}),
-    ...(deps.sites ? { sites: deps.sites } : {}), ...(deps.images ? { images: deps.images } : {}), ...(deps.outreach ? { outreach: deps.outreach } : {}),
+    ...(conn ? { connections: {
+      connector: conn.connector, stateSecrets: conn.stateSecrets, limiter: conn.limiter ?? limiter(),
+      ...(conn.reportQuota ? { report: conn.reportQuota } : {}), ...(conn.shopify ? { shopify: conn.shopify } : {}),
+    } } : {}),
+    ...(sites ? { sites } : {}), ...(images ? { images } : {}), ...(outreach ? { outreach } : {}),
   };
   const requestEdge = (c: Context<AppEnv>) => {
     const timeLeft = () => c.var.deadline - deps.clock.now().getTime();
@@ -170,35 +148,31 @@ export function createApp(deps: AppDependencies) {
     clientIp: conn.clientIp, shopifyAppHandle, addressSecret: conn.embeddedAddressSecret,
   }, requestEdge));
   if (twilioWebhook) app.route("/", twilioWebhookRoutes(edge, twilioWebhook, requestEdge));
-  if (deps.activepieces) {
-    app.route(ACTIVEPIECES_INBOUND_PREFIX, activepiecesInboundRoutes(deps.activepieces, requestEdge));
+  if (activepieces) {
+    app.route(ACTIVEPIECES_INBOUND_PREFIX, activepiecesInboundRoutes(activepieces, requestEdge));
     // H-5: /mcp rides on automation key; H-8 usage write runs off request deadline on raw db.
-    app.use(MCP_PATH, deadline);
-    app.route(MCP_PATH, mcpRoutes({
-      keySecrets: deps.activepieces.keySecrets, limiter: limiter(),
+    app.use(MCP_PATH, deadline).route(MCP_PATH, mcpRoutes({
+      keySecrets: activepieces.keySecrets, limiter: limiter(),
       usage: { db: deps.db, clock: deps.clock, ...(usageWriteTimeoutMs === undefined ? {} : { timeoutMs: usageWriteTimeoutMs }) },
       ...(deps.onError ? { report: deps.onError } : {}),
     }, requestEdge));
-    if (deps.sites) {
-      app.use(`${AUTOMATION_SITES_PREFIX}/*`, deadline);
-      app.route(AUTOMATION_SITES_PREFIX, automationSiteRoutes({ keySecrets: deps.activepieces.keySecrets, limiter: limiter() }, requestEdge));
-    }
+    if (sites) app.use(`${AUTOMATION_SITES_PREFIX}/*`, deadline)
+      .route(AUTOMATION_SITES_PREFIX, automationSiteRoutes({ keySecrets: activepieces.keySecrets, limiter: limiter() }, requestEdge));
   }
-  if (deps.browser?.runner) { app.use("/browser-runner/v1/*", deadline); app.route("/browser-runner/v1", browserRunnerRoutes(deps.browser.runner)); }
-  const { transcription, documentIntake: intake, images, browser, followUp, enrichment } = deps;
+  if (browser?.runner) app.use("/browser-runner/v1/*", deadline).route("/browser-runner/v1", browserRunnerRoutes(browser.runner));
   const transcriptionFor = (c: Context<AppEnv>) => createTranscriptionSession(requestEdge(c), transcription!);
-  if (transcription) { app.use("/worker/v1/*", workerAuth(transcription)); app.route("/worker/v1/transcription", workerRoutes(transcriptionFor)); }
+  if (transcription) app.use("/worker/v1/*", workerAuth(transcription)).route("/worker/v1/transcription", workerRoutes(transcriptionFor));
   // DL-5: document-intake worker prefix MUST mount before /v1 bodyLimit and memberAuth.
   const intakeFor = (c: Context<AppEnv>) => createDocumentIntakeSession(requestEdge(c), intake!);
-  if (intake) { app.use(`${DOCUMENT_INTAKE_WORKER_PREFIX}/*`, intakeWorkerAuth(intake)); app.route(DOCUMENT_INTAKE_WORKER_PREFIX, intakeWorkerRoutes(intakeFor)); }
+  if (intake) app.use(`${DOCUMENT_INTAKE_WORKER_PREFIX}/*`, intakeWorkerAuth(intake))
+    .route(DOCUMENT_INTAKE_WORKER_PREFIX, intakeWorkerRoutes(intakeFor));
 
   const tooLarge = (c: Context<AppEnv>) => c.json(apiErrorBody("ValidationFailed", "Request body is too large"), 413);
   const [jsonLimit, intakeApplyLimit, outreachImportLimit] = [64 * 1024, INTAKE_APPLY_BODY_LIMIT, 1024 * 1024]
     .map((maxSize) => bodyLimit({ maxSize, onError: tooLarge }));
-  const hasSites = deps.sites !== undefined;
   app.use("/v1/*", (c, next) => {
     const { path, method } = c.req;
-    if (path === DOCUMENT_INTAKE_UPLOAD_PATH || (hasSites && method === "PUT" && SITE_BLOB_PATH.test(path))
+    if (path === DOCUMENT_INTAKE_UPLOAD_PATH || (sites !== undefined && method === "PUT" && SITE_BLOB_PATH.test(path))
       || (images && method === "POST" && path === MEDIA_UPLOAD_PATH)) return next();
     if (method === "POST" && OUTREACH_IMPORT_PATH.test(path)) return outreachImportLimit!(c, next);
     return (DOCUMENT_INTAKE_APPLY_PATH.test(path) ? intakeApplyLimit! : jsonLimit!)(c, next);
@@ -211,18 +185,18 @@ export function createApp(deps: AppDependencies) {
   });
 
   for (const [path, routes] of CORE_V1_ROUTES) app.route(path, routes);
-  if (deps.sites) app.route("/v1/sites", siteRoutes);
+  if (sites) app.route("/v1/sites", siteRoutes);
   if (images) app.route("/v1/media", mediaRoutes);
-  if (deps.outreach) app.route("/v1/outreach", outreachRoutes((c) => createOutreachSession(requestEdge(c), c.var.session.principal)));
+  if (outreach) app.route("/v1/outreach", outreachRoutes((c) => createOutreachSession(requestEdge(c), c.var.session.principal)));
   if (conn) app.route("/v1/connections", connectionsRoutes((c) => createConnectionsSession(requestEdge(c), c.var.session.principal)));
   if (conn?.shopify) app.route("/v1/shopify/claims", shopifyClaimsRoutes((c) => createShopifyClaimsSession(requestEdge(c), c.var.session.principal)));
-  if (deps.activepieces) app.route("/v1/integrations/activepieces", activepiecesRoutes(deps.activepieces, requestEdge));
+  if (activepieces) app.route("/v1/integrations/activepieces", activepiecesRoutes(activepieces, requestEdge));
   app.route("/v1/agents/followup", followUpRoutes(followUp && ((c) => createFollowUpAgent(requestEdge(c), followUp))));
-  const templated = deps.templated ?? { maxCandidatesPerRun: 20 };
-  const bookingLink = publicIntake ? createBookingLinkProvider({ secret: publicIntake.keySecrets.current, publicBaseUrl: publicIntake.publicBaseUrl }) : null;
+  const bookingLink = bookingCfg ? createBookingLinkProvider(bookingCfg) : null;
+  const templated = { ...(deps.templated ?? { maxCandidatesPerRun: 20 }), ...(bookingLink ? { bookingLink } : {}) };
   app.route("/v1/agents", agentKindRoutes({
     session: (c) => createTemplateSession(requestEdge(c), c.var.session.principal),
-    agents: (c) => createTemplatedAgents(requestEdge(c), { ...templated, ...(bookingLink ? { bookingLink } : {}) }),
+    agents: (c) => createTemplatedAgents(requestEdge(c), templated),
   }));
   if (browser) app.route("/v1/browser", browserRoutes(browser, (c) =>
     createBrowserSession(requestEdge(c), c.var.session.principal, { config: browser.config, artifacts: browser.artifacts })));
@@ -236,9 +210,7 @@ export function createApp(deps: AppDependencies) {
       return c.json(apiErrorBody("RateLimited", "Too many requests"), 429, { "Retry-After": String(error.retryAfterSeconds) });
     if (error instanceof ConnectionsRefused && error.kind === "rate_limited")
       return c.json(mapError(error).body, 429, { "Retry-After": String(error.retryAfterSeconds ?? 60), "Cache-Control": "no-store" });
-    if (error instanceof Unauthenticated) {
-      const m = mapError(error); return c.json(m.body, m.status, { "WWW-Authenticate": "Bearer" });
-    }
+    if (error instanceof Unauthenticated) return c.json(mapError(error).body, 401, { "WWW-Authenticate": "Bearer" });
     if (error instanceof HTTPException && error.status < 500) {
       const code = HTTP_ERROR_CODES[error.status] ?? "ValidationFailed";
       return c.json(apiErrorBody(code, error.message || code), error.status, error.status === 401 ? { "WWW-Authenticate": "Bearer" } : {});
@@ -246,7 +218,7 @@ export function createApp(deps: AppDependencies) {
     const mapped = mapError(error);
     if (mapped.status === 500 || error instanceof AuthUnavailable || error instanceof SiteStoreUnavailable) deps.onError?.(error);
     if (mapped.status === 503) {
-      const path = c.req.path;
+      const { path } = c.req;
       return c.json(mapped.body, 503, {
         "Retry-After": "1",
         ...(path.startsWith("/public/") || path.startsWith("/oauth/") ? { "Cache-Control": "no-store" } : {}),
@@ -259,16 +231,10 @@ export function createApp(deps: AppDependencies) {
 }
 export type App = ReturnType<typeof createApp>;
 export { allowAllBots, type BotCheck, type PublicIntakeConfig } from "./public/routes.js";
-export type { UnsubscribeConfig } from "./public/unsubscribe.js";
-export type { SignInLimitConfig } from "./public/sign-in-limit.js";
-export type { ResendWebhookConfig } from "./public/resend-webhook.js";
-export type { ResendInboundWebhookConfig } from "./public/resend-inbound-webhook.js";
-export type { StripeWebhookConfig } from "./public/stripe-webhook.js";
-export type { GoogleCalendarConfig } from "./public/google-calendar.js";
-export type { ConnectionsApiConfig } from "./public/connections.js";
-export type { TwilioWebhookConfig } from "./public/twilio-webhook.js";
-export type { TranscriptionApiConfig } from "./routes/transcription.js";
-export type { DocumentIntakeApiConfig } from "./routes/document-intake.js";
+export type {
+  UnsubscribeConfig, SignInLimitConfig, ResendWebhookConfig, ResendInboundWebhookConfig, StripeWebhookConfig,
+  GoogleCalendarConfig, ConnectionsApiConfig, TwilioWebhookConfig, TranscriptionApiConfig, DocumentIntakeApiConfig,
+};
 export { createMemoryRateLimiter, DEFAULT_RATE_LIMITS, type RateLimiter, type RateLimits } from "./public/limiter.js";
 export { createPostgresRateLimiter } from "./public/postgres-limiter.js";
 export { createHs256Verifier, createJwksVerifier, Unauthenticated, type TokenVerifier, type VerifiedToken } from "./auth.js";

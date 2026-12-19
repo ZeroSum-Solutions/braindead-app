@@ -6,16 +6,14 @@ import {
 } from "@zs/core";
 import { INBOUND_WEBHOOK_MAX_BYTES, providerEmailIdSchema } from "@zs/contracts";
 import type { AppEnv } from "../app.js";
-import { readBodyBytes } from "../mcp/routes.js";
-import { TRANSIENT_SQLSTATES, verifySvixResend } from "./http.js";
+import { readBodyBytes } from "../request-body.js";
+import { jsonHandled, TRANSIENT_SQLSTATES, verifySvixResend } from "./http.js";
 
-export const RESEND_INBOUND_WEBHOOK_PATH = "/webhooks/resend/inbound";
+const RESEND_INBOUND_WEBHOOK_PATH = "/webhooks/resend/inbound";
 export interface ResendInboundWebhookConfig {
-  readonly secrets: ResendWebhookSecrets;
-  readonly domain: string;
+  readonly secrets: ResendWebhookSecrets; readonly domain: string;
   readonly report?: (event: {
-    readonly id: string;
-    readonly emailId: string | null;
+    readonly id: string; readonly emailId: string | null;
     readonly outcome: InboundEmailOutcome | { readonly handled: false; readonly reason: "unavailable" | "failed" };
   }) => void;
 }
@@ -56,6 +54,6 @@ export function resendInboundWebhookRoutes(
     config.report?.({ id: verified.id, emailId, outcome });
     if (!outcome.handled && outcome.reason === "malformed_event")
       return c.json(apiErrorBody("ValidationFailed", "Unreadable email.received event"), 400);
-    return c.json(outcome.handled ? { handled: true } : { handled: false, reason: outcome.reason }, 200);
+    return jsonHandled(c, outcome);
   });
 }

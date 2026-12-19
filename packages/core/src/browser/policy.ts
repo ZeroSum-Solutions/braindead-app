@@ -5,10 +5,8 @@ export type BrowserResourceType = "document" | "script" | "style" | "image" | "f
 const ASSET_TYPES: readonly BrowserResourceType[] = ["script", "style", "image", "font"];
 
 export interface BrowserPolicyTarget {
-  readonly allowedOrigins: readonly string[];
-  readonly allowedPaths: readonly string[];
-  readonly assetPaths: readonly string[];
-  readonly signInPath: string;
+  readonly allowedOrigins: readonly string[]; readonly allowedPaths: readonly string[];
+  readonly assetPaths: readonly string[]; readonly signInPath: string;
 }
 export interface BrowserRequest { readonly method: string; readonly url: string; readonly resourceType: BrowserResourceType }
 export type PolicyVerdict =

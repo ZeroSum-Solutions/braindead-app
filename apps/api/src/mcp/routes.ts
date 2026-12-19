@@ -30,8 +30,8 @@ const rpcError = (c: Context, status: 400 | 404 | 405, code: number, message: st
 const toolResult = (value: Record<string, unknown>, isError = false): CallToolResult => ({
   ...(isError ? { isError } : {}), content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value,
 });
-const isRpcCall = (b: unknown) => typeof b === "object" && b !== null && !Array.isArray(b)
-  && (b as { jsonrpc?: unknown }).jsonrpc === "2.0" && typeof (b as { method?: unknown }).method === "string";
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const isRpcCall = (b: unknown) => isObj(b) && b.jsonrpc === "2.0" && typeof b.method === "string";
 
 /** Shared H-7/H-15 dual-bucket token limiter; returns a 429 response when exhausted or null if allowed. */
 export async function takeTokenLimit(
@@ -44,29 +44,8 @@ export async function takeTokenLimit(
   ], { signal: c.var.signal, remainingMs: edge.timeLeft ?? (() => Infinity) });
   return taken.ok ? null : c.json(apiErrorBody("RateLimited", "Too many requests"), 429, { "Retry-After": String(taken.retryAfterSeconds) });
 }
-/** Counts bytes on the stream (rejects false/missing Content-Length). Returns null if over `limit`. */
-export async function readBodyBytes(request: Request, limit: number): Promise<Uint8Array | null> {
-  const declared = Number(request.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > limit) return null;
-  const reader = request.body?.getReader();
-  if (!reader) return new Uint8Array(0);
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if ((total += value.byteLength) > limit) { await reader.cancel().catch(() => undefined); return null; }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return bytes;
-}
-export async function readBody(request: Request, limit: number): Promise<string | null> {
-  const bytes = await readBodyBytes(request, limit);
-  return bytes === null ? null : new TextDecoder().decode(bytes);
-}
+import { readBody, readBodyBytes } from "../request-body.js";
+export { readBody, readBodyBytes };
 
 function buildServer(
   tools: readonly ToolDefinition[], run: (t: ToolDefinition, args: unknown) => Promise<Record<string, unknown>>,
@@ -82,7 +61,7 @@ function buildServer(
     if (!tool) throw new McpError(ErrorCode.MethodNotFound, "Method not found");
     try {
       const out = await run(tool, req.params.arguments);
-      if (tool.kind === "proposal") outcome.proposals += 1; else outcome.reads += 1;
+      outcome[tool.kind === "proposal" ? "proposals" : "reads"] += 1;
       return toolResult(out);
     } catch (err) {
       if (err instanceof ToolFailure) { if (err.refusal) outcome.refused = true; return toolResult(err.value, true); }
@@ -95,22 +74,20 @@ function buildServer(
 }
 
 export function mcpRoutes(config: McpEdgeDependencies, requestEdge: (c: Context<AppEnv>) => EdgeDependencies) {
-  const usageTimeoutMs = config.usage.timeoutMs ?? USAGE_WRITE_TIMEOUT_MS;
-  const pruneEveryMs = config.usage.pruneEveryMs ?? USAGE_PRUNE_EVERY_MS;
+  const { db, clock, timeoutMs = USAGE_WRITE_TIMEOUT_MS, pruneEveryMs = USAGE_PRUNE_EVERY_MS } = config.usage;
   let lastPrune = 0, pruning = false;
   const budget = (ms: number) => {
     const started = performance.now();
     return { signal: AbortSignal.timeout(ms), remainingMs: () => ms - (performance.now() - started) };
   };
   const writeUsage = async (ref: { tenantId: string; tokenId: string }, delta: Parameters<typeof recordTokenUsage>[2]) => {
-    const uEdge = { db: config.usage.db, clock: config.usage.clock };
-    try { await recordTokenUsage(uEdge, ref, delta, budget(usageTimeoutMs)); } catch (err) { config.report?.(err); return; }
-    const at = config.usage.clock.now().getTime();
+    const uEdge = { db, clock };
+    try { await recordTokenUsage(uEdge, ref, delta, budget(timeoutMs)); } catch (err) { config.report?.(err); return; }
+    const at = clock.now().getTime();
     if (pruning || at - lastPrune < pruneEveryMs) return;
     pruning = true; lastPrune = at;
     try { await pruneTokenUsage(uEdge, budget(USAGE_PRUNE_TIMEOUT_MS)); } catch (err) { config.report?.(err); } finally { pruning = false; }
   };
-
   return new Hono<AppEnv>()
     .use("*", async (c, next) => { await next(); c.header("Cache-Control", "no-store"); })
     .post("/", async (c) => {
@@ -134,11 +111,10 @@ export function mcpRoutes(config: McpEdgeDependencies, requestEdge: (c: Context<
         const connections = edge.connections ? createConnectionsTools(edge, principal.tenantId) : null;
         const server = buildServer(toolsFor(principal.scopes, { connections: connections !== null }), async (tool, args) => {
           const ctx = { principal, inbound, reads, connections, signal: c.var.signal };
-          if (tool.scope !== "connections:read")
-            return tool.run(parseInput(tool.inputSchema, args ?? {}, `arguments for ${tool.name}`) as never, ctx);
+          const call = () => tool.run(parseInput(tool.inputSchema, args ?? {}, `arguments for ${tool.name}`) as never, ctx);
+          if (tool.scope !== "connections:read") return call();
           // C-10: malformed connection-tool calls answer `invalid_arguments` after H-3's token guard.
-          try { return await tool.run(parseInput(tool.inputSchema, args ?? {}, `arguments for ${tool.name}`) as never, ctx); }
-          catch (err) {
+          try { return await call(); } catch (err) {
             if (mapError(err).body.error.code !== "ValidationFailed") throw err;
             await reads.guard(principal, "connections:read");
             throw new ToolFailure("invalid_arguments");
@@ -149,8 +125,7 @@ export function mcpRoutes(config: McpEdgeDependencies, requestEdge: (c: Context<
         finally { await server.close().catch(() => undefined); }
         if (failure !== undefined) throw failure;
         return response;
-      } catch (err) { failure = err; throw err; }
-      finally {
+      } catch (err) { failure = err; throw err; } finally {
         const status = failure !== undefined ? mapError(failure).status : response!.status;
         if (status !== 401) {
           const bodyErr = failure === undefined && response?.headers.get("content-type")?.includes("json")

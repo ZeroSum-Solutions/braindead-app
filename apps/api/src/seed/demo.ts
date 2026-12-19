@@ -9,7 +9,7 @@ import {
   DEMO_RESOURCES, DEMO_STAGES, DEMO_TENANT_NAME, DEMO_WON_STAGE, DEMO_ZONE,
 } from "./demo-data.js";
 
-export interface SeedDependencies {
+interface SeedDependencies {
   readonly service: Pool; readonly runtime: Pool;
   readonly clock: { now(): Date }; readonly generateId: () => string;
 }
@@ -18,11 +18,11 @@ export interface SeedSummary {
   readonly resources: readonly { id: string; name: string }[]; readonly pipelineId: string;
   readonly bookingPageId: string; readonly contacts: number; readonly deals: number; readonly bookings: number;
 }
-export interface HostedSeedDependencies {
+interface HostedSeedDependencies {
   readonly service: HostedDatabaseTarget; readonly runtime: HostedDatabaseTarget;
   readonly clock: { now(): Date }; readonly generateId: () => string;
 }
-export interface HostedSeedSummary extends SeedSummary { readonly seedMemberRemoved: boolean }
+interface HostedSeedSummary extends SeedSummary { readonly seedMemberRemoved: boolean }
 
 const id = (...parts: string[]) => derivedId("zs-demo", ...parts);
 const CONSENT_AT = "2026-01-15T15:00:00.000Z";
@@ -77,27 +77,24 @@ async function seedTenant(deps: SeedDependencies): Promise<SeedSummary> {
       ["INSERT INTO tenants (tenant_id,name) VALUES ($1,$2) ON CONFLICT DO NOTHING", [tenantId, DEMO_TENANT_NAME]],
       ...resources.map((r): [string, unknown[]] => [
         "INSERT INTO booking_resources (tenant_id,id,name,time_zone,weekly,overrides,slot_length_minutes,slot_step_minutes,"
-          + "buffer_before_minutes,buffer_after_minutes,minimum_notice_minutes,booking_horizon_minutes) "
-          + "VALUES ($1,$2,$3,$4,$5::jsonb,'[]'::jsonb,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING",
+        + "buffer_before_minutes,buffer_after_minutes,minimum_notice_minutes,booking_horizon_minutes) "
+        + "VALUES ($1,$2,$3,$4,$5::jsonb,'[]'::jsonb,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING",
         [tenantId, r.id, r.name, DEMO_ZONE, JSON.stringify(r.weekly), r.slotLengthMinutes, r.slotStepMinutes,
           r.bufferBeforeMinutes, r.bufferAfterMinutes, r.minimumNoticeMinutes, r.bookingHorizonMinutes],
       ]),
-      ["INSERT INTO tenant_members (tenant_id,id,email,user_id,role,created_at,updated_at) "
-        + "VALUES ($1,$2,$3,$4,'owner',$5,$5) ON CONFLICT DO NOTHING",
-        [tenantId, owner.memberId, owner.email, principal.actorId, nowDate.toISOString()]],
-      ["INSERT INTO crm_pipelines (tenant_id,id,name) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
-        [tenantId, pipelineId, "Custom & bridal"]],
+      ["INSERT INTO tenant_members (tenant_id,id,email,user_id,role,created_at,updated_at) VALUES ($1,$2,$3,$4,'owner',$5,$5) "
+        + "ON CONFLICT DO NOTHING", [tenantId, owner.memberId, owner.email, principal.actorId, nowDate.toISOString()]],
+      ["INSERT INTO crm_pipelines (tenant_id,id,name) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", [tenantId, pipelineId, "Custom & bridal"]],
       ...DEMO_STAGES.map((s, pos): [string, unknown[]] => [
         "INSERT INTO crm_stages (tenant_id,id,pipeline_id,name,position,outcome) VALUES ($1,$2,$3,$4,$5,$6) "
-          + "ON CONFLICT (tenant_id,id) DO UPDATE SET outcome = EXCLUDED.outcome WHERE crm_stages.outcome <> EXCLUDED.outcome",
+        + "ON CONFLICT (tenant_id,id) DO UPDATE SET outcome = EXCLUDED.outcome WHERE crm_stages.outcome <> EXCLUDED.outcome",
         [tenantId, stageIds.get(s), pipelineId, s, pos, s === DEMO_WON_STAGE ? "won" : "open"],
       ]),
       ["INSERT INTO booking_pages (tenant_id,id,title,description,published,disclosure_version,disclosure_text,created_at) "
         + "VALUES ($1,$2,$3,$4,true,$5,$6,$7) ON CONFLICT DO NOTHING",
         [tenantId, bookingPageId, pg.title, pg.description, pg.disclosureVersion, pg.disclosureText, nowDate]],
       ...resources.map((r, pos): [string, unknown[]] => [
-        "INSERT INTO booking_page_resources (tenant_id,page_id,resource_id,position) "
-          + "VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+        "INSERT INTO booking_page_resources (tenant_id,page_id,resource_id,position) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
         [tenantId, bookingPageId, r.id, pos],
       ]),
     ];
@@ -107,27 +104,18 @@ async function seedTenant(deps: SeedDependencies): Promise<SeedSummary> {
   const session = createSession({ db: createScopedDatabase(deps.runtime), clock: deps.clock, generateId: deps.generateId }, principal);
   const contactIds: string[] = [];
   for (const [i, c] of DEMO_CONTACTS.entries()) {
-    const consent = {
-      email: c.email ? { status: "granted" as const, source: "Showroom sign-up card", recordedAt: CONSENT_AT } : null, sms: null,
-    };
-    const out = await session.upsertContact({ displayName: c.name, email: c.email, phone: c.phone, consent }, `seed:contact:${i}`);
-    contactIds.push(out.result.contact.id);
+    const email = c.email ? { status: "granted" as const, source: "Showroom sign-up card", recordedAt: CONSENT_AT } : null;
+    contactIds.push((await session.upsertContact(
+      { displayName: c.name, email: c.email, phone: c.phone, consent: { email, sms: null } }, `seed:contact:${i}`)).result.contact.id);
   }
   for (const [i, d] of DEMO_DEALS.entries()) {
-    const deal = { contactId: contactIds[d.contact], pipelineId, stageId: stageIds.get("Inquiry"), title: d.title };
-    const created = await session.createDeal(deal, `seed:deal:${i}`);
-    let rev = created.result.revision;
-    if (d.stage !== "Inquiry") {
-      const moved = await session.moveDealStage(
-        created.result.id, { pipelineId, stageId: stageIds.get(d.stage), expectedRevision: rev }, `seed:deal-move:${i}`,
-      );
-      rev = moved.result.revision;
-    }
-    if (d.details)
-      await session.setDealDetails(created.result.id, {
-        expectedRevision: rev, value: { amountMinor: d.details.valueMinor, currency: DEMO_CURRENCY },
-        leadSource: d.details.leadSource,
-      }, `seed:deal-details:${i}`);
+    const { result } = await session.createDeal(
+      { contactId: contactIds[d.contact], pipelineId, stageId: stageIds.get("Inquiry"), title: d.title }, `seed:deal:${i}`);
+    const rev = d.stage === "Inquiry" ? result.revision : (await session.moveDealStage(
+      result.id, { pipelineId, stageId: stageIds.get(d.stage), expectedRevision: result.revision }, `seed:deal-move:${i}`)).result.revision;
+    if (d.details) await session.setDealDetails(result.id, {
+      expectedRevision: rev, value: { amountMinor: d.details.valueMinor, currency: DEMO_CURRENCY }, leadSource: d.details.leadSource,
+    }, `seed:deal-details:${i}`);
   }
   if ((await session.listBookings({ limit: "1" })).items.length === 0) {
     const from = nowDate.toISOString(), to = new Date(nowDate.getTime() + 14 * 86400000).toISOString();

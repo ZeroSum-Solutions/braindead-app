@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { actionOutSchema, idCmdSchema, idSchema, instantSchema, int, intRange, obj, postgresText } from "./primitives.js";
+import { actionOutSchema, idCmdSchema, idSchema, instantSchema, int, intRange, obj, postgresText, targetCmd } from "./primitives.js";
 import { SITE_LIMITS, sha256HexSchema } from "./sites.js";
 
 /** Image port (image-port.md IM-1..IM-23). */
@@ -66,8 +66,7 @@ export const generateVariantRequestSchema = obj({
 
 export const MEDIA_ASSET_TARGET = "media_asset";
 export const MEDIA_VARIANT_TARGET = "media_variant";
-const variantCmd = <A extends string, P extends z.ZodObject<{ variantId: z.ZodType }>>(a: A, p: P) =>
-  idCmdSchema(a, MEDIA_VARIANT_TARGET, p, "variantId");
+const variantCmd = targetCmd(MEDIA_VARIANT_TARGET, "variantId");
 export const uploadAssetInputSchema = obj({
   assetId: idSchema, sha256: sha256HexSchema, contentType: mediaContentTypeSchema,
   byteLength: intRange(1, MEDIA_LIMITS.fileBytes), width: intRange(1, MEDIA_LIMITS.maxSide), height: intRange(1, MEDIA_LIMITS.maxSide),
@@ -112,5 +111,3 @@ export const imageVariantSchema = obj({
 export type ImageVariant = z.infer<typeof imageVariantSchema>;
 export const imageVariantOutputSchema = actionOutSchema(imageVariantSchema);
 export type GenerateVariantRequest = z.input<typeof generateVariantRequestSchema>;
-export type MediaAssetOutput = z.infer<typeof mediaAssetOutputSchema>;
-export type VariantDecisionRequest = z.infer<typeof variantDecisionRequestSchema>;

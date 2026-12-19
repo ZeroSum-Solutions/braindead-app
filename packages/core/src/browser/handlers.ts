@@ -7,7 +7,7 @@ import {
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
 import { readGlobalKilled } from "../agents/controls.js";
-import { qOne, resolveOfType, resolveSettings, staleRevision } from "../agents/shared.js";
+import { qOne, resolveOfType, resolveSettings, staleRevision, toggleKill } from "../agents/shared.js";
 import { parseOrFail } from "../crm/rows.js";
 import { toJson } from "../edge/dispatch-util.js";
 import { requireMember } from "../members/access.js";
@@ -41,12 +41,8 @@ const switchHandler = (
     await tx.query("INSERT INTO browser_task_settings (tenant_id, updated_at) VALUES ($1,$2) ON CONFLICT (tenant_id) DO NOTHING",
       [binding.tenantId, now]);
     const cur = (await loadSettings(tx, binding.tenantId, true))!;
-    if (kill && !cur.killed_at)
-      await tx.query("UPDATE browser_task_settings SET killed_at=$2, killed_by=$3, kill_note=$4, updated_at=$2 WHERE tenant_id=$1",
-        [binding.tenantId, now, binding.actorId, note]);
-    else if (!kill && cur.killed_at)
-      await tx.query("UPDATE browser_task_settings SET killed_at=NULL, killed_by=NULL, kill_note=NULL, updated_at=$2 WHERE tenant_id=$1",
-        [binding.tenantId, now]);
+    await toggleKill(tx, "browser_task_settings", "tenant_id=$1", [binding.tenantId],
+      kill, cur.killed_at !== null, now, binding.actorId, note, true);
     return { result: toJson(await browserStatus(tx, binding.tenantId, now)) };
   },
 });

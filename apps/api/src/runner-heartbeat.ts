@@ -2,7 +2,7 @@
 import type { PlanRunner } from "@zs/contracts";
 import { asService, type Transaction } from "@zs/db";
 import type { Pool } from "pg";
-import { boundedService, type ServiceRun } from "./cron-alerts.js";
+import { boundedService, safeCall, type ServiceRun } from "./cron-alerts.js";
 import { runFailure } from "./cron-outcome.js";
 
 export interface RunnerBeat { readonly runner: PlanRunner; readonly freshForSeconds: number }
@@ -35,7 +35,7 @@ export function createRunnerHeartbeats(deps: {
         ), "heartbeat write timed out", () => { timedOut = true; });
       } catch (error) {
         if (!timedOut) for (const [r, prev] of before) if (prev === undefined) last.delete(r); else last.set(r, prev);
-        try { (deps.report ?? ((m, p) => console.error(m, p)))("Runner heartbeat not recorded", error); } catch { /* last resort */ }
+        safeCall(() => (deps.report ?? ((m, p) => console.error(m, p)))("Runner heartbeat not recorded", error));
       }
     },
   };

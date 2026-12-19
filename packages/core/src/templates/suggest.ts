@@ -61,9 +61,9 @@ export async function suggestTemplate(
   const res = await read(async (tx) => {
     // Lock order (PL-27, G-15): plan lock before ensuring settings row exists, then reserveModelCall.
     await lockTenantPlanShared(tx, tenantId);
-    await tx.query(
-      "INSERT INTO agent_settings (tenant_id, agent_kind, config, updated_at) VALUES ($1,$2,$3,$4) ON CONFLICT (tenant_id, agent_kind) DO NOTHING",
-      [tenantId, kind, JSON.stringify(agentKindConfigSchemas[kind].parse({})), now()]);
+    await tx.query("INSERT INTO agent_settings (tenant_id, agent_kind, config, updated_at) VALUES ($1,$2,$3,$4)" +
+      " ON CONFLICT (tenant_id, agent_kind) DO NOTHING",
+    [tenantId, kind, JSON.stringify(agentKindConfigSchemas[kind].parse({})), now()]);
     const reserved = await reserveModelCall(tx, tenantId, {
       callKeyBase: `agent:${kind}:suggestion:${key}`, runId: null, kind, subjectId, lane: TEMPLATE_SUGGESTION_LANE, model: deps.model.model,
     }, worst, now);
@@ -79,7 +79,6 @@ export async function suggestTemplate(
   }
   if (res.status !== "reserved")
     throw new Conflict("A suggestion for this request is already being written", { reason: "suggestion_in_progress" });
-
   const timeoutMs = deps.timeoutMs ?? DEFAULT_SUGGESTION_TIMEOUT_MS;
   const call = await executeReservedCall({
     read, tenantId, runId: null, callKey: res.callKey, prices: deps.prices, model: deps.model.model,
@@ -98,14 +97,10 @@ export async function suggestTemplate(
   });
   if (!call.ok) throw new Conflict(call.outcome === "error" ? "The model gave no wording" : "The model's wording was not usable",
     { reason: call.outcome === "error" ? "model_error" : "model_invalid" });
-
-  const figures = await read(async (tx) => {
-    const controls = await loadControls(tx, tenantId, false, kind);
-    const at = now();
+  const { spent, cap } = await read(async (tx) => {
+    const controls = await loadControls(tx, tenantId, false, kind), at = now();
     return { spent: await costSpent(tx, tenantId, kind, at), cap: await effectiveCostCap(tx, tenantId, kind, controls.maxCostMicrosPerDay, at) };
   });
-  return {
-    agentKind: kind, channel, subject: call.value.subject, body: call.value.body, variables: [...call.value.variables],
-    costSpentMicros: figures.spent, costCapMicros: figures.cap, costWarning: atWarningLine(figures.spent, figures.cap),
-  };
+  return { agentKind: kind, channel, subject: call.value.subject, body: call.value.body, variables: [...call.value.variables],
+    costSpentMicros: spent, costCapMicros: cap, costWarning: atWarningLine(spent, cap) };
 }

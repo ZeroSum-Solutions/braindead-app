@@ -8,7 +8,6 @@ const GSM_BASIC = new Set(
   "ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà",
 );
 const GSM_EXTENDED = new Set("^{}\\[~]|€\f");
-
 export function smsSegments(text: string): number {
   let septets = 0;
   for (const ch of text) {
@@ -18,26 +17,19 @@ export function smsSegments(text: string): number {
   }
   return septets <= 160 ? 1 : Math.ceil(septets / 153);
 }
-
 export interface DeliveryPricing { readonly currency: string; readonly email: number; readonly smsSegment: number }
 export const deliveryPrice = (pricing: DeliveryPricing, channel: DeliveryChannel, text: string): number =>
   channel === "email" ? pricing.email : pricing.smsSegment * smsSegments(text);
-
 export interface DigestContent {
   readonly messageId: string; readonly contactId: string; readonly channel: DeliveryChannel;
-  readonly purpose: DeliveryPurpose; readonly subject: string | null; readonly body: string;
-  readonly destination?: string | null;
+  readonly purpose: DeliveryPurpose; readonly subject: string | null; readonly body: string; readonly destination?: string | null;
 }
-export const deliveryContentDigest = (c: DigestContent): string =>
-  createHash("sha256")
-    .update(JSON.stringify([
-      "zs-delivery-v2", c.messageId, c.contactId, c.channel, c.purpose, c.subject, c.body, c.destination ?? null,
-    ])).digest("hex");
-
+export const deliveryContentDigest = (c: DigestContent): string => createHash("sha256").update(JSON.stringify([
+  "zs-delivery-v2", c.messageId, c.contactId, c.channel, c.purpose, c.subject, c.body, c.destination ?? null,
+])).digest("hex");
 export type ConsentStatus = "granted" | "denied" | null;
 export const VOICE_CONSENT_SOURCE_PREFIX = "twilio-voice:";
 export const isVoiceGrant = (src: string | null | undefined) => typeof src === "string" && src.startsWith(VOICE_CONSENT_SOURCE_PREFIX);
-
 export function consentBlock(input: {
   readonly channel: DeliveryChannel; readonly purpose: DeliveryPurpose; readonly consent: ConsentStatus;
   readonly suppressed: boolean; readonly source?: string | null; readonly address?: string | null; readonly name?: string | null;
@@ -49,7 +41,6 @@ export function consentBlock(input: {
   if (mkt && input.consent === "granted" && isVoiceGrant(input.source)) return "consent_missing";
   return (mkt || input.channel === "sms") && input.consent !== "granted" ? "consent_missing" : null;
 }
-
 export const usableEmail = (addr: string | null): string | null => (addr && !/[@.]invalid$/i.test(addr) ? addr : null);
 export const channelDestination = (
   channel: DeliveryChannel, c: { readonly normalized_email: string | null; readonly e164_phone: string | null },

@@ -16,10 +16,6 @@ export type DemoBooking = C.BookingRecord & {
 export interface DemoFollowUp {
   settings: C.FollowUpSettings; revision: number; updatedAt: string | null; runs: C.FollowUpRun[]; decisions: C.FollowUpDecision[];
 }
-export interface DemoSeed {
-  contacts: C.ContactRecord[]; deals: C.DealSummary[]; bookings: DemoBooking[];
-  intakeItems: C.IntakeItemRecord[]; replies: C.ReplyRecord[]; followUp: DemoFollowUp;
-}
 export const SHOWROOM_ID = "0b7e5c1a-9d2f-4a3b-8c6d-1e2f3a4b5c61", REPAIR_ID = "0b7e5c1a-9d2f-4a3b-8c6d-1e2f3a4b5c62";
 export const DEMO_RESOURCES: DemoResource[] = [
   { id: SHOWROOM_ID, name: "Showroom appointments", kind: "showroom", timeZone: DEMO_ZONE,
@@ -75,7 +71,7 @@ export const DEMO_AGENT_ACTOR_ID = "703cddeb-3f35-8dec-8397-426f06fb05ee";
 export const DEMO_AGENT: C.ReplyActor = { userId: DEMO_AGENT_ACTOR_ID, email: null };
 export const DEMO_FOLLOW_UP_SUBJECT = "Following up on your visit request";
 export const DEMO_BUSINESS_SUBJECT = `Message from ${DEMO_BUSINESS}`;
-export const DEMO_PAGE_ID = "7c9e1b3d-5f7a-4b9c-8d1e-2f3a4b5c6d01";
+const DEMO_PAGE_ID = "7c9e1b3d-5f7a-4b9c-8d1e-2f3a4b5c6d01";
 const DEMO_PAGE_KEY = `zsb1_${"DemoHaldenRoweBookingPage".padEnd(64, "0")}`;
 const DEMO_DISCLOSURE_TEXT = "We may send you occasional updates. You can opt out at any time.";
 export const DEMO_BOOKING_PAGE: C.BookingPageSummary = S.buildBookingPage(
@@ -124,10 +120,11 @@ const REPLIES: [number, string, "owner" | "staff", WeekPoint, "draft" | "approve
   [9, "Hi Celeste, I've set aside two emeralds that would suit a 3.5 mm band. Happy to show you whenever suits.",
     "owner", ["this", 0.3], "approved", "Emeralds for your cocktail ring"],
   [5, "Your watch band is resized and ready to collect any afternoon this week.", "staff", ["this", 0.2], "draft"],
-  [11, "Hi Noor, we'd be glad to. We'll lay out hand and machine engraving samples for your consultation.", "staff", ["this", 0.5], "draft"],
+  [11, "Hi Noor, we'd be glad to. We'll lay out hand and machine engraving samples for your consultation.",
+    "staff", ["this", 0.5], "draft"],
 ];
 
-export function buildSeed(now: Date): DemoSeed {
+export function buildSeed(now: Date) {
   const iso = (m: number) => S.isoAt(now, m * S.MIN_MS);
   const weeks = weekRanges(now.getTime(), DEMO_ZONE, "monday");
   const at = ([week, frac]: WeekPoint, minutes = 0) => {
@@ -206,7 +203,9 @@ export function buildSeed(now: Date): DemoSeed {
   return { contacts, deals, bookings, intakeItems, replies, followUp: buildFollowUp(intakeItems, replies, at) };
 }
 
-function buildFollowUp(intakeItems: C.IntakeItemRecord[], replies: C.ReplyRecord[], at: (p: WeekPoint, m?: number) => string): DemoFollowUp {
+function buildFollowUp(
+  intakeItems: C.IntakeItemRecord[], replies: C.ReplyRecord[], at: (p: WeekPoint, m?: number) => string,
+): DemoFollowUp {
   const linked = (ci: number) => intakeItems.find((i) => i.status === "linked" && i.contactId === contactId(ci + 1));
   const [marguerite, noor] = [linked(0), linked(11)];
   const runs: C.FollowUpRun[] = [], decisions: C.FollowUpDecision[] = [];
@@ -214,12 +213,11 @@ function buildFollowUp(intakeItems: C.IntakeItemRecord[], replies: C.ReplyRecord
     n: number, startedAt: string, requestedBy: string | null, stopReason: C.FollowUpRun["stopReason"],
     made: Omit<C.FollowUpDecision, "id" | "runId">[],
   ) => {
-    const id = runId(n), drafted = made.filter((d) => d.outcome === "drafted").length;
+    const id = runId(n);
     made.forEach((d, i) => decisions.push({ id: decisionId(n * 10 + i), runId: id, ...d }));
-    runs.push({
-      id, agent: "inquiry_followup", requestedBy, startedAt, finishedAt: stopReason ? startedAt : S.isoAt(Date.parse(startedAt), S.MIN_MS),
-      status: stopReason ? "stopped" : "completed", stopReason, considered: made.length, drafted, skipped: made.length - drafted,
-    });
+    runs.push(S.makeRun(id, "inquiry_followup", requestedBy, startedAt,
+      stopReason ? startedAt : S.isoAt(Date.parse(startedAt), S.MIN_MS), stopReason,
+      made.length, made.filter((d) => d.outcome === "drafted").length));
   };
   if (marguerite) {
     const startedAt = at(["last", 0.55]);
@@ -242,6 +240,6 @@ function buildFollowUp(intakeItems: C.IntakeItemRecord[], replies: C.ReplyRecord
   }] : []));
   return {
     settings: { ...DEFAULT_FOLLOW_UP_SETTINGS, enabled: true, timeZone: DEMO_ZONE }, revision: 2, updatedAt: at(["last", 0.2]),
-    runs: runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id)), decisions,
+    runs: runs.sort(S.newestFirst((r) => r.startedAt)), decisions,
   };
 }

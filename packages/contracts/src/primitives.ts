@@ -32,14 +32,11 @@ export const revInt = (min = 1) => intRange(min, I32_MAX);
 export const safeRevInt = (max = Number.MAX_SAFE_INTEGER) => intRange(1, max);
 export const unique = <T>(values: readonly T[]) => new Set(values).size === values.length;
 export const uniqueLower = (values: readonly string[]) => unique(values.map((v) => v.toLowerCase()));
-export const strictEnum = <const T extends readonly [string, ...string[]]>(values: T) => z.enum(values);
 export const obj = z.strictObject;
 export const int = z.number().int();
 export const str = (min: number, max: number) => z.string().min(min).max(max);
 export const emptyObjectSchema = obj({});
 export const listResponseSchema = <Item extends z.ZodType>(item: Item) => obj({ items: z.array(item) });
-export const keyedSchema = <Key extends z.ZodType, Shape extends z.ZodRawShape>(key: Key, shape: Shape) =>
-  obj({ idempotencyKey: key, ...shape });
 
 // Bound work before recursive zod parsing or JSON canonicalization.
 function safeJson(value: unknown): boolean {
@@ -109,16 +106,22 @@ export const cmdSchema = <A extends string, T extends string, P extends z.ZodTyp
   target: targetSchema.extend({ type: z.literal(targetType) }),
   payload,
 });
+const eqIdCmd = <A extends string, T extends string, P extends z.ZodType>(a: A, t: T, p: P, k: string, msg?: string) =>
+  cmdSchema(a, t, p).refine(
+    (c) => (c as { target: { id: string } }).target.id === (c as { payload: Record<string, unknown> }).payload[k],
+    msg ?? `Target must equal ${k}`);
 export const idCmdSchema = <A extends string, T extends string, P extends z.ZodType>(
   actionType: A, targetType: T, payload: P, idKey: keyof z.output<P> & string, msg?: string,
-) => cmdSchema(actionType, targetType, payload).refine(
-  (c) => (c as { target: { id: string } }).target.id === (c as { payload: Record<string, unknown> }).payload[idKey],
-  msg ?? `Target must equal ${idKey}`);
+) => eqIdCmd(actionType, targetType, payload, idKey, msg);
 export const tenantCmdSchema = <A extends string, T extends string, P extends z.ZodType>(
   actionType: A, targetType: T, payload: P, msg?: string,
 ) => cmdSchema(actionType, targetType, payload).refine(
   (c) => (c as { target: { id: string; tenantId: string } }).target.id === (c as { target: { tenantId: string } }).target.tenantId,
   msg ?? `Target must be the tenant's ${targetType}`);
+export const tenantCmd = <T extends string>(targetType: T) =>
+  <A extends string, P extends z.ZodType>(a: A, p: P, msg?: string) => tenantCmdSchema(a, targetType, p, msg);
+export const targetCmd = <T extends string, K extends string>(targetType: T, idKey: K) =>
+  <A extends string, P extends z.ZodType<Record<K, unknown>>>(a: A, p: P, msg?: string) => eqIdCmd(a, targetType, p, idKey, msg);
 export const actionOutSchema = <R extends z.ZodType>(result: R) => actionResultSchema.extend({ result });
 
 export type ActionErrorCode =

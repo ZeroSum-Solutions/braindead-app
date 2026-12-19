@@ -12,8 +12,7 @@ export interface SupabaseTokenOptions {
   readonly clock: { now(): Date }; readonly audience?: string; readonly issuer?: string;
   readonly maxLifetimeSeconds?: number; readonly clockSkewSeconds?: number;
 }
-export const DEFAULT_MAX_TOKEN_LIFETIME_SECONDS = 3600;
-export const DEFAULT_CLOCK_SKEW_SECONDS = 60;
+export const DEFAULT_MAX_TOKEN_LIFETIME_SECONDS = 3600, DEFAULT_CLOCK_SKEW_SECONDS = 60;
 const TOKEN_KEY_ERRORS = [joseErrors.JWKSNoMatchingKey, joseErrors.JWKSMultipleMatchingKeys, joseErrors.JOSENotSupported];
 const providerFailuresUnavailable = (getKey: JWTVerifyGetKey): JWTVerifyGetKey => async (header, token) => {
   try { return await getKey(header, token); }
@@ -27,8 +26,7 @@ function createVerifier(key: Uint8Array | JWTVerifyGetKey, algorithms: string[],
   if (!Number.isSafeInteger(maxLifetime) || maxLifetime <= 0)
     throw new Error("Maximum token lifetime must be a positive whole number of seconds");
   const skew = opts.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
-  if (!Number.isSafeInteger(skew) || skew < 0)
-    throw new Error("Clock skew must be a non-negative whole number of seconds");
+  if (!Number.isSafeInteger(skew) || skew < 0) throw new Error("Clock skew must be a non-negative whole number of seconds");
   const resolver = typeof key === "function" ? providerFailuresUnavailable(key) : key;
   return {
     async verify(token) {
@@ -38,22 +36,16 @@ function createVerifier(key: Uint8Array | JWTVerifyGetKey, algorithms: string[],
           algorithms, audience: opts.audience ?? "authenticated", currentDate: opts.clock.now(),
           requiredClaims: ["exp", "iat", "sub", "session_id"], ...(opts.issuer === undefined ? {} : { issuer: opts.issuer }),
         };
-        payload = (typeof resolver === "function"
-          ? await jwtVerify(token, resolver, vo) : await jwtVerify(token, resolver, vo)).payload;
-      } catch (err) {
-        if (err instanceof AuthUnavailable) throw err;
-        throw new Unauthenticated();
-      }
+        payload = (typeof resolver === "function" ? await jwtVerify(token, resolver, vo) : await jwtVerify(token, resolver, vo)).payload;
+      } catch (err) { if (err instanceof AuthUnavailable) throw err; throw new Unauthenticated(); }
       if (payload.role !== "authenticated") throw new Unauthenticated("Access token role must be authenticated");
       const now = Math.floor(opts.clock.now().getTime() / 1000);
       if (payload.iat! > now + skew) throw new Unauthenticated("Access token was issued in the future");
       if (payload.exp! - payload.iat! > maxLifetime) throw new Unauthenticated("Access token lifetime is too long");
       const claims = accessTokenClaimsSchema.safeParse(payload);
       if (!claims.success) throw new Unauthenticated("Access token lacks a user, session or tenant claim");
-      return {
-        actorId: claims.data.sub, tenantId: claims.data.app_metadata.tenant_id,
-        sessionId: claims.data.session_id, expiresAt: payload.exp!,
-      };
+      return { actorId: claims.data.sub, tenantId: claims.data.app_metadata.tenant_id,
+        sessionId: claims.data.session_id, expiresAt: payload.exp! };
     },
   };
 }
@@ -74,8 +66,8 @@ export function secureUrlProblem(variable: string, value: string): string | null
   const url = URL.parse(value);
   if (!url) return `${variable} must be a URL`;
   if (url.username || url.password) return `${variable} must not carry credentials`;
-  if (url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname.toLowerCase()))) return null;
-  return `${variable} must use https (plain http only on 127.0.0.1, [::1] or localhost)`;
+  return url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname.toLowerCase())) ? null
+    : `${variable} must use https (plain http only on 127.0.0.1, [::1] or localhost)`;
 }
 const jwksUrlProblem = (v: string) => secureUrlProblem("JWT_JWKS_URL", v);
 interface JwtCommon { readonly issuer: string | undefined; readonly maxLifetimeSeconds: number; readonly clockSkewSeconds: number }
@@ -90,9 +82,7 @@ export const jwtEnvSchema = z.object({
   JWT_MAX_TTL_SECONDS: z.coerce.number().int().min(60).max(30 * 24 * 3600).default(DEFAULT_MAX_TOKEN_LIFETIME_SECONDS),
   JWT_CLOCK_SKEW_SECONDS: z.coerce.number().int().min(0).max(300).default(DEFAULT_CLOCK_SKEW_SECONDS),
 }).transform((env, ctx): JwtConfig => {
-  const common = {
-    issuer: env.JWT_ISSUER, maxLifetimeSeconds: env.JWT_MAX_TTL_SECONDS, clockSkewSeconds: env.JWT_CLOCK_SKEW_SECONDS,
-  };
+  const common = { issuer: env.JWT_ISSUER, maxLifetimeSeconds: env.JWT_MAX_TTL_SECONDS, clockSkewSeconds: env.JWT_CLOCK_SKEW_SECONDS };
   if (env.JWT_VERIFIER === "hs256") {
     if (env.JWT_SECRET === undefined) return addIssue(ctx, "JWT_SECRET", "JWT_SECRET is required when JWT_VERIFIER=hs256");
     const s = jwtSecretSchema.safeParse(env.JWT_SECRET);
@@ -114,10 +104,8 @@ export function parseJwtEnv(env: Readonly<Record<string, string | undefined>>): 
   return parsed.data;
 }
 export function createVerifierFromConfig(config: JwtConfig, clock: { now(): Date }): TokenVerifier {
-  const options: SupabaseTokenOptions = {
-    clock, maxLifetimeSeconds: config.maxLifetimeSeconds, clockSkewSeconds: config.clockSkewSeconds,
-    ...(config.issuer === undefined ? {} : { issuer: config.issuer }),
-  };
+  const options: SupabaseTokenOptions = { clock, maxLifetimeSeconds: config.maxLifetimeSeconds,
+    clockSkewSeconds: config.clockSkewSeconds, ...(config.issuer === undefined ? {} : { issuer: config.issuer }) };
   if (config.method === "hs256") return createHs256Verifier(config.secret, options);
   const problem = jwksUrlProblem(config.jwksUrl);
   if (problem) throw new Error(problem);

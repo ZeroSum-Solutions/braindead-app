@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   actionOutSchema, idCmdSchema, idSchema, intRange, obj, supportedInstantSchema, trimmedPgText, unique,
-  type ActionCommand, type ActionError, type ActionResult,
+  type ActionCommand, type ActionResult,
 } from "./primitives.js";
 
 /** F1 frozen booking boundary (booking.md B-3..B-41). */
@@ -45,7 +45,7 @@ export type GetAvailableSlotsInput = z.infer<typeof getAvailableSlotsInputSchema
 export const getAvailableSlotsOutputSchema = obj({
   resourceId: idSchema, timeZone: bookingTimeZoneSchema, slots: z.array(bookingIntervalSchema),
 });
-export type GetAvailableSlotsOutput = z.infer<typeof getAvailableSlotsOutputSchema>;
+type GetAvailableSlotsOutput = z.infer<typeof getAvailableSlotsOutputSchema>;
 
 export const createBookingInputSchema = obj({ bookingId: idSchema, resourceId: idSchema, startsAt: bookingInstantSchema });
 export const createBookingCommandSchema = idCmdSchema("booking.create", "booking", createBookingInputSchema, "bookingId");
@@ -62,7 +62,7 @@ export const bookingRecordSchema = obj({
 "Occupied interval must include exactly the saved buffers");
 export type BookingRecord = z.infer<typeof bookingRecordSchema>;
 export const createBookingOutputSchema = actionOutSchema(bookingRecordSchema);
-export type CreateBookingOutput = z.infer<typeof createBookingOutputSchema>;
+type CreateBookingOutput = z.infer<typeof createBookingOutputSchema>;
 
 export const bookingCancelReasonSchema = trimmedPgText(1, 500, "Invalid Postgres text")
   .refine((v) => !/[\r\n\u0085\u2028\u2029]/u.test(v), "The reason must be one line");
@@ -91,17 +91,13 @@ export const setBookingOutcomeResultSchema = obj({
 export const setBookingOutcomeOutputSchema = actionOutSchema(setBookingOutcomeResultSchema);
 
 export const getAvailableSlotsErrorCodeSchema = z.enum(["ValidationFailed", "NotImplemented"]);
-export type GetAvailableSlotsErrorCode = z.infer<typeof getAvailableSlotsErrorCodeSchema>;
-export type GetAvailableSlotsError = ActionError<GetAvailableSlotsErrorCode>;
 export const createBookingErrorCodeSchema = z.enum([
   "ValidationFailed", "TenantDenied", "BindingMismatch", "IdempotencyConflict", "Conflict", "NotImplemented",
 ]);
-export type CreateBookingErrorCode = z.infer<typeof createBookingErrorCodeSchema>;
-export type CreateBookingError = ActionError<CreateBookingErrorCode>;
-export interface BookingSlotDependencies { readonly clock: { now(): Date } }
-export interface BookingWriteContext { readonly dispatch: (command: ActionCommand) => Promise<ActionResult> }
-export type GetAvailableSlots = (input: GetAvailableSlotsInput, deps: BookingSlotDependencies) => GetAvailableSlotsOutput;
-export type CreateBooking = (command: CreateBookingCommand, ctx: BookingWriteContext) => Promise<CreateBookingOutput>;
+export type GetAvailableSlots = (input: GetAvailableSlotsInput, deps: { readonly clock: { now(): Date } }) => GetAvailableSlotsOutput;
+export type CreateBooking = (
+  command: CreateBookingCommand, ctx: { readonly dispatch: (command: ActionCommand) => Promise<ActionResult> },
+) => Promise<CreateBookingOutput>;
 export type AvailabilityOverride = z.infer<typeof availabilityOverrideSchema>;
 export type CancelBookingResult = z.infer<typeof cancelBookingResultSchema>;
 export type CancelNotice = z.infer<typeof cancelNoticeSchema>;

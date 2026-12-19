@@ -6,16 +6,16 @@ import {
   type HubPlan, type PlanLimits, type PlanStatus,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
+import { asObj } from "../common.js";
 import { DAY_MS, one } from "./shared.js";
 
+const planLock = (prefix: string, shared = false) => (tx: Transaction, tid: string) =>
+  tx.query(`SELECT pg_advisory_xact_lock${shared ? "_shared" : ""}(hashtextextended('${prefix}:' || $1::uuid::text, 0))`, [tid]);
 // Postgres UUID spelling ensures mixed-case variants take the same lock.
-export const lockTenantPlan = (tx: Transaction, tid: string) =>
-  tx.query("SELECT pg_advisory_xact_lock(hashtextextended('plan:' || $1::uuid::text, 0))", [tid]);
-export const lockTenantPlanShared = (tx: Transaction, tid: string) =>
-  tx.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('plan:' || $1::uuid::text, 0))", [tid]);
+export const lockTenantPlan = planLock("plan");
+export const lockTenantPlanShared = planLock("plan", true);
 /** Separate from plan lock so sends never wait on Stripe reads; always acquired after plan lock. */
-export const lockTenantEmails = (tx: Transaction, tid: string) =>
-  tx.query("SELECT pg_advisory_xact_lock(hashtextextended('plan-email:' || $1::uuid::text, 0))", [tid]);
+export const lockTenantEmails = planLock("plan-email");
 
 export interface PlanGrantColumns { readonly granted_plan: HubPlan | null; readonly granted_until: Date | null }
 export const GRANT_COLUMNS = "granted_plan, granted_until";
@@ -41,10 +41,8 @@ export function planStanding(row: PlanStandingRow | null | undefined, now: Date)
   if (lapsed && row.free_tier) return { source: "free", plan: null, limits: { ...FREE_PLAN_LIMITS }, readOnly: false };
   if (row.plan !== null && (!row.free_tier || (ENTITLED_PLAN_STATUSES as readonly string[]).includes(row.status))) {
     const base = PLAN_CATALOG[row.plan].limits;
-    return {
-      source: "plan", plan: row.plan, readOnly: lapsed,
-      limits: { ...base, managedConnections: base.managedConnections + row.extra_connections },
-    };
+    return { source: "plan", plan: row.plan, readOnly: lapsed,
+      limits: { ...base, managedConnections: base.managedConnections + row.extra_connections } };
   }
   return row.free_tier ? { source: "free", plan: null, limits: { ...FREE_PLAN_LIMITS }, readOnly: false }
     : { source: "comped", plan: null, limits: null, readOnly: lapsed };
@@ -88,40 +86,31 @@ export async function assertSitePublishRoom(tx: Transaction, tid: string, now: D
 
 export const READ_ONLY_ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
   PLAN_CHECKOUT_CREATE_ACTION, "wallet.topup.create", "suppression.record", "sms.status.record", "sms.reply.record",
-  "voice.call.record", "voice.voicemail.record", "transcription.job.complete", "transcription.job.fail",
-  "catalog.intake.result", "catalog.intake.fail", "media.variant.stage", "media.variant.fail", "agent.kill",
-  "agent.kind.kill", "browser.kill", "agent.run.finish", "agent.run.stall", "agent.kind.run.finish", "agent.cost.warn",
-  "member.remove", "connection.disconnect", "calendar.google.disconnect", "automation.token.revoke", "approval.reject",
-  "approval.revoke", "inbox.reply.discard", "outreach.campaign.pause", "outreach.prospect.stop",
-  "outreach.mailbox.disconnect", "booking.self_cancel", "inbound.email.receive",
+  "voice.call.record", "voice.voicemail.record", "transcription.job.complete", "transcription.job.fail", "catalog.intake.result",
+  "catalog.intake.fail", "media.variant.stage", "media.variant.fail", "agent.kill", "agent.kind.kill", "browser.kill",
+  "agent.run.finish", "agent.run.stall", "agent.kind.run.finish", "agent.cost.warn", "member.remove", "connection.disconnect",
+  "calendar.google.disconnect", "automation.token.revoke", "approval.reject", "approval.revoke", "inbox.reply.discard",
+  "outreach.campaign.pause", "outreach.prospect.stop", "outreach.mailbox.disconnect", "booking.self_cancel", "inbound.email.receive",
 ]);
 const COUNTED: Readonly<Record<string, { resource: keyof PlanLimits; count: string }>> = {
   "member.invite": { resource: "seats", count: "SELECT count(*)::int AS used FROM tenant_members WHERE tenant_id=$1" },
-  "connection.connect": {
-    resource: "managedConnections",
-    count: "SELECT count(*)::int AS used FROM connections WHERE tenant_id=$1 AND status <> 'disconnected' AND tier <> 'native'",
-  },
-  "automation.token.create": {
-    resource: "automationTokens",
-    count: "SELECT count(*)::int AS used FROM automation_tokens"
-      + " WHERE tenant_id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)",
-  },
-  "tenant.template.apply": {
-    resource: "bookableResources", count: "SELECT count(*)::int AS used FROM booking_resources WHERE tenant_id=$1",
-  },
+  "connection.connect": { resource: "managedConnections",
+    count: "SELECT count(*)::int AS used FROM connections WHERE tenant_id=$1 AND status <> 'disconnected' AND tier <> 'native'" },
+  "automation.token.create": { resource: "automationTokens", count: "SELECT count(*)::int AS used FROM automation_tokens"
+    + " WHERE tenant_id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > $2)" },
+  "tenant.template.apply": { resource: "bookableResources",
+    count: "SELECT count(*)::int AS used FROM booking_resources WHERE tenant_id=$1" },
 };
 const MODEL_ALWAYS: ReadonlySet<string> = new Set(["agent.run.start", "agent.followup.draft", "agent.resume"]);
 const EMAIL_SENDING: ReadonlySet<string> = new Set(["inbox.reply.send", REMINDER_QUEUE_ACTION, REVIEW_QUEUE_ACTION]);
 const EMAIL_NOTICE: ReadonlySet<string> = new Set([CONFIRMATION_SEND_ACTION, CANCEL_BOOKING_ACTION]);
 const startsModelAgent = (actionType: string, payload: unknown): boolean => {
   if (MODEL_ALWAYS.has(actionType)) return true;
-  const f = typeof payload === "object" && payload !== null ? payload as Record<string, unknown> : {};
-  if (actionType === "agent.settings.update") return f.enabled === true;
-  const isModel = typeof f.agentKind === "string" && MODEL_AGENT_KINDS.has(f.agentKind);
-  return (actionType === "agent.kind.settings.update" && f.enabled === true && isModel)
-    || (actionType === "agent.kind.resume" && isModel);
+  const f = asObj(payload);
+  if (actionType === "agent.settings.update") return f?.enabled === true;
+  const isModel = typeof f?.agentKind === "string" && MODEL_AGENT_KINDS.has(f.agentKind);
+  return isModel && ((actionType === "agent.kind.settings.update" && f?.enabled === true) || actionType === "agent.kind.resume");
 };
-
 /** Lock order: plan lock (exclusive or shared), then email lock. Taken before reading clock in dispatcher. */
 export async function lockForGates(tx: Transaction, tid: string, actionType: string, payload?: unknown) {
   if (COUNTED[actionType] !== undefined || actionType === SITE_PUBLISH_ACTION) await lockTenantPlan(tx, tid);
@@ -151,9 +140,7 @@ export async function emailAllowanceGate(
   tx: Transaction, tid: string, actionType: string, event: { readonly type: string; readonly payload: unknown } | undefined, now: Date,
 ): Promise<void> {
   if (!event || event.type !== MESSAGE_SEND_REQUESTED) return;
-  const ch = typeof event.payload === "object" && event.payload !== null
-    ? (event.payload as Record<string, unknown>).channel : undefined;
-  if (ch !== "email" || EMAIL_NOTICE.has(actionType)) return;
+  if (asObj(event.payload)?.channel !== "email" || EMAIL_NOTICE.has(actionType)) return;
   await lockTenantEmails(tx, tid);
   const limits = planLimits(await readPlanRow(tx, tid), now);
   if (!limits) return;

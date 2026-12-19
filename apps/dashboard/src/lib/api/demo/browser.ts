@@ -1,14 +1,13 @@
 /** Demo website tasks (browser-tasks.md BT-3, BT-9, BT-12): synthetic runs with fixed invoice PDFs. */
 import * as C from "@zs/contracts";
 import { runNotFound } from "../errors";
-import type { BrowserApi } from "../types";
+import type { WriteOptions } from "../types";
 import * as S from "./shared";
 
-export type DemoBrowserContext = S.DemoCtx;
 export interface DemoBrowserControls { setGlobalBrowserKill(killed: boolean): void }
 const STEP_PRICE_MICROS = 10, SEEDED_TARGET_ID = "5b7d9f1a-2c4e-4a6b-8d0f-1a2b3c4d5e6f";
 
-export function createDemoBrowser(ctx: DemoBrowserContext): BrowserApi & DemoBrowserControls {
+export function createDemoBrowser(ctx: S.DemoCtx) {
   const gate = S.createAgentGate<{ enabled: boolean; maxRunsPerDay: number; maxCostMicrosPerDay: number }>(
     ctx, { enabled: true, maxRunsPerDay: 5, maxCostMicrosPerDay: 5_000_000 },
   );
@@ -38,22 +37,18 @@ export function createDemoBrowser(ctx: DemoBrowserContext): BrowserApi & DemoBro
   };
   return {
     getBrowserStatus: async () => { await ctx.wait(); return status(); },
-    updateBrowserSettings: (input, opts) => S.runMutation(
+    updateBrowserSettings: (input: C.UpdateBrowserSettingsRequest, opts: WriteOptions) => S.runMutation(
       ctx, "browser.settings.update", input, opts, C.updateBrowserSettingsRequestSchema,
-      ({ expectedRevision, enabled, maxRunsPerDay, maxCostMicrosPerDay }) => {
-        gate.save({ enabled, maxRunsPerDay, maxCostMicrosPerDay }, expectedRevision);
-        return status();
-      }, true,
+      ({ expectedRevision, ...next }) => { gate.save(next, expectedRevision); return status(); }, true,
     ),
-    killBrowser: (input, opts) => S.runMutation(
+    killBrowser: (input: { note?: string }, opts: WriteOptions) => S.runMutation(
       ctx, "browser.kill", input, opts, C.killBrowserRequestSchema, (req) => { gate.kill(req.note); return status(); },
     ),
-    resumeBrowser: (opts) => ctx.idempotent("browser.resume", {}, opts, () => { gate.resume(); return status(); }),
-    saveBrowserTarget: (input, opts) => S.runMutation(
+    resumeBrowser: (opts: WriteOptions) => ctx.idempotent("browser.resume", {}, opts, () => { gate.resume(); return status(); }),
+    saveBrowserTarget: (input: C.SaveBrowserTargetRequest, opts: WriteOptions) => S.runMutation(
       ctx, "browser.target.save", input, opts, C.saveBrowserTargetRequestSchema, (req) => {
         const now = ctx.now().toISOString(), existing = req.targetId ? targets.get(req.targetId) : undefined;
-        if (req.targetId && !existing) S.checkRevision(0, req.expectedRevision);
-        if (existing) S.checkRevision(existing.revision, req.expectedRevision);
+        if (req.targetId) S.checkRevision(existing?.revision ?? 0, req.expectedRevision);
         const target: C.BrowserTarget = {
           id: existing?.id ?? ctx.newId(), name: req.name, taskKind: req.taskKind, allowedOrigins: req.allowedOrigins,
           allowedPaths: req.allowedPaths, assetPaths: req.assetPaths, signInPath: req.signInPath, enabled: req.enabled,
@@ -65,7 +60,7 @@ export function createDemoBrowser(ctx: DemoBrowserContext): BrowserApi & DemoBro
         return S.clone(target);
       }, true,
     ),
-    requestBrowserRun: (input, opts) => S.runMutation(
+    requestBrowserRun: (input: Pick<C.RequestBrowserRunRequest, "targetId" | "month">, opts: WriteOptions) => S.runMutation(
       ctx, "browser.run.request", input, opts, C.requestBrowserRunRequestSchema, (req) => {
         const now = ctx.now(), target = targets.get(req.targetId);
         const reason = blockedBy(now) ?? (!target?.enabled ? "target_disabled" : null);
@@ -75,14 +70,12 @@ export function createDemoBrowser(ctx: DemoBrowserContext): BrowserApi & DemoBro
           id: ctx.newId(), kind: "invoice_pdf", name, bytes: 48_000, sha256: "0".repeat(64), createdAt: at,
         }));
         const origin = target.allowedOrigins[0] ?? null, path = target.allowedPaths[0] ?? "/";
-        const step = (seq: number, action: C.BrowserRunEvent["action"], pathOf: string | null): C.BrowserRunEvent => ({
-          seq, origin, path: pathOf, action, screenshotRef: null, model: null,
+        const events = ([
+          ["sign_in", target.signInPath], ["open", path], ["set_date_filter", path], ["download", path], ["stop", null],
+        ] as const).map(([action, p], i): C.BrowserRunEvent => ({
+          seq: i + 1, origin, path: p, action, screenshotRef: null, model: null,
           inputTokens: 0, outputTokens: 0, costMicros: 0, createdAt: at,
-        });
-        const events = [
-          step(1, "sign_in", target.signInPath), step(2, "open", path),
-          step(3, "set_date_filter", path), step(4, "download", path), step(5, "stop", null),
-        ];
+        }));
         const run: C.BrowserRun = {
           id, targetId: req.targetId, taskKind: target.taskKind, status: "completed", stopReason: null,
           requestedBy: ctx.actor().userId, requestedAt: at, startedAt: at, finishedAt: at, month: req.month,
@@ -94,12 +87,12 @@ export function createDemoBrowser(ctx: DemoBrowserContext): BrowserApi & DemoBro
       }, true,
     ),
     listBrowserRuns: async () => { await ctx.wait(); return S.clone([...runs.values()].sort(S.newestFirst((r) => r.requestedAt))); },
-    async getBrowserRun(id): Promise<C.BrowserRunDetail> {
+    async getBrowserRun(id: string): Promise<C.BrowserRunDetail> {
       await ctx.wait();
       const run = S.uuidGet(runs, id);
       if (!run) throw runNotFound();
       return S.clone({ run, ...details.get(id)! });
     },
-    setGlobalBrowserKill: (v) => gate.setGlobal(v),
+    setGlobalBrowserKill: (v: boolean) => gate.setGlobal(v),
   };
 }

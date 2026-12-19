@@ -1,6 +1,6 @@
 /** Demo Google Calendar connections (google-calendar.md G-1, G-2, G-4, G-5). */
 import * as C from "@zs/contracts";
-import type { CalendarSyncApi } from "../types";
+import type { WriteOptions } from "../types";
 import { DEMO_OWNER, type DemoResource } from "./seed";
 import * as S from "./shared";
 
@@ -9,12 +9,13 @@ export interface DemoCalendarControls {
   loseCalendarGrant(resourceId: string): void;
   expirePendingGrant(): void;
 }
-export interface DemoCalendarContext extends S.DemoCtx { resources: readonly DemoResource[] }
 export const DEMO_GOOGLE_ACCOUNT = DEMO_OWNER.email!, DEMO_CALENDAR_WORKER_MS = 1500, DEMO_PENDING_GRANT_MS = 10 * S.MIN_MS;
-interface Grant { grantId: string; connectionId: string; resourceId: string; accountEmail: string | null; expiresAtMs: number; stagedBy: string }
+type Grant = {
+  grantId: string; connectionId: string; resourceId: string; accountEmail: string | null; expiresAtMs: number; stagedBy: string;
+};
 const browserConnectSchema = C.connectGoogleCalendarRequestSchema.pick({ resourceId: true });
 
-export function createDemoCalendar(ctx: DemoCalendarContext): CalendarSyncApi & DemoCalendarControls {
+export function createDemoCalendar(ctx: S.DemoCtx & { resources: readonly DemoResource[] }) {
   const store = S.createConnectionStore<C.CalendarConnection>(ctx, DEMO_CALENDAR_WORKER_MS);
   const byKey = new Map<string, string>(), grants = S.createGrantFlow<Grant>(ctx, "calendar", DEMO_PENDING_GRANT_MS);
   let configured = true;
@@ -26,7 +27,7 @@ export function createDemoCalendar(ctx: DemoCalendarContext): CalendarSyncApi & 
   });
   return {
     listCalendarConnections: async () => { await ctx.wait(); runWorker(); return store.list(); },
-    async startGoogleConnect(resourceId, opts) {
+    async startGoogleConnect(resourceId: string, opts: WriteOptions) {
       const key = opts?.idempotencyKey;
       if (!key) throw new TypeError("calendar.google.connect needs an Idempotency-Key from the caller");
       await ctx.wait();
@@ -44,7 +45,7 @@ export function createDemoCalendar(ctx: DemoCalendarContext): CalendarSyncApi & 
       const g = grants.active();
       return g && { grantId: g.grantId, resourceId: g.resourceId, accountEmail: g.accountEmail, expiresAt: S.isoAt(g.expiresAtMs) };
     },
-    async confirmGoogleConnect(grantId) {
+    async confirmGoogleConnect(grantId: string) {
       await ctx.wait();
       const g = grants.claim(grantId), found = store.map.get(g.connectionId);
       if (found) {
@@ -60,11 +61,11 @@ export function createDemoCalendar(ctx: DemoCalendarContext): CalendarSyncApi & 
       });
     },
     discardGoogleConnect: async () => { await ctx.wait(); grants.clear(); },
-    disconnectCalendar: (connectionId, opts) => ctx.idempotent(
+    disconnectCalendar: (connectionId: string, opts: WriteOptions) => ctx.idempotent(
       "calendar.google.disconnect", { connectionId }, opts, () => store.disconnect(connectionId, (id) => ctx.parse(C.uuidSchema, id)),
     ),
-    setGoogleCalendarConfigured(v) { configured = v; },
+    setGoogleCalendarConfigured(v: boolean) { configured = v; },
     expirePendingGrant: () => grants.expire(),
-    loseCalendarGrant(rid) { const c = current(rid); if (c) { store.touch(c, "reauthorize"); c.lastError = "invalid_grant"; } },
+    loseCalendarGrant(rid: string) { const c = current(rid); if (c) { store.touch(c, "reauthorize"); c.lastError = "invalid_grant"; } },
   };
 }

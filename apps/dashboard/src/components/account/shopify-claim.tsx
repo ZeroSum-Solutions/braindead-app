@@ -11,24 +11,21 @@ import {
   CONFIRM_MESSAGES, confirmClaim, getClaim, groupCode, startClaim,
 } from "@/lib/shopify-claims";
 import { useKeys } from "@/lib/queries";
+import { ACTION_ROW, ActionButton } from "./shared";
 
-export const CLAIM_POLL_MS = 5_000;
+const CLAIM_POLL_MS = 5_000;
 
 export function ShopifyClaim({ autoStart = false, onAutoStarted }: { autoStart?: boolean; onAutoStarted?: () => void } = {}) {
   const live = useApiRuntime().mode === "live";
-  const api = useClaimState(live);
+  const [api, toast, qc, { keys }] = [useClaimState(live), useToast(), useQueryClient(), useKeys()];
   const [shown, setShown] = useState<{ claimId: string; code: string } | null>(null);
   const [message, setMessage] = useState<{ tone: "info" | "error"; text: string } | null>(null);
-  const toast = useToast();
-  const qc = useQueryClient();
-  const { keys } = useKeys();
   const clear = () => { setShown(null); setMessage(null); };
   const useStep = <TIn, TOut>(verb: string, fn: (input: TIn) => Promise<TOut>, onSuccess: (r: TOut) => void | Promise<void>) =>
     useMutation({
       mutationFn: fn, onSuccess, onSettled: () => api.refetch(),
       onError: () => setMessage({ tone: "error", text: `We could not ${verb} the link. Try again in a minute.` }),
     });
-
   const start = useStep("start", startClaim, (r) => r.kind === "started"
     ? (setShown({ claimId: r.claimId, code: r.code }), setMessage(null))
     : setMessage({ tone: "info", text: CONFIRM_MESSAGES.tenant_has_store! }));
@@ -38,7 +35,6 @@ export function ShopifyClaim({ autoStart = false, onAutoStarted }: { autoStart?:
     await qc.invalidateQueries({ queryKey: keys.managedConnections });
   });
   const cancel = useStep("cancel", cancelClaim, clear);
-
   const autoStarted = useRef(false);
   useEffect(() => {
     if (!autoStart || !live || api.unavailable || api.isPending || autoStarted.current) return;
@@ -46,11 +42,8 @@ export function ShopifyClaim({ autoStart = false, onAutoStarted }: { autoStart?:
     if (api.data === null || api.data === undefined) start.mutate();
     onAutoStarted?.();
   });
-
   if (!live || api.unavailable || api.isPending) return null;
-  const claim = api.data ?? null;
-  const busy = start.isPending || confirm.isPending || cancel.isPending;
-
+  const [claim, busy] = [api.data ?? null, start.isPending || confirm.isPending || cancel.isPending];
   return (
     <section aria-labelledby="shopify-claim-title" data-testid="shopify-claim" className="mb-4 rounded-md bg-inset p-4">
       <h3 id="shopify-claim-title" className="flex items-center gap-2 text-sm font-bold text-fg">
@@ -62,9 +55,8 @@ export function ShopifyClaim({ autoStart = false, onAutoStarted }: { autoStart?:
             Link that store to this hub. You make a code here and enter it in the app, inside your Shopify admin.
           </p>
           <div className="mt-3">
-            <Button onClick={() => start.mutate()} disabled={busy} aria-busy={start.isPending}>
-              <LinkSimple aria-hidden />{start.isPending ? "Making a code…" : "Link a Shopify store"}
-            </Button>
+            <ActionButton busy={start.isPending} disabled={busy} label="Link a Shopify store" busyLabel="Making a code…"
+              icon={<LinkSimple aria-hidden />} onClick={() => start.mutate()} />
           </div>
         </>
       ) : claim.status === "open" ? (
@@ -91,11 +83,10 @@ export function ShopifyClaim({ autoStart = false, onAutoStarted }: { autoStart?:
             {claim.shop ? `${claim.shop.name} (${claim.shop.domain})` : "A store"} entered your code.
           </p>
           <p className="mt-1 text-sm text-fg-2">Check that this is your store. If you do not know it, choose Cancel.</p>
-          <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <div className={`mt-3 ${ACTION_ROW}`}>
             <Button variant="ghost" onClick={() => cancel.mutate(claim.id)} disabled={busy}>Cancel</Button>
-            <Button onClick={() => confirm.mutate(claim.id)} disabled={busy} aria-busy={confirm.isPending}>
-              <CheckCircle aria-hidden />{confirm.isPending ? "Linking…" : "Confirm link"}
-            </Button>
+            <ActionButton busy={confirm.isPending} disabled={busy} label="Confirm link" busyLabel="Linking…"
+              icon={<CheckCircle aria-hidden />} onClick={() => confirm.mutate(claim.id)} />
           </div>
         </>
       )}
@@ -111,18 +102,16 @@ export function ShopifyClaim({ autoStart = false, onAutoStarted }: { autoStart?:
 
 /** Only an answer decides whether the native tier is on; failures never fall back to a shop-domain input. */
 export type NativeShopify = "native" | "off" | "unknown" | "pending";
-export function nativeShopifyState(live: boolean, claim: { data: unknown; isError: boolean; error: unknown }): NativeShopify {
+function nativeShopifyState(live: boolean, claim: { data: unknown; isError: boolean; error: unknown }): NativeShopify {
   if (claim.data !== undefined) return "native";
   if (claim.isError) return claim.error instanceof ClaimsUnavailable && claim.error.status === 404 ? "off" : "unknown";
   return live ? "pending" : "off";
 }
-
 export function useNativeShopify(enabled: boolean): { state: NativeShopify; retry: () => void } {
   const live = useApiRuntime().mode === "live";
   const claim = useClaimState(live && enabled);
   return { state: nativeShopifyState(live, claim), retry: () => void claim.refetch() };
 }
-
 function useClaimState(live: boolean) {
   const { keys, enabled } = useKeys();
   const query = useQuery({

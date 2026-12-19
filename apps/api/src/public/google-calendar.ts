@@ -9,13 +9,10 @@ import {
 import type { AppEnv } from "../app.js";
 import { CALLBACK_HEADERS, callbackRedirect, limitBody } from "./http.js";
 
-export const GOOGLE_WEBHOOK_BODY_LIMIT = 4 * 1024;
+const GOOGLE_WEBHOOK_BODY_LIMIT = 4 * 1024;
 export interface GoogleCalendarConfig {
-  readonly google: GoogleClient;
-  readonly stateSecrets: OAuthStateSecrets;
-  readonly tokenPublicKey: KeyObject;
-  readonly returnUrl: string;
-  readonly channelSecret: string;
+  readonly google: GoogleClient; readonly stateSecrets: OAuthStateSecrets;
+  readonly tokenPublicKey: KeyObject; readonly returnUrl: string; readonly channelSecret: string;
   readonly report?: (event:
     | { readonly route: "callback"; readonly outcome: "connected" | "staged" | "bad_state" | OAuthCallbackReason }
     | { readonly route: "webhook"; readonly outcome: "stored" | "duplicate" }) => void;

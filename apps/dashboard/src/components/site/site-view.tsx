@@ -2,7 +2,7 @@
 
 import { ArrowCounterClockwise, ArrowSquareOut, Eye, PencilSimple, Plus, Trash, WarningCircle } from "@phosphor-icons/react";
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -19,7 +19,7 @@ import { useSiteEdge, useSiteRelease, useSiteReleases, useSites } from "@/lib/qu
 import { useSession } from "@/lib/session";
 import { draftFrom, draftProblem, LIMITS, MAX_SECTIONS, newSectionKey, specFrom, type Draft } from "./draft";
 import { ImagesSection } from "./images-section";
-import { AccessOrError, ActionButton, useSiteEnv, WarnNote } from "./shared";
+import { AccessOrError, ACTION_ROW, ActionButton, useWriteEnv, WarnNote } from "@/components/account/shared";
 import { releaseMeta, singleFlight, siteStatus, withSite } from "./site-status";
 
 const SITE = { topic: "site" };
@@ -41,60 +41,55 @@ const holdFor = (open: OpenPublish | null, req: PublishRequest): "in_flight" | "
   !open ? null : open.inFlight ? "in_flight" : fingerprint(open.request) === fingerprint(req) ? null : "changed";
 const useOpenPublish = (w: SiteWrites) =>
   useSyncExternalStore((fn) => { w.listeners.add(fn); return () => { w.listeners.delete(fn); }; }, () => w.open, () => w.open);
+const SiteDialog = <T,>({ state, onClose, children }: {
+  state: T | null; onClose: () => void; children: (value: T) => ReactNode;
+}) => <Dialog open={state !== null} onOpenChange={(o) => !o && onClose()}>{state ? children(state) : null}</Dialog>;
 
-function DraftField({ id, label, value, limit, multiline, onChange }: {
+const DraftField = ({ id, label, value, limit, multiline, onChange }: {
   id: string; label: string; value: string; limit: number; multiline?: boolean; onChange: (value: string) => void;
-}) {
+}) => {
   const invalid = value.trim().length > limit ? { "aria-invalid": true as const, "aria-describedby": "draft-why" } : {};
+  const Control = multiline ? Textarea : Input;
   return (
-    <div>
-      <Label htmlFor={id}>{label}</Label>
-      {multiline ? <Textarea id={id} value={value} {...invalid} onChange={(e) => onChange(e.target.value)} />
-        : <Input id={id} value={value} {...invalid} onChange={(e) => onChange(e.target.value)} />}
+    <div><Label htmlFor={id}>{label}</Label>
+      <Control id={id} value={value} {...invalid} onChange={(e) => onChange(e.target.value)} />
     </div>
   );
-}
-
+};
 /** No maxLength: pasted text past a limit stays whole and `draftProblem` says why (U3-10). */
-export function DraftFields({ draft, onEdit, onEditSection, onRemove }: {
+export const DraftFields = ({ draft, onEdit, onEditSection, onRemove }: {
   draft: Draft; onEdit: (change: Partial<Draft>) => void;
   onEditSection: (key: number, change: { heading?: string; body?: string }) => void; onRemove: (key: number) => void;
-}) {
-  return (
-    <>
-      <DraftField id="site-title" label="Site title" value={draft.title} limit={LIMITS.title} onChange={(title) => onEdit({ title })} />
-      <DraftField id="site-tagline" label="Tagline" value={draft.tagline} limit={LIMITS.tagline}
-        onChange={(tagline) => onEdit({ tagline })} />
-      {draft.sections.map((s, i) => (
-        <fieldset key={s.key} className="space-y-3 rounded-sm p-3 shadow-[inset_0_0_0_1px_var(--border-strong)]">
-          <legend className="px-1 text-sm font-medium text-fg">Section {i + 1}</legend>
-          <DraftField id={`section-${s.key}-heading`} label="Heading" value={s.heading} limit={LIMITS.heading}
-            onChange={(heading) => onEditSection(s.key, { heading })} />
-          <DraftField id={`section-${s.key}-body`} label="Text" value={s.body} limit={LIMITS.body} multiline
-            onChange={(body) => onEditSection(s.key, { body })} />
-          <Button variant="ghost" onClick={() => onRemove(s.key)}><Trash aria-hidden />Remove section {i + 1}</Button>
-        </fieldset>
-      ))}
-    </>
-  );
-}
-
-function PreviewFrame({ preview }: { preview: SitePreview }) {
-  if (preview.entryHtml === null) {
-    return <p className="text-sm text-muted">This page cannot be shown here. Publish to see it on your site.</p>;
-  }
+}) => (
+  <>
+    <DraftField id="site-title" label="Site title" value={draft.title} limit={LIMITS.title} onChange={(title) => onEdit({ title })} />
+    <DraftField id="site-tagline" label="Tagline" value={draft.tagline} limit={LIMITS.tagline}
+      onChange={(tagline) => onEdit({ tagline })} />
+    {draft.sections.map((s, i) => (
+      <fieldset key={s.key} className="space-y-3 rounded-sm p-3 shadow-[inset_0_0_0_1px_var(--border-strong)]">
+        <legend className="px-1 text-sm font-medium text-fg">Section {i + 1}</legend>
+        <DraftField id={`section-${s.key}-heading`} label="Heading" value={s.heading} limit={LIMITS.heading}
+          onChange={(heading) => onEditSection(s.key, { heading })} />
+        <DraftField id={`section-${s.key}-body`} label="Text" value={s.body} limit={LIMITS.body} multiline
+          onChange={(body) => onEditSection(s.key, { body })} />
+        <Button variant="ghost" onClick={() => onRemove(s.key)}><Trash aria-hidden />Remove section {i + 1}</Button>
+      </fieldset>
+    ))}
+  </>
+);
+const PreviewFrame = ({ preview }: { preview: SitePreview }) => preview.entryHtml === null ? (
+  <p className="text-sm text-muted">This page cannot be shown here. Publish to see it on your site.</p>
+) : (
   // sandbox="": no scripts, forms or same-origin access.
-  return (
-    <iframe title="Preview of your site" sandbox="" srcDoc={preview.entryHtml} data-testid="site-preview"
-      className="h-[60dvh] w-full rounded-sm bg-white shadow-[inset_0_0_0_1px_var(--border-strong)]" />
-  );
-}
+  <iframe title="Preview of your site" sandbox="" srcDoc={preview.entryHtml} data-testid="site-preview"
+    className="h-[60dvh] w-full rounded-sm bg-white shadow-[inset_0_0_0_1px_var(--border-strong)]" />
+);
 
 function SiteEditor({ site, editing, writes, generation, onClose, onPublished }: {
   site: SiteRecord; editing: Editing; writes: SiteWrites; generation: () => number;
   onClose: () => void; onPublished: (res: SiteReleaseResponse, gen: number) => void;
 }) {
-  const { api, qc, keys, clearToasts } = useSiteEnv();
+  const { api, qc, keys, clearToasts } = useWriteEnv();
   const [draft, setDraft] = useState(() => draftFrom(editing.liveSpec, site.name));
   const [preview, setPreview] = useState<{ print: string; preview: SitePreview } | null>(null);
   const [stale, setStale] = useState(false);
@@ -107,9 +102,7 @@ function SiteEditor({ site, editing, writes, generation, onClose, onPublished }:
   const edit = (change: Partial<Draft>) => { setDraft({ ...draft, ...change }); setPreview(null); };
   const editSection = (key: number, change: { heading?: string; body?: string }) =>
     edit({ sections: draft.sections.map((s) => (s.key === key ? { ...s, ...change } : s)) });
-  const backRef = useRef<HTMLButtonElement>(null);
-  const titleRef = useRef<HTMLDivElement>(null);
-  const wasShown = useRef(false);
+  const [backRef, titleRef, wasShown] = [useRef<HTMLButtonElement>(null), useRef<HTMLDivElement>(null), useRef(false)];
   useEffect(() => {
     if (shown && !wasShown.current) backRef.current?.focus();
     if (!shown && wasShown.current) titleRef.current?.querySelector("input")?.focus();
@@ -166,7 +159,6 @@ function SiteEditor({ site, editing, writes, generation, onClose, onPublished }:
       </div>
     </div>
   );
-
   return (
     <DialogContent title="Edit site" footer={footer}
       description="Change the words, preview the page, then publish. Earlier versions stay in History.">
@@ -217,8 +209,7 @@ function RollbackDialog({ site, target, intents, generation, onDone }: {
   site: SiteRecord; target: RollingBack; intents: IntentKeys; generation: () => number;
   onDone: (outcome: { response: SiteReleaseResponse } | { stale: true }, gen: number) => void;
 }) {
-  const { api, qc, keys, clearToasts } = useSiteEnv();
-  const [flight] = useState(singleFlight);
+  const [{ api, qc, keys, clearToasts }, [flight]] = [useWriteEnv(), useState(singleFlight)];
   const { release } = target;
   const input = { siteId: site.id, releaseId: release.id, expectedCurrentReleaseId: target.expectedCurrentReleaseId };
   const activate = useMutation({
@@ -231,11 +222,10 @@ function RollbackDialog({ site, target, intents, generation, onDone }: {
     <DialogContent title={`Make version ${release.number} live?`}
       description={`${releaseMeta(release, Date.now())}. Visitors see it as soon as it is live.`}>
       {activate.isError && !isStaleRelease(activate.error) ? <div className="mb-4"><ErrorNote error={activate.error} /></div> : null}
-      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+      <div className={ACTION_ROW}>
         <DialogClose asChild><Button variant="ghost">Cancel</Button></DialogClose>
         <ActionButton busy={activate.isPending} label={`Make version ${release.number} live`} busyLabel="Making it live"
-          icon={<ArrowCounterClockwise aria-hidden />}
-          onClick={() => flight.run((done) => {
+          icon={<ArrowCounterClockwise aria-hidden />} onClick={() => flight.run((done) => {
             clearToasts(SITE.topic); activate.mutate({ generation: generation() }, { onSettled: done });
           })} />
       </div>
@@ -244,8 +234,7 @@ function RollbackDialog({ site, target, intents, generation, onDone }: {
 }
 
 function CreateSite() {
-  const { api, qc, keys, intents } = useSiteEnv();
-  const [name, setName] = useState("");
+  const [{ api, qc, keys, intents }, [name, setName]] = [useWriteEnv(), useState("")];
   const create = useMutation({
     mutationFn: (value: string) => api.createSite(value, { idempotencyKey: intents.keyFor({ name: value }) }),
     onSettled: (_r, err, value) => { intents.settle({ name: value }, err); void qc.invalidateQueries({ queryKey: keys.sitesAll }); },
@@ -255,10 +244,8 @@ function CreateSite() {
   return (
     <EmptyState title="No website yet" action={
       <form className="mx-auto max-w-sm space-y-3 text-left" onSubmit={onSubmit}>
-        <div>
-          <Label htmlFor="site-name">Website name</Label>
-          <Input id="site-name" value={name} maxLength={200} onChange={(e) => setName(e.target.value)} />
-        </div>
+        <div><Label htmlFor="site-name">Website name</Label>
+          <Input id="site-name" value={name} maxLength={200} onChange={(e) => setName(e.target.value)} /></div>
         {create.isError ? <ErrorNote error={create.error} /> : null}
         {trimmed ? null : <DisabledReason id="site-name-why">Name your website first.</DisabledReason>}
         <ActionButton type="submit" busy={create.isPending} disabled={!trimmed || create.isPending}
@@ -269,12 +256,10 @@ function CreateSite() {
 }
 
 function SitePanel({ site }: { site: SiteRecord }) {
-  const { api, qc, keys, toast, clearToasts } = useSiteEnv();
-  const releases = useSiteReleases(site.id);
-  const live = useSiteRelease(site.id, site.currentReleaseId);
+  const { api, qc, keys, toast, clearToasts } = useWriteEnv();
+  const [releases, live] = [useSiteReleases(site.id), useSiteRelease(site.id, site.currentReleaseId)];
   const edge = useSiteEdge(site.id, site.pointerVersion, site.currentReleaseId !== null);
-  const [editing, setEditing] = useState<Editing | null>(null);
-  const [rollingBack, setRollingBack] = useState<RollingBack | null>(null);
+  const [[editing, setEditing], [rollingBack, setRollingBack]] = [useState<Editing | null>(null), useState<RollingBack | null>(null)];
   const writes = writesFor(site.id);
   const editorGen = useDialogGeneration(editing !== null);
   const rollbackGen = useDialogGeneration(rollingBack !== null, rollingBack?.release.id);
@@ -375,31 +360,30 @@ function SitePanel({ site }: { site: SiteRecord }) {
           </ul>
         )}
       </section>
-      <Dialog open={editing !== null} onOpenChange={(o) => !o && setEditing(null)}>
-        {editing ? (
-          <SiteEditor site={site} editing={editing} writes={writes} generation={editorGen.current} onClose={() => setEditing(null)}
+      <SiteDialog state={editing} onClose={() => setEditing(null)}>
+        {(e) => (
+          <SiteEditor site={site} editing={e} writes={writes} generation={editorGen.current} onClose={() => setEditing(null)}
             onPublished={(res, tag) => notifyLive(res, editorGen, tag, () => setEditing(null),
               "Published. Your site will show it in a moment.", "Published. Your site is live.")} />
-        ) : null}
-      </Dialog>
-      <Dialog open={rollingBack !== null} onOpenChange={(o) => !o && setRollingBack(null)}>
-        {rollingBack ? (
-          <RollbackDialog site={site} target={rollingBack} intents={writes.rollback} generation={rollbackGen.current}
+        )}
+      </SiteDialog>
+      <SiteDialog state={rollingBack} onClose={() => setRollingBack(null)}>
+        {(rb) => (
+          <RollbackDialog site={site} target={rb} intents={writes.rollback} generation={rollbackGen.current}
             onDone={(outcome, tag) => {
               const res = "stale" in outcome ? null : outcome.response;
               const n = res?.result.release.number;
               notifyLive(res, rollbackGen, tag, () => setRollingBack(null),
                 `Version ${n} is live. Your site will show it in a moment.`, `Version ${n} is live again.`);
             }} />
-        ) : null}
-      </Dialog>
+        )}
+      </SiteDialog>
     </>
   );
 }
 
 export function SiteView() {
-  const { session } = useSession();
-  const sites = useSites();
+  const [{ session }, sites] = [useSession(), useSites()];
   const forbidden: [string, string] = ["Owners publish the website", "Ask an owner of the business to change the site."];
   if (session.status === "signed_in" && session.role !== "owner") {
     return <><PageHeader title="Site" /><EmptyState title={forbidden[0]}>{forbidden[1]}</EmptyState></>;
@@ -407,15 +391,12 @@ export function SiteView() {
   if (sites.isPending) return <><PageHeader title="Site" /><LoadingRows rows={4} label="Loading your website" /></>;
   if (sites.isError) {
     return (
-      <>
-        <PageHeader title="Site" />
+      <><PageHeader title="Site" />
         <AccessOrError error={sites.error} retry={() => sites.refetch()} forbidden={forbidden}
-          missing={["Website publishing is not switched on yet", "It needs to be set up for this business first."]} />
-      </>
+          missing={["Website publishing is not switched on yet", "It needs to be set up for this business first."]} /></>
     );
   }
   const site = sites.data[0];
-  return site
-    ? <><SitePanel key={site.id} site={site} /><ImagesSection /></>
+  return site ? <><SitePanel key={site.id} site={site} /><ImagesSection /></>
     : <><PageHeader title="Site" /><CreateSite /><ImagesSection /></>;
 }

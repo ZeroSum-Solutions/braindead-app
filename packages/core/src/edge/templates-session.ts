@@ -11,9 +11,9 @@ import type { BookingLinkProvider, KindRunDetail } from "../templates/send.js";
 import { loadTemplateState, templateIdFor } from "../templates/store.js";
 import { TEMPLATE_SUGGESTION_LANE, suggestTemplate } from "../templates/suggest.js";
 import { agentAuthorizeFor, stallAgentRun } from "./agent-session.js";
-import { assertMaxCandidates, directCommand, parsePrincipal, toJson } from "./dispatch-util.js";
+import { assertMaxCandidates, directCommand, parseInput, parseKey, parsePrincipal, toJson } from "./dispatch-util.js";
 import { derivedId } from "./ids.js";
-import { createSession, directDispatch, memberDispatch, parseInput, type EdgeDependencies, type Principal } from "./session.js";
+import { createSession, directDispatch, memberDispatch, type EdgeDependencies, type Principal } from "./session.js";
 
 const kindOf = (raw: unknown): C.TemplatedKind => {
   const p = C.templatedKindSchema.safeParse(raw);
@@ -22,7 +22,6 @@ const kindOf = (raw: unknown): C.TemplatedKind => {
 };
 export function createTemplateSession(deps: EdgeDependencies, principal: Principal) {
   const { tenantId, actorId } = parsePrincipal(principal), run = memberDispatch(deps, { tenantId, actorId });
-  const keyOf = (raw: unknown) => parseInput(C.idempotencyKeySchema, raw, "Idempotency-Key");
   const loadState = (kind: C.TemplatedKind) => deps.db.tenant(tenantId, async (tx) => {
     await requireMember(tx, tenantId, actorId, "agents");
     return loadTemplateState(tx, tenantId, kind, new Date(readClock(deps.clock)));
@@ -30,15 +29,15 @@ export function createTemplateSession(deps: EdgeDependencies, principal: Princip
   return {
     getTemplate: (rawKind: unknown) => loadState(kindOf(rawKind)),
     async createRevision(rawKind: unknown, body: unknown, rawKey: unknown) {
-      const kind = kindOf(rawKind), req = parseInput(C.createTemplateRevisionRequestSchema, body), key = keyOf(rawKey);
+      const kind = kindOf(rawKind), req = parseInput(C.createTemplateRevisionRequestSchema, body), key = parseKey(rawKey);
       const templateId = templateIdFor(tenantId, kind);
-      const payload = toJson({ templateId, revisionId: derivedId(tenantId, key, "template-revision"), agentKind: kind, ...req });
-      const cmd = directCommand(tenantId, key, C.TEMPLATE_REVISION_CREATE_ACTION, "message_template", templateId, payload);
+      const cmd = directCommand(tenantId, key, C.TEMPLATE_REVISION_CREATE_ACTION, "message_template", templateId,
+        toJson({ templateId, revisionId: derivedId(tenantId, key, "template-revision"), agentKind: kind, ...req }));
       return parseInput(C.templateStateOutputSchema, await run(cmd), "result").result;
     },
     /** A-15: verify digest matches revision before requesting and approving its standing grant. */
     async approveTemplate(rawKind: unknown, body: unknown, rawKey: unknown) {
-      const kind = kindOf(rawKind), req = parseInput(C.approveTemplateRequestSchema, body), key = keyOf(rawKey);
+      const kind = kindOf(rawKind), req = parseInput(C.approveTemplateRequestSchema, body), key = parseKey(rawKey);
       const state = await loadState(kind), rev = state.revisions.find((r) => r.revision === req.revision);
       if (!rev) throw new C.NotFound("That revision does not exist");
       if (rev.contentDigest !== req.contentDigest)
@@ -48,12 +47,9 @@ export function createTemplateSession(deps: EdgeDependencies, principal: Princip
       const session = createSession(deps, principal);
       const label = kind === "appointment_reminder" ? "appointment reminder" : "review request";
       const pending = await session.requestApproval({
-        action: {
-          actionType: C.TEMPLATE_STANDING_GRANT_ACTION, target: { type: "message_template_revision", id: rev.id },
-          payload: { templateId: state.templateId, revision: rev.revision, contentDigest: rev.contentDigest },
-        },
-        summary: `Send the ${label} wording, revision ${rev.revision}`,
-        expiresInMinutes: req.expiresInMinutes ?? STANDING_APPROVAL_MINUTES,
+        action: { actionType: C.TEMPLATE_STANDING_GRANT_ACTION, target: { type: "message_template_revision", id: rev.id },
+          payload: { templateId: state.templateId, revision: rev.revision, contentDigest: rev.contentDigest } },
+        summary: `Send the ${label} wording, revision ${rev.revision}`, expiresInMinutes: req.expiresInMinutes ?? STANDING_APPROVAL_MINUTES,
       }, key);
       return session.approveApproval(pending.result.id, {}, `tpl-approve-${derivedId(tenantId, key, "template-approve")}`);
     },
@@ -84,8 +80,7 @@ export function createTemplatedAgents(deps: EdgeDependencies, agents: TemplatedA
       ...(agents.bookingLink ? { bookingLink: agents.bookingLink } : {}), ...(agents.report ? { report: agents.report } : {}),
     }, tId, { kind, key, requestedBy });
   const memberCheck = async (principal: Principal, rawKind: unknown, rawKey: unknown) => {
-    const kind = kindOf(rawKind), key = parseInput(C.idempotencyKeySchema, rawKey, "Idempotency-Key");
-    const { tenantId, actorId } = parsePrincipal(principal);
+    const kind = kindOf(rawKind), key = parseKey(rawKey), { tenantId, actorId } = parsePrincipal(principal);
     await deps.db.tenant(tenantId, (tx) => requireMember(tx, tenantId, actorId, "agents"));
     return { kind, key, tenantId, actorId };
   };

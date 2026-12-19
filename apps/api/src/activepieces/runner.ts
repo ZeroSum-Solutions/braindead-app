@@ -7,7 +7,7 @@ import type { Pool } from "pg";
 import { runClaimPasses, serviceOf } from "../delivery/worker-kit.js";
 import type { ActivepiecesRunnerEnv } from "./config.js";
 
-export interface ActivepiecesRunnerDeps {
+interface ActivepiecesRunnerDeps {
   readonly env: ActivepiecesRunnerEnv; readonly pool: Pool; readonly clock: { now(): Date };
   readonly generateId: () => string; readonly transport?: WebhookTransport;
   readonly report?: (event: WebhookReport) => void;

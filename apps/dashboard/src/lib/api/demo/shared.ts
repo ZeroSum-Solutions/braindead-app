@@ -1,4 +1,4 @@
-import { uuidSchema, type ApprovalRecord, type BookingPageSummary, type ReplyRecord } from "@zs/contracts";
+import { uuidSchema, type ApprovalRecord, type BookingPageSummary, type FollowUpRun, type ReplyRecord } from "@zs/contracts";
 import type { z } from "zod";
 import { zonedParts } from "../../time";
 import { ApiError, defaultMessage, demoError, demoValidationError } from "../errors";
@@ -13,7 +13,7 @@ export const DEMO_BUSINESS = "Halden & Rowe Fine Jewelry";
 export interface DemoClock { now(): Date }
 export type DemoRole = "owner" | "staff";
 export interface DemoActor { role: DemoRole; userId: string }
-export interface KillMark { at: string; by: string; note: string | null }
+interface KillMark { at: string; by: string; note: string | null }
 export interface DemoCtx {
   now(): Date; newId(): string; wait(): Promise<void>; actor(): DemoActor;
   idempotent<T>(op: string, payload: unknown, options: WriteOptions, run: () => T): Promise<T>;
@@ -32,11 +32,12 @@ export const conflict = (reason: string, extra?: Record<string, unknown>) => dem
 export const networkError = () => new ApiError("network", defaultMessage("network"));
 export const newestFirst = <T extends { id: string }>(at: (x: T) => string) => (a: T, b: T) =>
   at(b).localeCompare(at(a)) || b.id.localeCompare(a.id);
-export const uuidGet = <T>(items: ReadonlyMap<string, T> | readonly T[], id: string, keyOf?: (item: T) => string) => {
-  if (!uuidSchema.safeParse(id).success) return undefined;
-  return items instanceof Map ? items.get(id) : (items as readonly T[]).find((i) => keyOf!(i) === id);
-};
-export const pageOrigin = (): string => {
+export const oldestFirst = <T extends { id: string }>(at: (x: T) => string) => (a: T, b: T) =>
+  at(a).localeCompare(at(b)) || a.id.localeCompare(b.id);
+export const uuidGet = <T>(items: ReadonlyMap<string, T> | readonly T[], id: string, keyOf?: (item: T) => string) =>
+  uuidSchema.safeParse(id).success
+    ? (items instanceof Map ? items.get(id) : (items as readonly T[]).find((i) => keyOf!(i) === id)) : undefined;
+const pageOrigin = (): string => {
   const origin = (globalThis as { location?: { origin?: string } }).location?.origin;
   return origin && origin !== "null" ? origin : "http://127.0.0.1";
 };
@@ -129,7 +130,18 @@ export const makeApproval = (
   tenantId: DEMO_TENANT_ID, decidedBy: null, decidedAt: null, decisionNote: null,
   revokedBy: null, revokedAt: null, revokeNote: null, executedActionId: null, send: null, ...fields,
 });
+export const makeRun = (
+  id: string, agent: FollowUpRun["agent"], requestedBy: string | null, startedAt: string, finishedAt: string,
+  stopReason: FollowUpRun["stopReason"], considered = 0, drafted = 0,
+): FollowUpRun => ({
+  id, agent, requestedBy, startedAt, finishedAt, status: stopReason ? "stopped" : "completed",
+  stopReason, considered, drafted, skipped: considered - drafted,
+});
 
+export function createLazyRunner(wait: () => Promise<void>, init: () => Promise<void>) {
+  let seeded: Promise<void> | null = null;
+  return async <T>(fn: () => T | Promise<T>): Promise<T> => { await (seeded ??= init()); await wait(); return fn(); };
+}
 export function createAsyncOnce(hooks?: { before?: () => Promise<void>; after?: () => void }) {
   const replies = new Map<string, { print: string; response: Promise<unknown> }>();
   return async <T>(key: string, body: unknown, work: () => Promise<T>): Promise<T> => {
@@ -150,10 +162,7 @@ export function createAsyncOnce(hooks?: { before?: () => Promise<void>; after?: 
     return answer;
   };
 }
-
-export function createAgentGate<S extends { enabled: boolean }>(
-  ctx: DemoCtx, init: S, revision = 1, updatedAt: string | null = null,
-) {
+export function createAgentGate<S extends { enabled: boolean }>(ctx: DemoCtx, init: S, revision = 1, updatedAt: string | null = null) {
   let settings = clone(init), rev = revision, upd = updatedAt, killed: KillMark | null = null, globalKilled = false;
   return {
     get: () => ({ settings, revision: rev, updatedAt: upd, killed, globalKilled }),
@@ -168,7 +177,6 @@ export function createAgentGate<S extends { enabled: boolean }>(
     isGlobal: () => globalKilled,
   };
 }
-
 export function createGrantFlow<G extends { grantId: string; expiresAtMs: number; stagedBy: string }>(
   ctx: Pick<DemoCtx, "now" | "newId" | "actor">, param: string, ttlMs: number,
 ) {
@@ -195,7 +203,6 @@ export function createGrantFlow<G extends { grantId: string; expiresAtMs: number
     expire() { if (staged) staged.expiresAtMs = ctx.now().getTime(); },
   };
 }
-
 export function createConnectionStore<C extends { id: string; status: string; createdAt: string }>(ctx: DemoCtx, workerMs: number) {
   const map = new Map<string, C>(), changedAt = new Map<string, number>();
   const touch = (c: C, status: C["status"]) => { c.status = status; changedAt.set(c.id, ctx.now().getTime()); };

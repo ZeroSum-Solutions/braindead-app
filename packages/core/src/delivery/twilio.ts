@@ -1,6 +1,7 @@
 // M5 Twilio SMS adapter behind DeliveryProvider (twilio.md T-1..T-5, T-9).
 import { z } from "zod";
-import { asRecord, classifyHttpOutcome, parseEnvKeys, parseOrThrow, postProvider, secureUrlField, type Fetch } from "./http.js";
+import { asObj } from "../common.js";
+import { classifyHttpOutcome, parseEnvKeys, parseOrThrow, postProvider, secureUrlField, type Fetch } from "./http.js";
 import type { DeliveryProvider, ProviderLookupOutcome, ProviderSendOutcome, ProviderSendRequest } from "./provider.js";
 
 export const TWILIO_DEFAULT_BASE_URL = "https://api.twilio.com";
@@ -37,15 +38,13 @@ export type TwilioStatusLookup = (
 ) => Promise<{ readonly messageSid: string } | null>;
 
 const errorCode = (body: unknown): string | null => {
-  const c = asRecord(body)?.code;
+  const c = asObj(body)?.code;
   const s = typeof c === "number" && Number.isSafeInteger(c) && c >= 0 ? String(c) : typeof c === "string" ? c : "";
   return /^[0-9]{1,10}$/.test(s) ? s : null;
 };
-
 /** T-4: no idempotency key; 400/413/422 reject, other 4xx fail, 2xx without SID or 5xx stay uncertain. */
 export const classifyTwilioResponse = (status: number, body: unknown): ProviderSendOutcome =>
   classifyHttpOutcome("twilio", status, body, { idKey: "sid", idRe: SID_RE, errorSuffix: errorCode });
-
 const requestProblem = (req: ProviderSendRequest) =>
   req.channel !== "sms" ? "twilio_channel_not_sms"
     : !UUID_RE.test(req.tenantId) || !UUID_RE.test(req.deliveryId) ? "twilio_invalid_id"
@@ -60,9 +59,8 @@ export function createTwilioProvider(deps: {
   const doFetch: Fetch = deps.fetch ?? ((input, init) => fetch(input, init));
   const endpoint = `${cfg.baseUrl.replace(/\/+$/, "")}/2010-04-01/Accounts/${cfg.accountSid}/Messages.json`;
   const webhookBase = cfg.webhookBaseUrl.replace(/\/+$/, "");
-  const pass = (cfg.apiKeySid ? cfg.apiKeySecret : cfg.authToken) ?? "";
-  const auth = `Basic ${Buffer.from(`${cfg.apiKeySid ?? cfg.accountSid}:${pass}`).toString("base64")}`;
-
+  const auth = `Basic ${Buffer.from(`${cfg.apiKeySid ?? cfg.accountSid}:${(cfg.apiKeySid ? cfg.apiKeySecret : cfg.authToken) ?? ""}`)
+    .toString("base64")}`;
   return {
     name: cfg.name, dedupeWindowMs: 0, outcomeWaitMs: cfg.outcomeWaitMs,
     async send(req, { signal }) {
@@ -73,17 +71,15 @@ export function createTwilioProvider(deps: {
       if (sender === null) return { status: "rejected", code: "twilio_no_sender" };
       if (typeof sender !== "string" || !E164_RE.test(sender)) return { status: "rejected", code: "twilio_invalid_sender" };
       if (signal.aborted) return { status: "failed", code: "twilio_timeout_before_send" };
-      const body = new URLSearchParams([
-        ["To", req.to], ["From", sender], ["Body", req.text],
-        ["StatusCallback", `${webhookBase}/webhooks/twilio/status/${req.tenantId}/${req.deliveryId}`],
-      ]).toString();
       return postProvider(doFetch, endpoint, {
-        method: "POST",
-        headers: {
+        method: "POST", headers: {
           Authorization: auth, "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json", "User-Agent": "zs-business-delivery",
         },
-        body,
+        body: new URLSearchParams([
+          ["To", req.to], ["From", sender], ["Body", req.text],
+          ["StatusCallback", `${webhookBase}/webhooks/twilio/status/${req.tenantId}/${req.deliveryId}`],
+        ]).toString(),
       }, "twilio", 64 * 1024, signal, classifyTwilioResponse);
     },
     async lookup(key, { signal, tenantId, deliveryId }): Promise<ProviderLookupOutcome> {
@@ -93,13 +89,12 @@ export function createTwilioProvider(deps: {
       try { found = await deps.findStatus({ tenantId, deliveryId }, { signal }); }
       catch { return { status: "unknown", code: "twilio_status_lookup" }; }
       if (found === null) return { status: "unknown", code: "twilio_no_status_evidence" };
-      const sid = asRecord(found)?.messageSid;
+      const sid = asObj(found)?.messageSid;
       return typeof sid === "string" && SID_RE.test(sid)
         ? { status: "accepted", providerMessageId: sid } : { status: "unknown", code: "twilio_unreadable_status" };
     },
   };
 }
-
 export function parseTwilioEnv(env: Readonly<Record<string, string | undefined>>): TwilioConfig {
   // Local schema & map keep env var names tree-shakeable out of API bundles.
   const { TWILIO_API_KEY_SID: sid, TWILIO_API_KEY_SECRET: sec, TWILIO_AUTH_TOKEN: tok, ...v } = parseEnvKeys(z.object({

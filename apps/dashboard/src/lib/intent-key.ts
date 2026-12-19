@@ -22,12 +22,7 @@ export function isDefinitive(error: unknown): boolean {
 export function createIntentKeys(newId: () => string = defaultNewId): IntentKeys {
   const pending = new Map<string, string>();
   return {
-    keyFor(payload) {
-      const print = fingerprint(payload);
-      const key = pending.get(print) ?? newId();
-      pending.set(print, key);
-      return key;
-    },
+    keyFor(payload) { const p = fingerprint(payload), k = pending.get(p) ?? newId(); pending.set(p, k); return k; },
     settle(payload, error) { if (isDefinitive(error)) pending.delete(fingerprint(payload)); },
   };
 }

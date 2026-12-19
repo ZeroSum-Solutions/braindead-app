@@ -7,16 +7,16 @@ import { assertKindModel } from "../agents/lanes.js";
 import type { FollowUpModel } from "../agents/model.js";
 import { runFollowUps, type FollowUpRunReport, type RunTimers } from "../agents/runner.js";
 import { scheduledRunKey } from "../agents/schedule.js";
+import { asObj } from "../common.js";
 import { requireMember } from "../members/access.js";
-import { assertMaxCandidates, directCommand, parsePrincipal } from "./dispatch-util.js";
-import { directDispatch, parseInput, type Authorize, type EdgeDependencies, type Principal } from "./session.js";
+import { assertMaxCandidates, directCommand, parseInput, parseKey, parsePrincipal } from "./dispatch-util.js";
+import { directDispatch, type Authorize, type EdgeDependencies, type Principal } from "./session.js";
 
 /** G-1, G-14: principal runs only its kind's actions plus common actions scoped to its own kind. */
 export const agentAuthorizeFor = (kind: C.AgentKind): Authorize => async (_tx, b) => {
   const common = AGENT_COMMON_ACTIONS.includes(b.actionType);
-  if (b.actorId !== agentActorId(b.tenantId, kind) || (!common && !AGENT_KIND_ACTIONS[kind].includes(b.actionType)))
-    throw new C.TenantDenied();
-  if (common && (b.payload as { agentKind?: unknown } | null)?.agentKind !== kind) throw new C.TenantDenied();
+  if (b.actorId !== agentActorId(b.tenantId, kind) || (!common && !AGENT_KIND_ACTIONS[kind].includes(b.actionType))
+    || (common && asObj(b.payload)?.agentKind !== kind)) throw new C.TenantDenied();
 };
 export const agentAuthorize: Authorize = agentAuthorizeFor("inquiry_followup");
 /** G-16: shared stall helper for follow-up and templated agent kinds. */
@@ -55,8 +55,7 @@ export function createFollowUpAgent(deps: EdgeDependencies, agent: FollowUpAgent
     runScheduled: (tId: string, slot: string) => run(tId, scheduledRunKey(slot), null),
     async runForMember(principal: Principal, body: unknown, rawKey: unknown) {
       parseInput(C.startFollowUpRunRequestSchema, body);
-      const key = parseInput(C.idempotencyKeySchema, rawKey, "Idempotency-Key");
-      const { tenantId, actorId } = parsePrincipal(principal);
+      const key = parseKey(rawKey), { tenantId, actorId } = parsePrincipal(principal);
       await deps.db.tenant(tenantId, (tx) => requireMember(tx, tenantId, actorId, "agents"));
       return parseInput(C.followUpRunDetailSchema, await run(tenantId, `member:${actorId}:${key}`, actorId), "result");
     },

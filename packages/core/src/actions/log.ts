@@ -3,6 +3,7 @@ import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { agentActorId } from "../agents/controls.js";
 import { standing } from "../approvals/records.js";
+import { qAll, qFirst } from "../common.js";
 import { derivedId } from "../edge/ids.js";
 import { outreachOperatorActorId } from "../edge/outreach-session.js";
 import { decodeCursor, encodeCursor, microsToTimestamp, timestampToMicros } from "../reads/cursor.js";
@@ -20,8 +21,8 @@ export async function serviceActors(tx: Transaction, tenantId: string): Promise<
   for (const agent of C.AGENT_KINDS) actors.set(agentActorId(tenantId, agent), { kind: "agent", agent });
   for (const [name, part] of SYSTEM_ID_PARTS) actors.set(derivedId(tenantId, part, "actor"), { kind: "system", name });
   actors.set(outreachOperatorActorId(tenantId), { kind: "system", name: "outreach" });
-  const tokens = (await tx.query<{ id: string }>("SELECT id FROM automation_tokens WHERE tenant_id=$1", [tenantId])).rows;
-  for (const t of tokens) actors.set(derivedId(tenantId, "activepieces", t.id, "actor"), { kind: "system", name: "automation" });
+  for (const t of await qAll<{ id: string }>(tx, "SELECT id FROM automation_tokens WHERE tenant_id=$1", [tenantId]))
+    actors.set(derivedId(tenantId, "activepieces", t.id, "actor"), { kind: "system", name: "automation" });
   return actors;
 }
 interface ActionLogRow {
@@ -59,34 +60,33 @@ const SELECT = `SELECT x.id,x.actor_id,x.action_type,x.target->>'type' AS target
   LEFT JOIN tenant_members m ON m.tenant_id=x.tenant_id AND m.user_id=x.actor_id`;
 const outcomeOf = (r: Pick<ActionLogRow, "result_outcome" | "result_status" | "result_notice" | "result_changed">) => {
   for (const w of [r.result_outcome, r.result_status]) if (w !== null && OUTCOMES.has(w)) return w;
-  if (r.result_notice === "queued") return "queued";
-  if (r.result_notice === "already_cancelled" || r.result_changed === false) return "no_change";
-  return r.result_notice !== null ? "skipped" : "done";
+  return r.result_notice === "queued" ? "queued"
+    : r.result_notice === "already_cancelled" || r.result_changed === false ? "no_change"
+      : r.result_notice !== null ? "skipped" : "done";
 };
-export function actionLogEntry(
+export const actionLogEntry = (
   row: Omit<ActionLogRow, "sort_value">, services: ReadonlyMap<string, ServiceActor>, now: Date,
-): C.ActionLogEntry {
-  const actor: C.ActionActor = services.get(row.actor_id) ?? { kind: "person", memberId: row.member_id, role: row.member_role };
-  const approval = row.approval_id === null || row.approval_status === null || row.approval_expires_at === null ? null
-    : { id: row.approval_id, status: standing({ status: row.approval_status, expires_at: row.approval_expires_at }, now) };
-  return C.actionLogEntrySchema.parse({
-    id: row.id, actionType: row.action_type, actor, target: { type: row.target_type, id: row.target_id },
-    approval, outcome: outcomeOf(row), createdAt: row.created_at.toISOString(),
-  });
-}
+): C.ActionLogEntry => C.actionLogEntrySchema.parse({
+  id: row.id, actionType: row.action_type,
+  actor: services.get(row.actor_id) ?? { kind: "person", memberId: row.member_id, role: row.member_role },
+  target: { type: row.target_type, id: row.target_id },
+  approval: row.approval_id && row.approval_status && row.approval_expires_at
+    ? { id: row.approval_id, status: standing({ status: row.approval_status, expires_at: row.approval_expires_at }, now) } : null,
+  outcome: outcomeOf(row), createdAt: row.created_at.toISOString(),
+});
 export async function listActionLog(
   tx: Transaction, tenantId: string, query: C.ListActionsQuery, now: Date,
 ): Promise<C.ActionLogPage> {
   const cursor = decodeCursor("actions.recent", query);
   const pos = cursor ? `AND (x.created_at,x.id)<(${microsToTimestamp("$4")},$5::uuid)` : "";
-  const rows = (await tx.query<ActionLogRow>(
+  const rows = await qAll<ActionLogRow>(tx,
     `${SELECT} WHERE x.tenant_id=$1 ${pos} ORDER BY x.created_at DESC,x.id DESC LIMIT $2 OFFSET $3`,
-    [tenantId, query.limit + 1, query.offset, ...(cursor ?? [])])).rows;
+    [tenantId, query.limit + 1, query.offset, ...(cursor ?? [])]);
   const services = await serviceActors(tx, tenantId);
   return page(rows.map((r) => actionLogEntry(r, services, now)), query,
     (i) => encodeCursor("actions.recent", [rows[i]!.sort_value, rows[i]!.id]));
 }
 export async function getActionReceipt(tx: Transaction, tenantId: string, actionId: string, now: Date) {
-  const row = (await tx.query<ActionLogRow>(`${SELECT} WHERE x.tenant_id=$1 AND x.id=$2`, [tenantId, actionId])).rows[0];
+  const row = await qFirst<ActionLogRow>(tx, `${SELECT} WHERE x.tenant_id=$1 AND x.id=$2`, [tenantId, actionId]);
   return row ? actionLogEntry(row, await serviceActors(tx, tenantId), now) : null;
 }

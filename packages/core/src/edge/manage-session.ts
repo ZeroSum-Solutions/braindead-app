@@ -6,10 +6,10 @@ import { linkOrigin, manageView, type ManageLinkConfig } from "../booking/self-s
 import { readClock } from "../booking/slots.js";
 import { findSlots } from "../reads/booking.js";
 import { confirmBooking, confirmBudget } from "./confirm-booking.js";
-import { directCommand, only } from "./dispatch-util.js";
+import { directCommand, only, parseInput } from "./dispatch-util.js";
 import { derivedId } from "./ids.js";
 import { publicIntakeActorId } from "./public-session.js";
-import { directDispatch, parseInput, type EdgeDependencies } from "./session.js";
+import { directDispatch, type EdgeDependencies } from "./session.js";
 
 export interface ManageHandle {
   readonly tenantId: string; readonly bookingId: string; readonly expired: boolean;
@@ -33,8 +33,7 @@ export function createManageSession(deps: EdgeDependencies, secrets: ManageSecre
       const key = (raw: unknown) => `manage:${bookingId}:${parseInput(C.publicIdempotencyKeySchema, raw, "Idempotency-Key")}`;
       const run = directDispatch(deps, tenantId, actor, only(C.SELF_CANCEL_ACTION, C.SELF_RESCHEDULE_ACTION), { manage: link });
       return {
-        tenantId, bookingId, get expired() { return expired(); },
-        view: () => live(() => viewOf(bookingId)),
+        tenantId, bookingId, get expired() { return expired(); }, view: () => live(() => viewOf(bookingId)),
         slots: (query) => live(async () => {
           const q = parseInput(C.manageSlotsQuerySchema, query, "query"), now = new Date(readClock(deps.clock));
           return read(async (tx) => {
@@ -45,22 +44,19 @@ export function createManageSession(deps: EdgeDependencies, secrets: ManageSecre
         }),
         cancel: (body, rawKey) => live(async () => {
           parseInput(C.manageCancelBodySchema, body === undefined ? {} : body);
-          const cmd = directCommand(tenantId, key(rawKey), C.SELF_CANCEL_ACTION, "booking", bookingId, { bookingId });
-          C.selfCancelOutputSchema.parse(await run(cmd));
+          C.selfCancelOutputSchema.parse(await run(directCommand(tenantId, key(rawKey), C.SELF_CANCEL_ACTION,
+            "booking", bookingId, { bookingId })));
           return viewOf(bookingId);
         }),
         reschedule: (body, rawKey) => live(async () => {
-          const req = parseInput(C.manageRescheduleBodySchema, body), k = key(rawKey);
-          const newBookingId = derivedId(tenantId, k, "booking");
-          const cmd = directCommand(tenantId, k, C.SELF_RESCHEDULE_ACTION, "booking", bookingId,
-            { bookingId, newBookingId, startsAt: req.startsAt });
-          const created = C.selfRescheduleOutputSchema.parse(await run(cmd)).result.booking;
-          const confirm = directDispatch(deps, tenantId, actor, only(C.CONFIRMATION_SEND_ACTION), { manage: link });
+          const req = parseInput(C.manageRescheduleBodySchema, body), k = key(rawKey), newBookingId = derivedId(tenantId, k, "booking");
+          const created = C.selfRescheduleOutputSchema.parse(await run(directCommand(tenantId, k, C.SELF_RESCHEDULE_ACTION,
+            "booking", bookingId, { bookingId, newBookingId, startsAt: req.startsAt }))).result.booking;
           if (linkOrigin(publicBaseUrl))
-            await confirmBooking(confirm, tenantId, created.id, "rescheduled", confirmBudget(deps.timeLeft));
-          const token = signManageToken(secrets.current,
-            { tenantId, bookingId: created.id, expiresAt: manageExpiry(created.startsAt) });
-          return { view: await viewOf(created.id), token };
+            await confirmBooking(directDispatch(deps, tenantId, actor, only(C.CONFIRMATION_SEND_ACTION), { manage: link }),
+              tenantId, created.id, "rescheduled", confirmBudget(deps.timeLeft));
+          return { view: await viewOf(created.id), token: signManageToken(secrets.current,
+            { tenantId, bookingId: created.id, expiresAt: manageExpiry(created.startsAt) }) };
         }),
       };
     },
