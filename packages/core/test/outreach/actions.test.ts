@@ -89,7 +89,7 @@ describe("mailboxes (OS-3)", () => {
   it("connects as active, lists without a token or cursor, and a reconnect replaces the token and sets active", async () => {
     const listed = (await owner().listMailboxes()).items;
     expect(listed.map((m) => [m.email, m.status, m.dailyLimit, m.sendsToday])).toEqual([
-      ["owner-b@zerosum-solutions.com", "active", 20, 0], ["owner-a@zerosum-solutions.com", "active", 20, 0]]);
+      ["owner-a@zerosum-solutions.com", "active", 20, 0], ["owner-b@zerosum-solutions.com", "active", 20, 0]]);
     expect(JSON.stringify(listed)).not.toMatch(/zsg1|sealed|history|lease/);
     // The worker's word: reauthorize.
     await world.rows("UPDATE outreach_mailboxes SET status='reauthorize' WHERE tenant_id=$1 AND id=$2", [tenantA, boxes[0]]);
@@ -120,7 +120,7 @@ describe("mailboxes (OS-3)", () => {
     const sealed = (await world.rows<{ t: string }>("SELECT sealed_refresh_token AS t FROM outreach_mailboxes WHERE tenant_id=$1 AND id=$2", [tenantA, boxes[0]]))[0]!.t;
     const operator = createOutreachOperator(world.deps([tenantA]), tenantA);
     const command = {
-      mailboxId: boxes[0], email: "owner-a@zerosum-solutions.com", displayName: "the owner", dailyLimit: 20, sealedRefreshToken: sealed,
+      mailboxId: boxes[0], email: "owner-a@zerosum-solutions.com", displayName: "Owner A", dailyLimit: 20, sealedRefreshToken: sealed,
       grantedScopes: ["https://www.googleapis.com/auth/gmail.send", "https://www.googleapis.com/auth/gmail.metadata"], idempotencyKey: `outreach:mailbox:${boxes[0]}:retry-1`,
     };
     const first = await operator.connectMailbox(command);
