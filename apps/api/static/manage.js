@@ -1,389 +1,201 @@
-// Zero Sum booking link page (booking-self-service.md BS-10). Original code, in the style of booker.js: the
-// customer sees their booking, cancels it, or moves it to another free time. It talks only to
-// /public/v1/manage on its own origin, keeps the token in the path, and renders server text with textContent.
+// Zero Sum booking link page (BS-10). Talks only to /public/v1/manage; renders text via textContent.
 (() => {
   "use strict";
   const root = document.getElementById("booker");
   const match = /^\/manage\/(zsm1_[A-Za-z0-9_-]{70})\/?$/.exec(location.pathname);
-  let token = match ? match[1] : null;
-  // Times show in the business's zone (the booking's), as on the booker; the visitor's is the fallback.
+  let token = match ? match[1] : null, slotsFetch = 0;
   const visitorZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  const RANGE_DAYS = 14;
-
-  const state = {
-    view: null,
-    // "view" | "cancel" | "date" | "time" | "confirm" | "done"
-    step: "view",
-    slots: [],
-    day: null,
-    slot: null,
-    notice: "",
-    dead: "",
-    // The request in flight or unconfirmed: { kind, key, json, uncertain }. Key and body stay frozen together
-    // until a definitive reply, so every resend is byte for byte the request the server may have saved.
-    attempt: null,
-    submitting: false,
-    outcome: "",
-  };
-
-  const formats = new Map();
-
-  /** Formatters for one zone, built once. An unknown zone falls back to the visitor's. */
+  const RANGE_DAYS = 14, OFFLINE = "We could not reach the booking service. Check your connection and try again.";
+  const state = { view: null, step: "view", slots: [], day: null, slot: null, notice: "", dead: "", attempt: null, submitting: false, outcome: "" };
+  const formats = new Map(), dtf = (o, loc) => new Intl.DateTimeFormat(loc, o);
   function formatsFor(zoneId) {
     if (formats.has(zoneId)) return formats.get(zoneId);
+    const city = zoneId.includes("/") ? zoneId.split("/").pop().replace(/_/g, " ") : zoneId;
+    let g = "";
+    try { const p = dtf({ timeZone: zoneId, timeZoneName: "longGeneric" }).formatToParts(new Date()).find((i) => i.type === "timeZoneName"); g = p ? p.value : ""; } catch {}
+    const name = !g ? city : (/^(Etc|US|Canada)\//i.test(zoneId) || !zoneId.includes("/")) ? g : /^(GMT|UTC)/.test(g) ? city : `${g} (${city})`;
     let set;
     try {
       set = {
-        dayKey: new Intl.DateTimeFormat("en-CA", { timeZone: zoneId, year: "numeric", month: "2-digit", day: "2-digit" }),
-        dayLabel: new Intl.DateTimeFormat(undefined, { timeZone: zoneId, weekday: "short", month: "short", day: "numeric" }),
-        longDay: new Intl.DateTimeFormat(undefined, { timeZone: zoneId, weekday: "long", month: "long", day: "numeric" }),
-        timeLabel: new Intl.DateTimeFormat(undefined, { timeZone: zoneId, hour: "numeric", minute: "2-digit" }),
-        offsetLabel: new Intl.DateTimeFormat(undefined, { timeZone: zoneId, hour: "numeric", minute: "2-digit", timeZoneName: "short" }),
-        name: zoneName(zoneId),
+        name, dayKey: dtf({ timeZone: zoneId, year: "numeric", month: "2-digit", day: "2-digit" }, "en-CA"),
+        dayLabel: dtf({ timeZone: zoneId, weekday: "short", month: "short", day: "numeric" }),
+        longDay: dtf({ timeZone: zoneId, weekday: "long", month: "long", day: "numeric" }),
+        timeLabel: dtf({ timeZone: zoneId, hour: "numeric", minute: "2-digit" }),
+        offsetLabel: dtf({ timeZone: zoneId, hour: "numeric", minute: "2-digit", timeZoneName: "short" }),
       };
-    } catch {
-      set = zoneId === visitorZone ? null : formatsFor(visitorZone);
-    }
+    } catch { set = zoneId === visitorZone ? null : formatsFor(visitorZone); }
     formats.set(zoneId, set);
     return set;
   }
-
-  /** "Pacific Time (Los Angeles)" for America/Los_Angeles; "UTC" for UTC. */
-  function zoneName(zoneId) {
-    const city = zoneId.includes("/") ? zoneId.split("/").pop().replace(/_/g, " ") : zoneId;
-    let generic = "";
-    try {
-      const part = new Intl.DateTimeFormat(undefined, { timeZone: zoneId, timeZoneName: "longGeneric" })
-        .formatToParts(new Date()).find((item) => item.type === "timeZoneName");
-      generic = part ? part.value : "";
-    } catch {
-      generic = "";
-    }
-    if (!generic) return city;
-    // Etc/GMT+8 means UTC-08:00, so its own name reads backwards; Intl's offset is right.
-    // Old aliases (US/Pacific, Canada/Central) already read as a name; their last part is not a city.
-    if (/^(Etc|US|Canada)\//i.test(zoneId) || !zoneId.includes("/")) return generic;
-    if (/^(GMT|UTC)/.test(generic)) return city;
-    return zoneId.includes("/") ? `${generic} (${city})` : generic;
-  }
-
-  /** A clock time; in the repeated hour when clocks go back, the zone abbreviation tells the two apart. */
-  function clock(f, date) {
-    const label = f.timeLabel.format(date);
-    const hour = 3600000;
-    const repeated = f.timeLabel.format(new Date(date.getTime() - hour)) === label || f.timeLabel.format(new Date(date.getTime() + hour)) === label;
-    return repeated ? f.offsetLabel.format(date) : label;
-  }
-
-  const fmt = () => formatsFor(state.view && state.view.timeZone ? state.view.timeZone : visitorZone);
+  const fmt = () => formatsFor((state.view && state.view.timeZone) || visitorZone);
   const zoneLine = () => `Times are in ${fmt().name}${state.view ? `, local time for ${state.view.businessName}` : ""}.`;
-
-  /** The visitor's own clock time for an instant ("8:00 AM your time"), or null when it reads the same. */
-  function visitorTime(iso) {
-    const at = new Date(iso);
-    const ours = fmt();
-    const theirs = formatsFor(visitorZone);
+  const clock = (f, d) => {
+    const lbl = f.timeLabel.format(d), h = 3600000;
+    return f.timeLabel.format(new Date(d - h)) === lbl || f.timeLabel.format(new Date(+d + h)) === lbl ? f.offsetLabel.format(d) : lbl;
+  };
+  const visitorTime = (iso) => {
+    const at = new Date(iso), ours = fmt(), theirs = formatsFor(visitorZone);
     if (ours === theirs) return null;
     const sameDay = ours.dayKey.format(at) === theirs.dayKey.format(at);
-    if (sameDay && ours.timeLabel.format(at) === theirs.timeLabel.format(at)) return null;
-    return sameDay ? `${clock(theirs, at)} your time` : `${theirs.dayLabel.format(at)}, ${clock(theirs, at)} your time`;
+    return sameDay && ours.timeLabel.format(at) === theirs.timeLabel.format(at) ? null
+      : `${sameDay ? "" : `${theirs.dayLabel.format(at)}, `}${clock(theirs, at)} your time`;
+  };
+  const reasonOf = (r) => r.body && r.body.error && r.body.error.details && r.body.error.details.reason;
+  function el(tag, attrs, ...children) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) if (v !== false && v != null)
+      k.startsWith("on") ? n.addEventListener(k.slice(2), v) : n.setAttribute(k, v === true ? "" : String(v));
+    for (const c of children.flat()) if (c !== false && c != null) n.append(typeof c === "string" ? document.createTextNode(c) : c);
+    return n;
   }
-
-  const yoursLine = (iso) => { const yours = visitorTime(iso); return yours ? h("div", { class: "booker-hint" }, yours) : null; };
-
-  /** A time button's text: the business's time, and the visitor's under it when it differs, read out as one phrase. */
-  function timeChoice(f, iso) {
-    const time = clock(f, new Date(iso));
-    const yours = visitorTime(iso);
-    if (!yours) return [time];
-    return [h("span", { "aria-hidden": "true" }, time), h("small", { "aria-hidden": "true" }, yours), h("span", { class: "booker-sr" }, `${time} ${f.name}, ${yours}`)];
-  }
-
-  /** Build an element; strings become text nodes, never markup. */
-  function h(tag, attrs, ...children) {
-    const element = document.createElement(tag);
-    for (const [name, value] of Object.entries(attrs || {})) {
-      if (value === false || value === null || value === undefined) continue;
-      if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
-      else element.setAttribute(name, value === true ? "" : String(value));
-    }
-    for (const child of children.flat()) {
-      if (child === null || child === undefined || child === false) continue;
-      element.append(typeof child === "string" ? document.createTextNode(child) : child);
-    }
-    return element;
-  }
-
-  const OFFLINE = "We could not reach the booking service. Check your connection and try again.";
-  const reasonOf = (response) => response && response.body && response.body.error && response.body.error.details && response.body.error.details.reason;
-
-  /** A request that never throws: no connection answers status 0, so callers always reach render(). */
+  const locked = () => state.submitting || Boolean(state.attempt);
+  const setStep = (step, patch) => { Object.assign(state, { notice: "", step }, patch); render(); };
+  const btn = (cls, fn, ch) => el("button", { type: "button", class: cls, disabled: locked(), onclick: (e) => { if (!locked()) fn(e); } }, ch);
+  const actBtn = (cls, onclick, ch, disabled = state.submitting) => el("button", { type: "button", class: cls, disabled, onclick }, ch);
+  const head = (text, tag = "h2") => el(tag, { tabindex: "-1", "data-focus": true }, text);
+  const noticeLine = () => state.notice ? el("p", { class: "booker-error", role: "alert" }, state.notice) : null;
+  const when = (v, withZone = true) => {
+    const s = new Date(v.startsAt), e = new Date(v.endsAt), f = fmt(), y = visitorTime(v.startsAt);
+    return el("div", { class: "booker-summary" }, el("strong", {}, f.longDay.format(s)),
+      el("div", {}, `${clock(f, s)} – ${clock(f, e)}${withZone ? "" : ` ${f.name}`}`),
+      y && el("div", { class: "booker-hint" }, y), withZone && el("div", { class: "booker-hint" }, zoneLine()));
+  };
+  const header = (v) => [head("Your appointment", "h1"),
+    el("p", { class: "booker-sub" }, v.serviceName ? `${v.businessName} · ${v.serviceName}` : v.businessName)];
+  const slotsByDay = () => {
+    const days = new Map();
+    for (const s of state.slots) { const k = fmt().dayKey.format(new Date(s.startsAt)); (days.get(k) || days.set(k, []).get(k)).push(s); }
+    return days;
+  };
   async function call(method, path, headers, body) {
     try {
-      const response = await fetch(path, {
+      const res = await fetch(path, {
         method, credentials: "omit", referrerPolicy: "no-referrer",
         headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(headers || {}) },
         ...(body === undefined ? {} : { body }),
       });
-      const parsed = await response.json().catch(() => null);
-      return { status: response.status, body: parsed, retryAfter: response.headers.get("Retry-After") };
-    } catch {
-      return { status: 0, body: null, retryAfter: null };
-    }
+      return { status: res.status, body: await res.json().catch(() => null), retryAfter: res.headers.get("Retry-After") };
+    } catch { return { status: 0, body: null, retryAfter: null }; }
   }
-
-  const locked = () => state.submitting || Boolean(state.attempt);
-  const go = (action) => (event) => { if (!locked()) action(event); };
-
   function render() {
-    const view = state.dead ? deadView()
-      : !state.view ? loadingView()
-        : state.attempt && state.attempt.uncertain ? unconfirmedView() : viewFor(state.step);
-    // Views are arrays with optional parts (null when absent); replaceChildren would print "null".
-    root.replaceChildren(...(Array.isArray(view) ? view : [view]).filter((node) => node !== null && node !== undefined && node !== false));
+    const v = state.dead ? [head(state.dead === "expired" ? "This link has expired" : "This link is not available", "h1"),
+      el("p", { class: "booker-status" }, state.dead === "expired"
+        ? "The appointment has started, so it can no longer be changed here. Please contact the business directly."
+        : "Please check the link in your email, or contact the business directly.")]
+      : !state.view ? (!state.notice ? el("p", { class: "booker-status" }, "Loading…") : [
+        el("p", { class: "booker-error", role: "alert" }, state.notice),
+        actBtn("booker-primary", async () => { state.notice = ""; render(); await loadView(); render(); }, "Try again", false)])
+      : state.attempt && state.attempt.uncertain ? [
+        head(`We could not confirm your ${state.attempt.kind === "cancel" ? "cancellation" : "change"}`),
+        el("p", { class: "booker-error", role: "alert" }, `${state.notice} It may already have gone through. Trying again will not do it twice.`),
+        actBtn("booker-primary", send, state.submitting ? "Checking…" : "Try again")]
+      : viewFor(state.step);
+    root.replaceChildren(...(Array.isArray(v) ? v : [v]).filter(Boolean));
     const focus = root.querySelector("[data-focus]");
     if (focus) focus.focus({ preventScroll: true });
   }
-
-  const noticeLine = () => (state.notice ? h("p", { class: "booker-error", role: "alert" }, state.notice) : null);
-
-  function when(view) {
-    const start = new Date(view.startsAt);
-    const end = new Date(view.endsAt);
-    return h("div", { class: "booker-summary" },
-      h("strong", {}, fmt().longDay.format(start)),
-      h("div", {}, `${clock(fmt(), start)} – ${clock(fmt(), end)}`),
-      yoursLine(view.startsAt),
-      h("div", { class: "booker-hint" }, zoneLine()));
-  }
-
-  function header(view) {
-    return [
-      h("h1", { tabindex: "-1", "data-focus": true }, "Your appointment"),
-      h("p", { class: "booker-sub" }, view.serviceName ? `${view.businessName} · ${view.serviceName}` : view.businessName),
-    ];
-  }
-
-  /** Before the first answer: a loading line, or, when the first load failed, the reason and a retry (not a dead link). */
-  function loadingView() {
-    if (!state.notice) return h("p", { class: "booker-status" }, "Loading…");
-    return [h("p", { class: "booker-error", role: "alert" }, state.notice),
-      h("button", { type: "button", class: "booker-primary", onclick: async () => { state.notice = ""; render(); await loadView(); render(); } }, "Try again")];
-  }
-
-  function deadView() {
-    return [h("h1", { tabindex: "-1", "data-focus": true }, state.dead === "expired" ? "This link has expired" : "This link is not available"),
-      h("p", { class: "booker-status" }, state.dead === "expired"
-        ? "The appointment has started, so it can no longer be changed here. Please contact the business directly."
-        : "Please check the link in your email, or contact the business directly.")];
-  }
-
   function viewFor(step) {
-    const view = state.view;
-    if (view.state === "cancelled") return [...header(view), h("div", { class: "booker-done" }, h("h2", {}, "This appointment is cancelled")), when(view)];
-    if (view.state === "started") return [...header(view), h("p", { class: "booker-status" }, "This appointment has started and can no longer be changed here."), when(view)];
-    if (view.state === "moved") {
-      const next = view.movedTo;
-      return [...header(view), h("h2", {}, "This appointment was moved"),
-        h("p", { class: "booker-status" }, `It is now on ${fmt().longDay.format(new Date(next.startsAt))}, ${clock(fmt(), new Date(next.startsAt))} ${fmt().name}.`),
-        h("a", { class: "booker-link", href: `/manage/${next.token}` }, "See the new appointment")];
+    const v = state.view, f = fmt();
+    if (v.state === "cancelled") return [...header(v), el("div", { class: "booker-done" }, el("h2", {}, "This appointment is cancelled")), when(v)];
+    if (v.state === "started") return [...header(v), el("p", { class: "booker-status" }, "This appointment has started and can no longer be changed here."), when(v)];
+    if (v.state === "moved") {
+      const n = v.movedTo, d = new Date(n.startsAt);
+      return [...header(v), el("h2", {}, "This appointment was moved"),
+        el("p", { class: "booker-status" }, `It is now on ${f.longDay.format(d)}, ${clock(f, d)} ${f.name}.`),
+        el("a", { class: "booker-link", href: `/manage/${n.token}` }, "See the new appointment")];
     }
-    if (step === "done") return doneView();
-    if (step === "cancel") return cancelView();
-    if (step === "date") return dateView();
-    if (step === "time") return timeView();
-    if (step === "confirm") return confirmView();
-    return mainView();
-  }
-
-  function mainView() {
-    const view = state.view;
-    return [...header(view), when(view), noticeLine(),
-      h("div", { class: "booker-grid" },
-        h("button", { type: "button", class: "booker-choice", disabled: locked(), onclick: go(() => { state.notice = ""; state.step = "date"; loadSlots(); }) }, "Pick another time"),
-        h("button", { type: "button", class: "booker-choice", disabled: locked(), onclick: go(() => { state.notice = ""; state.step = "cancel"; render(); }) }, "Cancel appointment"))];
-  }
-
-  function cancelView() {
-    return [h("h2", { tabindex: "-1", "data-focus": true }, "Cancel this appointment?"), when(state.view), noticeLine(),
-      h("button", { type: "button", class: "booker-primary", disabled: state.submitting, onclick: cancel }, state.submitting ? "Cancelling…" : "Yes, cancel it"),
-      h("button", { type: "button", class: "booker-link", disabled: locked(), onclick: go(() => { state.notice = ""; state.step = "view"; render(); }) }, "No, keep it")];
-  }
-
-  function slotsByDay() {
-    const days = new Map();
-    for (const slot of state.slots) {
-      const key = fmt().dayKey.format(new Date(slot.startsAt));
-      if (!days.has(key)) days.set(key, []);
-      days.get(key).push(slot);
+    if (step === "done") return [el("div", { class: "booker-done" }, head(state.outcome), when(v)),
+      v.canChange && el("button", { type: "button", class: "booker-link", onclick: () => setStep("view", { outcome: "" }) }, "Change it again")];
+    if (step === "cancel") return [head("Cancel this appointment?"), when(v), noticeLine(),
+      actBtn("booker-primary", () => begin("cancel", {}), state.submitting ? "Cancelling…" : "Yes, cancel it"), btn("booker-link", () => setStep("view"), "No, keep it")];
+    if (step === "date") {
+      const days = slotsByDay();
+      return [head("Pick a day"), noticeLine(), !days.size ? el("p", { class: "booker-status" }, `No times are free in the next ${RANGE_DAYS} days.`)
+        : el("div", { class: "booker-grid" }, [...days].map(([k, s]) => btn("booker-choice", () => setStep("time", { day: k }),
+          [f.dayLabel.format(new Date(s[0].startsAt)), el("small", {}, `${s.length} ${s.length === 1 ? "time" : "times"}`)]))),
+      el("p", { class: "booker-hint" }, zoneLine()), btn("booker-link", () => setStep("view"), "Back")];
     }
-    return days;
-  }
-
-  function dateView() {
-    const days = slotsByDay();
-    return [h("h2", { tabindex: "-1", "data-focus": true }, "Pick a day"), noticeLine(),
-      days.size === 0
-        ? h("p", { class: "booker-status" }, `No times are free in the next ${RANGE_DAYS} days.`)
-        : h("div", { class: "booker-grid" }, [...days].map(([key, slots]) => h("button", {
-          type: "button", class: "booker-choice", disabled: locked(),
-          onclick: go(() => { state.day = key; state.notice = ""; state.step = "time"; render(); }),
-        }, fmt().dayLabel.format(new Date(slots[0].startsAt)), h("small", {}, `${slots.length} ${slots.length === 1 ? "time" : "times"}`)))),
-      h("p", { class: "booker-hint" }, zoneLine()),
-      h("button", { type: "button", class: "booker-link", disabled: locked(), onclick: go(() => { state.notice = ""; state.step = "view"; render(); }) }, "Back")];
-  }
-
-  function timeView() {
-    const slots = slotsByDay().get(state.day) || [];
-    return [h("h2", { tabindex: "-1", "data-focus": true }, slots[0] ? fmt().longDay.format(new Date(slots[0].startsAt)) : "Pick a time"), noticeLine(),
-      slots.length === 0
-        ? h("p", { class: "booker-status" }, "No times are left on this day.")
-        : h("div", { class: "booker-grid" }, slots.map((slot) => h("button", {
-          type: "button", class: "booker-choice", disabled: locked(),
-          onclick: go(() => { state.slot = slot; state.notice = ""; state.step = "confirm"; render(); }),
-        }, ...timeChoice(fmt(), slot.startsAt)))),
-      slots.length === 0 ? null : h("p", { class: "booker-hint" }, zoneLine()),
-      h("button", { type: "button", class: "booker-link", disabled: locked(), onclick: go(() => { state.step = "date"; state.notice = ""; render(); }) }, "Back to days")];
-  }
-
-  function confirmView() {
-    const slot = state.slot;
-    if (!slot || !state.slots.some((other) => other.startsAt === slot.startsAt)) {
-      return [h("h2", { tabindex: "-1", "data-focus": true }, "That time is no longer available"),
-        h("p", { class: "booker-status" }, "Someone else booked it first. Please pick another time."),
-        h("button", { type: "button", class: "booker-primary", disabled: locked(), onclick: go(() => { state.slot = null; state.step = "date"; render(); }) }, "See free times")];
+    if (step === "time") {
+      const slots = slotsByDay().get(state.day) || [];
+      return [head(slots[0] ? f.longDay.format(new Date(slots[0].startsAt)) : "Pick a time"), noticeLine(),
+        !slots.length ? el("p", { class: "booker-status" }, "No times are left on this day.")
+          : el("div", { class: "booker-grid" }, slots.map((s) => {
+            const t = clock(f, new Date(s.startsAt)), y = visitorTime(s.startsAt);
+            return btn("booker-choice", () => setStep("confirm", { slot: s }),
+              y ? [el("span", { "aria-hidden": "true" }, t), el("small", { "aria-hidden": "true" }, y), el("span", { class: "booker-sr" }, `${t} ${f.name}, ${y}`)] : [t]);
+          })),
+        slots.length > 0 && el("p", { class: "booker-hint" }, zoneLine()), btn("booker-link", () => setStep("date"), "Back to days")];
     }
-    return [h("h2", { tabindex: "-1", "data-focus": true }, "Move your appointment to"),
-      h("div", { class: "booker-summary" }, h("strong", {}, fmt().longDay.format(new Date(slot.startsAt))),
-        h("div", {}, `${clock(fmt(), new Date(slot.startsAt))} – ${clock(fmt(), new Date(slot.endsAt))} ${fmt().name}`),
-        yoursLine(slot.startsAt)),
-      noticeLine(),
-      h("button", { type: "button", class: "booker-primary", disabled: state.submitting, onclick: reschedule }, state.submitting ? "Moving…" : "Move my appointment"),
-      h("button", { type: "button", class: "booker-link", disabled: locked(), onclick: go(() => { state.step = "time"; state.notice = ""; render(); }) }, "Choose another time")];
+    if (step === "confirm") {
+      const s = state.slot;
+      if (!s || !state.slots.some((o) => o.startsAt === s.startsAt))
+        return [head("That time is no longer available"), el("p", { class: "booker-status" }, "Someone else booked it first. Please pick another time."),
+          btn("booker-primary", () => setStep("date", { slot: null }), "See free times")];
+      return [head("Move your appointment to"), when(s, false), noticeLine(),
+        actBtn("booker-primary", () => begin("reschedule", { startsAt: s.startsAt }), state.submitting ? "Moving…" : "Move my appointment"), btn("booker-link", () => setStep("time"), "Choose another time")];
+    }
+    return [...header(v), when(v), noticeLine(), el("div", { class: "booker-grid" },
+      btn("booker-choice", () => { state.notice = ""; state.step = "date"; loadSlots(); }, "Pick another time"),
+      btn("booker-choice", () => setStep("cancel"), "Cancel appointment"))];
   }
-
-  function doneView() {
-    const view = state.view;
-    return [h("div", { class: "booker-done" }, h("h2", { tabindex: "-1", "data-focus": true }, state.outcome), when(view)),
-      view.canChange ? h("button", { type: "button", class: "booker-link", onclick: () => { state.step = "view"; state.outcome = ""; render(); } }, "Change it again") : null];
-  }
-
-  /** No answer we can trust: offer only the same request again. */
-  function unconfirmedView() {
-    const verb = state.attempt.kind === "cancel" ? "cancellation" : "change";
-    return [h("h2", { tabindex: "-1", "data-focus": true }, `We could not confirm your ${verb}`),
-      h("p", { class: "booker-error", role: "alert" }, `${state.notice} It may already have gone through. Trying again will not do it twice.`),
-      h("button", { type: "button", class: "booker-primary", disabled: state.submitting, onclick: send }, state.submitting ? "Checking…" : "Try again")];
-  }
-
   async function loadView() {
-    const response = await call("GET", `/public/v1/manage/${token}`);
-    if (response.status === 200 && response.body && typeof response.body.state === "string") { state.view = response.body; return true; }
-    if (response.status === 409 && reasonOf(response) === "link_expired") state.dead = "expired";
-    else if (response.status === 0) state.notice = OFFLINE;
-    else if (response.status === 429) state.notice = "Too many requests. Please try again shortly.";
-    else if (response.status === 404) state.dead = "missing";
-    else if (state.view) state.notice = "The booking service did not answer properly. Please try again.";
-    else state.notice = "The booking service did not answer properly. Please try again in a moment.";
+    const res = await call("GET", `/public/v1/manage/${token}`);
+    if (res.status === 200 && res.body && typeof res.body.state === "string") { state.view = res.body; return true; }
+    if (res.status === 409 && reasonOf(res) === "link_expired") state.dead = "expired";
+    else if (res.status === 404) state.dead = "missing";
+    else state.notice = res.status === 0 ? OFFLINE : res.status === 429 ? "Too many requests. Please try again shortly."
+      : `The booking service did not answer properly. Please try again${state.view ? "" : " in a moment"}.`;
     return false;
   }
-
-  let slotsFetch = 0;
   async function loadSlots() {
     if (locked()) return;
-    const from = new Date();
-    const to = new Date(from.getTime() + RANGE_DAYS * 86400000);
-    const query = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() });
-    const fetchId = ++slotsFetch;
+    const from = new Date(), to = new Date(+from + RANGE_DAYS * 86400000), id = ++slotsFetch;
     render();
-    const response = await call("GET", `/public/v1/manage/${token}/slots?${query}`);
-    if (fetchId !== slotsFetch || locked()) return;
-    if (response.status === 200 && response.body) state.slots = response.body.slots;
-    else if (response.status === 409 && reasonOf(response) === "link_expired") state.dead = "expired";
-    else if (response.status === 409) { await loadView(); state.step = "view"; }
-    else if (response.status === 429) state.notice = "Too many requests. Please try again shortly.";
-    else if (response.status === 0) state.notice = OFFLINE;
-    else state.notice = "Free times could not be loaded. Please try again.";
+    const res = await call("GET", `/public/v1/manage/${token}/slots?${new URLSearchParams({ from: from.toISOString(), to: to.toISOString() })}`);
+    if (id !== slotsFetch || locked()) return;
+    if (res.status === 200 && res.body) state.slots = res.body.slots;
+    else if (res.status === 409 && reasonOf(res) === "link_expired") state.dead = "expired";
+    else if (res.status === 409) { await loadView(); state.step = "view"; }
+    else state.notice = res.status === 429 ? "Too many requests. Please try again shortly." : res.status === 0 ? OFFLINE : "Free times could not be loaded. Please try again.";
     render();
   }
-
-  function begin(kind, body) {
-    if (state.submitting || state.attempt) return send();
-    // One key per attempt, kept with its body until a definitive answer, so a retry replays.
-    state.attempt = { kind, key: crypto.randomUUID(), json: JSON.stringify(body), uncertain: false };
+  const begin = (kind, body) => {
+    if (!state.submitting && !state.attempt) state.attempt = { kind, key: crypto.randomUUID(), json: JSON.stringify(body), uncertain: false };
     return send();
-  }
-  const cancel = () => begin("cancel", {});
-  const reschedule = () => begin("reschedule", { startsAt: state.slot.startsAt });
-
-  /** Send the frozen attempt; also the "Try again" action while its outcome is unknown. */
+  };
   async function send() {
     const attempt = state.attempt;
     if (state.submitting || !attempt) return;
-    state.submitting = true;
-    render();
-    const response = await call("POST", `/public/v1/manage/${token}/${attempt.kind}`, { "Idempotency-Key": attempt.key }, attempt.json);
+    state.submitting = true; render();
+    const res = await call("POST", `/public/v1/manage/${token}/${attempt.kind}`, { "Idempotency-Key": attempt.key }, attempt.json);
     state.submitting = false;
-    await handleReply(attempt, response);
-  }
-
-  async function handleReply(attempt, response) {
-    const reason = reasonOf(response);
-    if (response.status === 200 && response.body) {
-      state.attempt = null;
-      state.notice = "";
-      if (attempt.kind === "cancel") {
-        state.view = response.body;
-        state.outcome = "Your appointment is cancelled";
-      } else {
-        state.view = response.body.view;
-        token = response.body.token;
-        if (typeof history !== "undefined" && history.replaceState) history.replaceState(null, "", `/manage/${token}`);
-        state.outcome = "Your appointment is moved";
-      }
-      state.step = "done";
-      render();
-      return;
+    const reason = reasonOf(res);
+    if (res.status === 200 && res.body) {
+      if (attempt.kind === "cancel") return setStep("done", { attempt: null, view: res.body, outcome: "Your appointment is cancelled" });
+      token = res.body.token;
+      if (typeof history !== "undefined" && history.replaceState) history.replaceState(null, "", `/manage/${token}`);
+      return setStep("done", { attempt: null, view: res.body.view, outcome: "Your appointment is moved" });
     }
-    if (response.status === 429) {
-      // Refused before any database work. A fresh attempt drops its key; one that may already have been saved keeps it.
+    if (res.status === 429) {
       if (!attempt.uncertain) state.attempt = null;
-      const minutes = Math.max(1, Math.ceil(Number(response.retryAfter || 60) / 60));
-      state.notice = `Too many attempts. Please try again in ${minutes} ${minutes === 1 ? "minute" : "minutes"}.`;
-      render();
-      return;
+      const m = Math.max(1, Math.ceil(Number(res.retryAfter || 60) / 60));
+      state.notice = `Too many attempts. Please try again in ${m} ${m === 1 ? "minute" : "minutes"}.`; return render();
     }
-    // No reply, a 5xx or a gateway page: the request may have committed. Keep key and body.
-    if (response.status === 0 || response.status >= 500 || !response.body || typeof response.body !== "object") {
-      attempt.uncertain = true;
-      state.notice = response.status === 0 ? "We could not reach the booking service." : "The booking service did not answer properly.";
-      render();
-      return;
+    if (res.status === 0 || res.status >= 500 || !res.body || typeof res.body !== "object") {
+      attempt.uncertain = true; state.notice = res.status === 0 ? "We could not reach the booking service." : "The booking service did not answer properly.";
+      return render();
     }
-    // Anything else is a definitive answer: this attempt is over and the next one gets a new key.
     state.attempt = null;
-    if (response.status === 409 && reason === "link_expired") state.dead = "expired";
-    else if (response.status === 409 && reason === "slot_unavailable") {
-      state.notice = "That time was just taken. Please pick another time.";
-      state.slot = null;
-      state.step = "date";
-      await loadSlots();
-      return;
-    } else if (response.status === 409 && (reason === "too_late" || reason === "not_changeable" || reason === "same_time")) {
-      await loadView();
-      state.step = "view";
+    if (res.status === 409 && reason === "link_expired") state.dead = "expired";
+    else if (res.status === 409 && reason === "slot_unavailable") {
+      state.notice = "That time was just taken. Please pick another time."; state.slot = null; state.step = "date"; return loadSlots();
+    } else if (res.status === 409 && (reason === "too_late" || reason === "not_changeable" || reason === "same_time")) {
+      await loadView(); state.step = "view";
       if (reason === "same_time") state.notice = "That is the time you already have. Please pick another.";
       else if (!state.dead && state.view && state.view.state === "confirmed") state.notice = "This appointment can no longer be changed.";
-    } else if (response.status === 404) state.dead = "missing";
+    } else if (res.status === 404) state.dead = "missing";
     else state.notice = "That did not work. Please try again.";
     render();
   }
-
-  async function start() {
-    if (!token) { state.dead = "missing"; render(); return; }
-    await loadView();
-    render();
-  }
-
-  start();
+  (async () => { if (!token) state.dead = "missing"; else await loadView(); render(); })();
 })();

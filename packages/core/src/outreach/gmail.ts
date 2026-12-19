@@ -1,35 +1,24 @@
-// The Gmail adapter over an injected fetch (outreach-sequencer.md OS-21). Original code written from Google's public
-// Gmail API v1 behaviour in our own words. Tokens travel in the Authorization header only; they never reach a URL, an
-// error message or a log line. Answers are read up to 1 MiB.
+// OS-21: Gmail API v1 client over injected fetch. Tokens stay in Authorization headers; responses capped at 1 MiB.
 import { z } from "zod";
 import { secureUrlProblem } from "../edge/auth.js";
 import {
-  GmailRequestFailed,
-  type GmailCallOptions,
-  type GmailHistoryPage,
-  type GmailMessageMetadata,
-  type GmailPort,
-  type GmailSendResult,
+  GmailRequestFailed, isRateLimitError,
+  type GmailCallOptions, type GmailMessageMetadata, type GmailPort,
 } from "./gmail-port.js";
 
 export const GMAIL_DEFAULT_BASE_URL = "https://gmail.googleapis.com";
-/** OS-21: no answer is read past this size. */
 export const GMAIL_RESPONSE_LIMIT_BYTES = 1024 * 1024;
-const HISTORY_PAGE_SIZE = 100;
-/** The message the test fetch guard throws; the adapter lets it through instead of mapping it to a network error. */
 export const REAL_GOOGLE_CALL_IN_TEST = "real_google_call_in_test";
-
+const TOO_LARGE = Symbol("too large");
 type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 
 export const gmailClientConfigSchema = z.strictObject({
-  baseUrl: z.string().superRefine((value, ctx) => {
-    const problem = secureUrlProblem("baseUrl", value);
+  baseUrl: z.string().superRefine((v, ctx) => {
+    const problem = secureUrlProblem("baseUrl", v);
     if (problem) ctx.addIssue({ code: "custom", message: problem });
   }).default(GMAIL_DEFAULT_BASE_URL),
 });
 export type GmailClientConfig = z.input<typeof gmailClientConfigSchema>;
-
-const TOO_LARGE = Symbol("too large");
 
 async function readJson(response: Response): Promise<unknown> {
   if (!response.body) return null;
@@ -40,154 +29,102 @@ async function readJson(response: Response): Promise<unknown> {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      size += value.byteLength;
-      if (size > GMAIL_RESPONSE_LIMIT_BYTES) {
-        await reader.cancel().catch(() => {});
-        return TOO_LARGE;
-      }
+      if ((size += value.byteLength) > GMAIL_RESPONSE_LIMIT_BYTES) { await reader.cancel().catch(() => {}); return TOO_LARGE; }
       chunks.push(value);
     }
-  } finally {
-    reader.releaseLock();
-  }
-  if (size === 0) return null;
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    return null;
-  }
+  } finally { reader.releaseLock(); }
+  try { return size === 0 ? null : JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return null; }
 }
 
-/** A provider word that may go into an error code: letters only, so nothing token-shaped can pass. */
-const word = (value: unknown): string | null => (typeof value === "string" && /^[A-Za-z]{1,60}$/.test(value) ? value.toLowerCase() : null);
-const record = (value: unknown): Record<string, unknown> | null =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
-
-/** Gmail answers `{ error: { code, message, errors: [{ reason }], status } }`. Only the status and one reason word are kept. */
+const word = (v: unknown) => (typeof v === "string" && /^[A-Za-z]{1,60}$/.test(v) ? v.toLowerCase() : null);
+const obj = (v: unknown) => (v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null);
+// Only HTTP status and one letters-only reason word are kept; never provider message text.
 function failure(status: number, body: unknown): GmailRequestFailed {
-  const error = record(record(body)?.error);
-  const first = Array.isArray(error?.errors) ? record(error.errors[0]) : null;
-  const reason = word(first?.reason) ?? word(error?.status);
-  const limited = status === 403 && (reason === "ratelimitexceeded" || reason === "userratelimitexceeded");
-  return new GmailRequestFailed(`google_${status}${reason ? `_${reason}` : ""}`, status === 429 || status >= 500 || limited, status, reason);
+  const err = obj(obj(body)?.error);
+  const first = Array.isArray(err?.errors) ? obj(err.errors[0]) : null;
+  const reason = word(first?.reason) ?? word(err?.status);
+  return new GmailRequestFailed(`google_${status}${reason ? `_${reason}` : ""}`,
+    status >= 500 || isRateLimitError(status, reason), status, reason);
 }
-const unreadable = (status: number) => new GmailRequestFailed("gmail_unreadable_response", true, status);
 
-const sendSchema = z.object({ id: z.string().min(1).max(100), threadId: z.string().min(1).max(100), labelIds: z.array(z.string().max(100)).max(100).default([]) });
-const headerSchema = z.object({ name: z.string().max(200), value: z.string().max(10_000) });
-const messageSchema = z.object({
-  id: z.string().min(1).max(100),
-  threadId: z.string().min(1).max(100),
-  labelIds: z.array(z.string().max(100)).max(100).default([]),
-  payload: z.object({ headers: z.array(headerSchema).max(200).default([]) }).default({ headers: [] }),
+const idStr = z.string().min(1).max(100);
+const labels = z.array(z.string().max(100)).max(100).default([]);
+const sendSchema = z.object({ id: idStr, threadId: idStr, labelIds: labels });
+const messageSchema = sendSchema.extend({
+  payload: z.object({ headers: z.array(z.object({ name: z.string().max(200), value: z.string().max(10_000) })).max(200).default([]) })
+    .default({ headers: [] }),
 });
 const threadSchema = z.object({ messages: z.array(messageSchema).max(500).default([]) });
 const historySchema = z.object({
-  history: z.array(z.object({
-    messagesAdded: z.array(z.object({ message: z.object({
-      id: z.string().min(1).max(100), threadId: z.string().min(1).max(100), labelIds: z.array(z.string().max(100)).max(100).default([]),
-    }) })).default([]),
-  })).max(1000).default([]),
-  nextPageToken: z.string().min(1).max(4096).optional(),
-  historyId: z.string().min(1).max(40),
+  history: z.array(z.object({ messagesAdded: z.array(z.object({ message: sendSchema })).default([]) })).max(1000).default([]),
+  nextPageToken: z.string().min(1).max(4096).optional(), historyId: z.string().min(1).max(40),
 });
 const profileSchema = z.object({ emailAddress: z.string().min(3).max(254), historyId: z.string().min(1).max(40) });
 
-function metadata(message: z.infer<typeof messageSchema>, wanted: ReadonlySet<string>): GmailMessageMetadata {
+const toMeta = (msg: z.infer<typeof messageSchema>, wanted: ReadonlySet<string>): GmailMessageMetadata => {
   const headers: Record<string, string> = {};
-  for (const { name, value } of message.payload.headers) {
+  for (const { name, value } of msg.payload.headers) {
     const key = name.toLowerCase();
     if (wanted.has(key)) headers[key] ??= value;
   }
-  return { id: message.id, threadId: message.threadId, labelIds: message.labelIds, headers };
-}
+  return { id: msg.id, threadId: msg.threadId, labelIds: msg.labelIds, headers };
+};
 
 export function createGmailClient(deps: { readonly config?: GmailClientConfig; readonly fetch?: Fetch } = {}): GmailPort {
   const parsed = gmailClientConfigSchema.safeParse(deps.config ?? {});
-  if (!parsed.success) throw new Error(`Invalid Gmail config: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`);
-  const base = parsed.data.baseUrl.replace(/\/+$/, "");
+  if (!parsed.success) throw new Error(`Invalid Gmail config: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
+  const users = `${parsed.data.baseUrl.replace(/\/+$/, "")}/gmail/v1/users/me`;
   const doFetch: Fetch = deps.fetch ?? ((input, init) => fetch(input, init));
-  const users = `${base}/gmail/v1/users/me`;
+  const metaPath = (kind: "messages" | "threads", id: string, names: readonly string[]) =>
+    `/${kind}/${encodeURIComponent(id)}?format=metadata&${names.map((n) => `metadataHeaders=${encodeURIComponent(n)}`).join("&")}`;
 
-  async function call(method: "GET" | "POST", url: string, accessToken: string, json: unknown, options: GmailCallOptions | undefined) {
+  async function req<T>(
+    method: "GET" | "POST", path: string, token: string, schema: z.ZodType<T>,
+    opts: { json?: unknown; options?: GmailCallOptions | undefined; on404?: "null" | "expired" } = {},
+  ): Promise<T | null> {
+    let [status, body]: [number, unknown] = [0, null];
     try {
-      const response = await doFetch(url, {
-        method,
-        redirect: "manual",
-        headers: { Authorization: `Bearer ${accessToken}`, Accept: "application/json", ...(json === undefined ? {} : { "Content-Type": "application/json" }) },
-        ...(json === undefined ? {} : { body: JSON.stringify(json) }),
-        ...(options?.signal ? { signal: options.signal } : {}),
+      const res = await doFetch(`${users}${path}`, {
+        method, redirect: "manual",
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json",
+          ...(opts.json === undefined ? {} : { "Content-Type": "application/json" }) },
+        ...(opts.json === undefined ? {} : { body: JSON.stringify(opts.json) }),
+        ...(opts.options?.signal ? { signal: opts.options.signal } : {}),
       });
-      return { status: response.status, body: await readJson(response) };
+      [status, body] = [res.status, await readJson(res)];
     } catch (error) {
-      // A guard that stops a test from reaching Google must not look like a flaky network.
       if (error instanceof Error && error.message === REAL_GOOGLE_CALL_IN_TEST) throw error;
-      // The cause is dropped: it could name the URL.
-      throw new GmailRequestFailed("gmail_network", true);
+      throw new GmailRequestFailed("gmail_network", true); // drop cause: may hold URL
     }
+    if (body === TOO_LARGE) throw new GmailRequestFailed("gmail_response_too_large", false, status);
+    if (status === 404 && opts.on404 === "null") return null;
+    if (status === 404 && opts.on404 === "expired") throw new GmailRequestFailed("history_expired", false, 404);
+    if (status < 200 || status >= 300) throw failure(status, body);
+    const out = schema.safeParse(body);
+    if (!out.success) throw new GmailRequestFailed("gmail_unreadable_response", true, status);
+    return out.data;
   }
-  const ok = (status: number) => status >= 200 && status < 300;
-  const headerQuery = (names: readonly string[]) => names.map((name) => `metadataHeaders=${encodeURIComponent(name)}`).join("&");
 
   return {
-    async send(accessToken, input, options): Promise<GmailSendResult> {
-      const { status, body } = await call("POST", `${users}/messages/send`, accessToken,
-        { raw: input.raw, ...(input.threadId === undefined ? {} : { threadId: input.threadId }) }, options);
-      if (body === TOO_LARGE) throw new GmailRequestFailed("gmail_response_too_large", false, status);
-      if (!ok(status)) throw failure(status, body);
-      const sent = sendSchema.safeParse(body);
-      // The message left; only the receipt is unreadable. The worker settles this as an unknown outcome.
-      if (!sent.success) throw unreadable(status);
-      return sent.data;
+    send: async (token, input, options) => (await req("POST", "/messages/send", token, sendSchema,
+      { json: { raw: input.raw, ...(input.threadId === undefined ? {} : { threadId: input.threadId }) }, options }))!,
+    async getMessageHeaders(token, id, names, options) {
+      const msg = await req("GET", metaPath("messages", id, names), token, messageSchema, { options, on404: "null" });
+      return msg ? toMeta(msg, new Set(names.map((n) => n.toLowerCase()))) : null;
     },
-
-    async getMessageHeaders(accessToken, messageId, headerNames, options) {
-      const { status, body } = await call("GET",
-        `${users}/messages/${encodeURIComponent(messageId)}?format=metadata&${headerQuery(headerNames)}`, accessToken, undefined, options);
-      if (body === TOO_LARGE) throw new GmailRequestFailed("gmail_response_too_large", false, status);
-      if (status === 404) return null;
-      if (!ok(status)) throw failure(status, body);
-      const message = messageSchema.safeParse(body);
-      if (!message.success) throw unreadable(status);
-      return metadata(message.data, new Set(headerNames.map((name) => name.toLowerCase())));
+    async getThreadHeaders(token, id, names, options) {
+      const thread = await req("GET", metaPath("threads", id, names), token, threadSchema, { options, on404: "null" });
+      if (!thread) return null;
+      const wanted = new Set(names.map((n) => n.toLowerCase()));
+      return thread.messages.map((m) => toMeta(m, wanted));
     },
-
-    async getThreadHeaders(accessToken, threadId, headerNames, options) {
-      const { status, body } = await call("GET",
-        `${users}/threads/${encodeURIComponent(threadId)}?format=metadata&${headerQuery(headerNames)}`, accessToken, undefined, options);
-      if (body === TOO_LARGE) throw new GmailRequestFailed("gmail_response_too_large", false, status);
-      if (status === 404) return null;
-      if (!ok(status)) throw failure(status, body);
-      const thread = threadSchema.safeParse(body);
-      if (!thread.success) throw unreadable(status);
-      const wanted = new Set(headerNames.map((name) => name.toLowerCase()));
-      return thread.data.messages.map((message) => metadata(message, wanted));
+    async listHistory(token, input, options) {
+      const q = new URLSearchParams({ startHistoryId: input.startHistoryId, historyTypes: "messageAdded", maxResults: "100" });
+      if (input.pageToken !== undefined) q.set("pageToken", input.pageToken);
+      const page = (await req("GET", `/history?${q.toString()}`, token, historySchema, { options, on404: "expired" }))!;
+      return { messages: page.history.flatMap((e) => e.messagesAdded.map((a) => a.message)),
+        historyId: page.historyId, nextPageToken: page.nextPageToken ?? null };
     },
-
-    async listHistory(accessToken, input, options): Promise<GmailHistoryPage> {
-      const query = new URLSearchParams({ startHistoryId: input.startHistoryId, historyTypes: "messageAdded", maxResults: String(HISTORY_PAGE_SIZE) });
-      if (input.pageToken !== undefined) query.set("pageToken", input.pageToken);
-      const { status, body } = await call("GET", `${users}/history?${query.toString()}`, accessToken, undefined, options);
-      if (body === TOO_LARGE) throw new GmailRequestFailed("gmail_response_too_large", false, status);
-      // A start point Gmail no longer keeps (OS-19): the caller resets its cursor.
-      if (status === 404) throw new GmailRequestFailed("history_expired", false, 404);
-      if (!ok(status)) throw failure(status, body);
-      const page = historySchema.safeParse(body);
-      if (!page.success) throw unreadable(status);
-      return {
-        messages: page.data.history.flatMap((entry) => entry.messagesAdded.map((added) => added.message)),
-        historyId: page.data.historyId,
-        nextPageToken: page.data.nextPageToken ?? null,
-      };
-    },
-
-    async getProfile(accessToken, options) {
-      const { status, body } = await call("GET", `${users}/profile`, accessToken, undefined, options);
-      if (body === TOO_LARGE) throw new GmailRequestFailed("gmail_response_too_large", false, status);
-      if (!ok(status)) throw failure(status, body);
-      const profile = profileSchema.safeParse(body);
-      if (!profile.success) throw unreadable(status);
-      return profile.data;
-    },
+    getProfile: async (token, options) => (await req("GET", "/profile", token, profileSchema, { options }))!,
   };
 }

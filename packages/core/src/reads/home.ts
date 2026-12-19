@@ -1,90 +1,65 @@
-// M3c Home results (inbox-home.md H-3, H-4). Counts for this week so far and the same span of
-// last week, inside ScopedDatabase.tenant (RLS); the tenant_id filters are defence in depth.
+// M3c Home results (inbox-home.md H-3, H-4). Runs inside ScopedDatabase.tenant (RLS).
 import type { HomeResults, LeadOrigin, ResultsQuery, RevenueSource } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
+import { all } from "../crm/rows.js";
 import { weekRanges } from "../home/week.js";
 
 type Week = "this" | "last";
 interface Tally { thisWeek: number; lastWeek: number }
 const zero = (): Tally => ({ thisWeek: 0, lastWeek: 0 });
-const add = (tally: Tally, week: Week, amount: number) => {
-  if (week === "this") tally.thisWeek += amount;
-  else tally.lastWeek += amount;
-};
-/** Sums arrive as numeric text; a total past 2^53 cannot be shown exactly, so it is refused. */
-const count = (text: string) => {
+const add = (t: Tally, w: Week, n: number) => { if (w === "this") t.thisWeek += n; else t.lastWeek += n; };
+const safeCount = (text: string) => {
   const value = Number(text);
   if (!Number.isSafeInteger(value) || value < 0) throw new RangeError("Total is outside the safe integer range");
   return value;
 };
 const byThisWeek = <T extends Tally & { source?: string; currency?: string }>(a: T, b: T) =>
   b.thisWeek - a.thisWeek || b.lastWeek - a.lastWeek || String(a.source ?? a.currency).localeCompare(String(b.source ?? b.currency));
+const week = (c: string) => `CASE WHEN ${c} >= $2 AND ${c} < $3 THEN 'this' WHEN ${c} >= $4 AND ${c} < $5 THEN 'last' END`;
+const inRanges = (c: string) => `((${c} >= $2 AND ${c} < $3) OR (${c} >= $4 AND ${c} < $5))`;
+const toList = <S extends string>(map: Map<S, Tally>) => [...map].map(([source, t]) => ({ source, ...t }));
+const isoRange = (r: { from: number; to: number }) =>
+  ({ from: new Date(r.from).toISOString(), to: new Date(r.to).toISOString() });
 
-/** Which range a timestamp column falls in ($2..$5 are this week's and last week's bounds). */
-const week = (column: string) =>
-  `CASE WHEN ${column} >= $2 AND ${column} < $3 THEN 'this' WHEN ${column} >= $4 AND ${column} < $5 THEN 'last' END`;
-const inRanges = (column: string) => `((${column} >= $2 AND ${column} < $3) OR (${column} >= $4 AND ${column} < $5))`;
+async function tallySources<S extends string>(tx: Transaction, sql: string, params: unknown[], sources: readonly S[]) {
+  const total = zero(), bySource = new Map<S, Tally>(sources.map((s) => [s, zero()]));
+  for (const r of await all<{ week: Week; source: S; n: string }>(tx, sql, params)) {
+    const n = safeCount(r.n); add(total, r.week, n); add(bySource.get(r.source)!, r.week, n);
+  }
+  return { ...total, bySource: toList(bySource) };
+}
 
 export async function homeResults(tx: Transaction, tenantId: string, query: ResultsQuery, now: number): Promise<HomeResults> {
   const { thisWeek, lastWeek } = weekRanges(now, query.zone, query.weekStart);
   const params = [tenantId, new Date(thisWeek.from), new Date(thisWeek.to), new Date(lastWeek.from), new Date(lastWeek.to)];
-
-  // Leads: contacts created. A website request that created the contact (P-7 new_contact) makes it a website lead.
-  const leads = { ...zero(), bySource: new Map<LeadOrigin, Tally>([["website", zero()], ["manual", zero()]]) };
-  for (const row of (await tx.query<{ week: Week; website: boolean; n: string }>(
+  const leads = await tallySources<LeadOrigin>(tx,
     `SELECT ${week("c.created_at")} AS week,
-            EXISTS (SELECT 1 FROM intake_items i WHERE i.tenant_id = c.tenant_id AND i.contact_id = c.id
-                       AND i.status = 'new_contact') AS website,
-            count(*)::text AS n
-       FROM crm_contacts c WHERE c.tenant_id=$1 AND ${inRanges("c.created_at")} GROUP BY 1, 2`, params,
-  )).rows) {
-    add(leads, row.week, count(row.n));
-    add(leads.bySource.get(row.website ? "website" : "manual")!, row.week, count(row.n));
-  }
-
-  // Bookings taken (created) in each range, by where they came from.
-  const bookings = { ...zero(), bySource: new Map<"website" | "owner", Tally>([["website", zero()], ["owner", zero()]]) };
-  for (const row of (await tx.query<{ week: Week; source: "website" | "owner"; n: string }>(
+            CASE WHEN EXISTS (SELECT 1 FROM intake_items i WHERE i.tenant_id = c.tenant_id AND i.contact_id = c.id
+              AND i.status = 'new_contact') THEN 'website' ELSE 'manual' END AS source, count(*)::text AS n
+       FROM crm_contacts c WHERE c.tenant_id=$1 AND ${inRanges("c.created_at")} GROUP BY 1, 2`, params, ["website", "manual"]);
+  const bookings = await tallySources<"website" | "owner">(tx,
     `SELECT ${week("created_at")} AS week, source, count(*)::text AS n
-       FROM bookings WHERE tenant_id=$1 AND ${inRanges("created_at")} GROUP BY 1, 2`, params,
-  )).rows) {
-    add(bookings, row.week, count(row.n));
-    add(bookings.bySource.get(row.source)!, row.week, count(row.n));
-  }
-
-  // Revenue: value of deals won in each range, per currency and lead source.
-  const wonDeals = zero();
-  const revenue = new Map<string, Tally & { bySource: Map<RevenueSource, Tally> }>();
-  for (const row of (await tx.query<{ week: Week; currency: string | null; source: RevenueSource; n: string; total: string | null }>(
+       FROM bookings WHERE tenant_id=$1 AND ${inRanges("created_at")} GROUP BY 1, 2`, params, ["website", "owner"]);
+  const wonDeals = zero(), revenue = new Map<string, Tally & { bySource: Map<RevenueSource, Tally> }>();
+  for (const r of await all<{ week: Week; currency: string | null; source: RevenueSource; n: string; total: string | null }>(tx,
     `SELECT ${week("won_at")} AS week, currency, coalesce(lead_source, 'unset') AS source,
             count(*)::text AS n, sum(value_minor)::text AS total
-       FROM crm_deals WHERE tenant_id=$1 AND won_at IS NOT NULL AND ${inRanges("won_at")} GROUP BY 1, 2, 3`, params,
-  )).rows) {
-    add(wonDeals, row.week, count(row.n));
-    if (row.currency === null || row.total === null) continue;
-    const entry = revenue.get(row.currency) ?? { ...zero(), bySource: new Map() };
-    const source = entry.bySource.get(row.source) ?? zero();
-    add(entry, row.week, count(row.total));
-    add(source, row.week, count(row.total));
-    entry.bySource.set(row.source, source);
-    revenue.set(row.currency, entry);
+       FROM crm_deals WHERE tenant_id=$1 AND won_at IS NOT NULL AND ${inRanges("won_at")} GROUP BY 1, 2, 3`, params)) {
+    add(wonDeals, r.week, safeCount(r.n));
+    if (r.currency === null || r.total === null) continue;
+    const entry = revenue.get(r.currency) ?? { ...zero(), bySource: new Map<RevenueSource, Tally>() };
+    const src = entry.bySource.get(r.source) ?? zero(), amount = safeCount(r.total);
+    add(entry, r.week, amount); add(src, r.week, amount);
+    entry.bySource.set(r.source, src); revenue.set(r.currency, entry);
   }
-  // Each sum was checked; so is each currency's total across sources.
-  for (const entry of revenue.values())
-    if (!Number.isSafeInteger(entry.thisWeek) || !Number.isSafeInteger(entry.lastWeek))
+  for (const e of revenue.values())
+    if (!Number.isSafeInteger(e.thisWeek) || !Number.isSafeInteger(e.lastWeek))
       throw new RangeError("Total is outside the safe integer range");
-
-  const list = <S extends string>(map: Map<S, Tally>) => [...map].map(([source, tally]) => ({ source, ...tally }));
   return {
-    zone: query.zone,
-    weekStart: query.weekStart,
-    thisWeek: { from: new Date(thisWeek.from).toISOString(), to: new Date(thisWeek.to).toISOString() },
-    lastWeek: { from: new Date(lastWeek.from).toISOString(), to: new Date(lastWeek.to).toISOString() },
-    leads: { thisWeek: leads.thisWeek, lastWeek: leads.lastWeek, bySource: list(leads.bySource) },
-    bookings: { thisWeek: bookings.thisWeek, lastWeek: bookings.lastWeek, bySource: list(bookings.bySource) },
-    wonDeals,
-    revenue: [...revenue].map(([currency, entry]) => ({
-      currency, thisWeek: entry.thisWeek, lastWeek: entry.lastWeek, bySource: list(entry.bySource).sort(byThisWeek),
+    zone: query.zone, weekStart: query.weekStart, thisWeek: isoRange(thisWeek), lastWeek: isoRange(lastWeek),
+    leads, bookings, wonDeals,
+    revenue: [...revenue].map(([currency, e]) => ({
+      currency, thisWeek: e.thisWeek, lastWeek: e.lastWeek, bySource: toList(e.bySource).sort(byThisWeek),
     })).sort(byThisWeek),
   };
 }

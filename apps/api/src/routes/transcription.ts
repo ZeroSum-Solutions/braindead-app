@@ -1,60 +1,29 @@
-import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { bodyLimit } from "hono/body-limit";
 import { LEASE_TOKEN_HEADER, idempotencyKeySchema, listTranscriptionsQuerySchema, type TranscriptBody } from "@zs/contracts";
-import { apiErrorBody, parseInput, type TranscriptionSession } from "@zs/core";
-import type { AppEnv } from "../app.js";
-import { idempotencyKey, jsonBody } from "./request.js";
+import { parseInput, type TranscriptionSession } from "@zs/core";
+import { bin, idempotencyKey as rawKey, jsonBody as body, limitBody, makeApp, pid, routes, type AppContext } from "./request.js";
 import { workerBearerAuth } from "./worker-auth.js";
 
-// transcription.md X-1, X-4, X-7: the owner's routes under /v1/transcriptions (member auth, the
-// inbox.drafts permission) and the worker's routes under /worker/v1/transcription (a bearer token
-// of its own, checked here; the lease token on each later call names the job and so the tenant).
-export interface TranscriptionApiConfig {
-  /** The pilot Mac's bearer token, from the vault. At least 32 characters. */
-  readonly workerToken: string;
+export interface TranscriptionApiConfig { readonly workerToken: string }
+export const workerAuth = (config: TranscriptionApiConfig) => workerBearerAuth("TRANSCRIPTION_WORKER_TOKEN", config.workerToken);
+export function transcriptionRoutes(sessionFor: (c: AppContext) => TranscriptionSession) {
+  const member = (c: AppContext) => sessionFor(c).forMember(c.var.session.principal);
+  const key = (c: AppContext) => parseInput(idempotencyKeySchema, rawKey(c), "Idempotency-Key");
+  return routes([
+    ["post", "/uploads", async (c) => member(c).createUpload(await body(c), key(c)), 201],
+    ["post", "/", async (c) => member(c).enqueue(await body(c), key(c)), 201],
+    ["get", "/", async (c) => ({ items: await member(c).list(parseInput(listTranscriptionsQuerySchema, c.req.query()).limit) })],
+    ["get", "/:id", (c) => member(c).get(pid(c))],
+  ]);
 }
-
-export function transcriptionRoutes(sessionFor: (c: Context<AppEnv>) => TranscriptionSession) {
-  const member = (c: Context<AppEnv>) => sessionFor(c).forMember(c.var.session.principal);
-  const key = (c: Context<AppEnv>) => parseInput(idempotencyKeySchema, idempotencyKey(c), "Idempotency-Key");
-  return new Hono<AppEnv>()
-    .post("/uploads", async (c) => c.json(await member(c).createUpload(await jsonBody(c), key(c)), 201))
-    .post("/", async (c) => c.json(await member(c).enqueue(await jsonBody(c), key(c)), 201))
-    .get("/", async (c) => {
-      const { limit } = parseInput(listTranscriptionsQuerySchema, c.req.query());
-      return c.json({ items: await member(c).list(limit) });
-    })
-    .get("/:id", async (c) => c.json(await member(c).get(c.req.param("id"))));
-}
-
-/** The worker's bearer token, compared in constant time over fixed-length digests. */
-export function workerAuth(config: TranscriptionApiConfig): MiddlewareHandler<AppEnv> {
-  return workerBearerAuth("TRANSCRIPTION_WORKER_TOKEN", config.workerToken);
-}
-
-/** Room for a 1500-segment transcript, with the shared JSON text limit on top. */
-const WORKER_BODY_LIMIT = 2 * 1024 * 1024;
-
-export function workerRoutes(sessionFor: (c: Context<AppEnv>) => TranscriptionSession) {
-  const worker = (c: Context<AppEnv>) => sessionFor(c).worker;
-  const lease = (c: Context<AppEnv>) => c.req.header(LEASE_TOKEN_HEADER) ?? "";
-  const routes = new Hono<AppEnv>();
-  routes.use("*", bodyLimit({
-    maxSize: WORKER_BODY_LIMIT,
-    onError: (c) => c.json(apiErrorBody("ValidationFailed", "Request body is too large"), 413),
-  }));
-  return routes
-    .post("/claim", async (c) => c.json({ job: await worker(c).claim() }))
-    .get("/jobs/:id/audio", async (c) => {
-      const audio = await worker(c).audio(c.req.param("id"), lease(c));
-      return c.body(audio.body as ReadableStream<Uint8Array>, 200, {
-        "Content-Type": audio.contentType,
-        "Content-Length": String(audio.bytes),
-        "Cache-Control": "no-store",
-      });
-    })
-    .post("/jobs/:id/heartbeat", async (c) => c.json(await worker(c).heartbeat(c.req.param("id"), lease(c))))
-    .post("/jobs/:id/complete", async (c) =>
-      c.json(await worker(c).complete(c.req.param("id"), lease(c), (await jsonBody(c)) as TranscriptBody)))
-    .post("/jobs/:id/fail", async (c) => c.json(await worker(c).fail(c.req.param("id"), lease(c), await jsonBody(c))));
+export function workerRoutes(sessionFor: (c: AppContext) => TranscriptionSession) {
+  const worker = (c: AppContext) => sessionFor(c).worker, lease = (c: AppContext) => c.req.header(LEASE_TOKEN_HEADER) ?? "";
+  return routes([
+    ["post", "/claim", async (c) => ({ job: await worker(c).claim() })],
+    ["post", "/jobs/:id/heartbeat", (c) => worker(c).heartbeat(pid(c), lease(c))],
+    ["post", "/jobs/:id/complete", async (c) => worker(c).complete(pid(c), lease(c), (await body(c)) as TranscriptBody)],
+    ["post", "/jobs/:id/fail", async (c) => worker(c).fail(pid(c), lease(c), await body(c))],
+  ], makeApp((a) => a.use("*", limitBody(2 * 1024 * 1024)).get("/jobs/:id/audio", async (c) => {
+    const audio = await worker(c).audio(pid(c), lease(c));
+    return bin(c, audio.body as ReadableStream<Uint8Array>, audio.contentType, audio.bytes);
+  })));
 }

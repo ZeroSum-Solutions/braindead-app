@@ -1,37 +1,25 @@
-// hub-access.md H-17: one compiler per server, dispatching on the spec's top-level `kind`. Original code.
+// hub-access.md H-17: dispatches site compilation by top-level `kind` (untagged -> publisher).
 import type { SiteSpec } from "@zs/contracts";
 import { validationError } from "../edge/errors.js";
 import type { SiteCompiler } from "./compiler.js";
 
-/** The kinds a spec may name. An untagged spec belongs to the publisher slot (a Mish recipe carries no `kind`). */
 export const SITE_KINDS = Object.freeze(["plain", "linkpage"] as const);
+export interface SiteKindCompilers { readonly plain?: SiteCompiler; readonly publisher?: SiteCompiler; readonly linkpage?: SiteCompiler }
+const refuse = (msg: string, detail: string) => validationError(msg, [{ path: ["spec", "kind"], message: detail }]);
 
-export interface SiteKindCompilers {
-  /** `{ kind: "plain" }`. */
-  readonly plain?: SiteCompiler;
-  /** A spec with no `kind`: today's publisher recipes. */
-  readonly publisher?: SiteCompiler;
-  /** `{ kind: "linkpage" }`. Not wired yet: the `@mish/linkpage` adapter is a later change, and until then this kind is a 400. */
-  readonly linkpage?: SiteCompiler;
-}
-
-const refuse = (message: string, detail: string) => validationError(message, [{ path: ["spec", "kind"], message: detail }]);
-
-export function createKindSiteCompiler(compilers: SiteKindCompilers): SiteCompiler {
+export const createKindSiteCompiler = (compilers: SiteKindCompilers): SiteCompiler => {
   const known = SITE_KINDS.join(", ");
   return {
-    async compile(spec: SiteSpec, context) {
+    async compile(spec: SiteSpec, ctx) {
       const kind = Object.hasOwn(spec, "kind") ? spec.kind : undefined;
       if (kind === undefined) {
         if (!compilers.publisher) throw refuse("Invalid site spec", `Required: one of ${known}`);
-        return compilers.publisher.compile(spec, context);
+        return compilers.publisher.compile(spec, ctx);
       }
-      if (kind === "plain" || kind === "linkpage") {
-        const compiler = compilers[kind];
-        if (!compiler) throw refuse("Invalid site spec", `The ${kind} site kind is not available`);
-        return compiler.compile(spec, context);
-      }
-      throw refuse("Unknown site kind", `Must be one of ${known}`);
+      if (kind !== "plain" && kind !== "linkpage") throw refuse("Unknown site kind", `Must be one of ${known}`);
+      const compiler = compilers[kind];
+      if (!compiler) throw refuse("Invalid site spec", `The ${kind} site kind is not available`);
+      return compiler.compile(spec, ctx);
     },
   };
-}
+};

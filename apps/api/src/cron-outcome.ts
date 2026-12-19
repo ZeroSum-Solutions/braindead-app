@@ -1,75 +1,38 @@
-// One rule for "did this cron run fail?", used by every cron route. A run that throws is a failure (the
-// route sees the throw). A run that returns is a failure too when its work items failed and none
-// succeeded: the runners swallow per-item errors so the next item still runs, which would otherwise leave
-// a job that fails every tick looking healthy. A run with no work, or with at least one item done, is a
-// success: one bad tenant must not raise an alert while the rest of the fleet is served.
-//
-// The shapes are the runners' summaries (delivery/runner.ts, billing/runner.ts, calendar/runner.ts,
-// activepieces/runner.ts, followup/runner.ts) and the connections pass (packages/core connections worker).
-
+// A returned cron summary counts as failed when work items failed and none succeeded.
 type Counts = Readonly<Record<string, unknown>>;
+const n = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+const sum = (src: Counts, keys: readonly string[]) => keys.reduce((t, k) => t + n(src[k]), 0);
+const rec = (v: unknown): Counts => (typeof v === "object" && v !== null ? (v as Counts) : {});
+const check = (failed: number, succeeded: number, what: string, unit = "errors") =>
+  failed > 0 && succeeded === 0 ? `every ${what} of the run failed (${failed} ${unit})` : null;
+const outcomes = (src: Counts) => ({
+  failed: n(src.error),
+  succeeded: Object.entries(src).reduce((t, [k, v]) => (k !== "error" && k !== "skipped" ? t + n(v) : t), 0),
+});
 
-const n = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
-const sum = (source: Counts, keys: readonly string[]): number => keys.reduce((total, key) => total + n(source[key]), 0);
-const record = (value: unknown): Counts => (typeof value === "object" && value !== null ? (value as Counts) : {});
-
-/** The failure rule: items failed, and no item succeeded. */
-const allFailed = (failed: number, succeeded: number): boolean => failed > 0 && succeeded === 0;
-
-/** Outcome counts keyed by outcome name: `error` is a failure, `skipped` is neutral, anything else is handled. */
-function outcomeTotals(outcomes: Counts): { failed: number; succeeded: number } {
-  let succeeded = 0;
-  for (const [key, count] of Object.entries(outcomes)) if (key !== "error" && key !== "skipped") succeeded += n(count);
-  return { failed: n(outcomes.error), succeeded };
-}
-
-const RULES: Readonly<Record<string, (result: Counts) => string | null>> = {
-  delivery: (r) =>
-    allFailed(n(r.errors), sum(r, ["sent", "retried", "blocked", "dead"])) ? `every delivery of the run failed (${n(r.errors)} errors)` : null,
-  activepieces: (r) =>
-    allFailed(n(r.errors), sum(r, ["delivered", "retried", "dead"])) ? `every webhook delivery of the run failed (${n(r.errors)} errors)` : null,
+const RULES: Readonly<Record<string, (r: Counts) => string | null>> = {
+  delivery: (r) => check(n(r.errors), sum(r, ["sent", "retried", "blocked", "dead"]), "delivery"),
+  activepieces: (r) => check(n(r.errors), sum(r, ["delivered", "retried", "dead"]), "webhook delivery"),
   billing: (r) => {
-    const stripe = outcomeTotals(record(r.outcomes));
-    const shopify = outcomeTotals(record(record(r.shopify).outcomes));
-    return allFailed(stripe.failed + shopify.failed, stripe.succeeded + shopify.succeeded)
-      ? `every billing item of the run failed (${stripe.failed + shopify.failed} errors)` : null;
+    const [s, sh] = [outcomes(rec(r.outcomes)), outcomes(rec(rec(r.shopify).outcomes))];
+    return check(s.failed + sh.failed, s.succeeded + sh.succeeded, "billing item");
   },
   followup: (r) => {
-    let failed = n(r.errors);
-    let succeeded = sum(r, ["drafted", "skipped", "stopped"]);
-    for (const kind of Object.values(record(r.templated))) {
-      const k = record(kind);
-      failed += n(k.errors);
-      succeeded += sum(k, ["queued", "skipped", "stopped"]);
-    }
-    return allFailed(failed, succeeded) ? `every follow-up tenant run failed (${failed} errors)` : null;
+    const ts = Object.values(rec(r.templated)).map(rec);
+    const failed = n(r.errors) + ts.reduce((t, k) => t + n(k.errors), 0);
+    const succeeded = sum(r, ["drafted", "skipped", "stopped"]) + ts.reduce((t, k) => t + sum(k, ["queued", "skipped", "stopped"]), 0);
+    return check(failed, succeeded, "follow-up tenant run");
   },
-  calendar: (r) => {
-    const c = record(r.counts);
-    const failed = sum(c, ["stepsFailed", "syncFailed", "pushesFailed", "channelFailures"]);
-    return allFailed(failed, sum(c, ["notifications", "disconnected", "synced", "pushed", "channelsOpened", "channelsStopped", "reauthorized"]))
-      ? `every calendar step of the run failed (${failed} failures)` : null;
-  },
-  // outreach-sequencer.md OS-13: a mailbox is a work item; the run fails when every step that ran failed.
-  outreach: (r) => {
-    const c = record(r.counts);
-    const failed = n(c.stepsFailed);
-    return allFailed(failed, n(c.stepsSucceeded)) ? `every outreach mailbox step of the run failed (${failed} failures)` : null;
-  },
-  connections: (r) =>
-    allFailed(n(r.failed), n(r.succeeded)) ? `every connections work item of the run failed (${n(r.failed)} failures)` : null,
+  calendar: (r) => check(
+    sum(rec(r.counts), ["stepsFailed", "syncFailed", "pushesFailed", "channelFailures"]),
+    sum(rec(r.counts), ["notifications", "disconnected", "synced", "pushed", "channelsOpened", "channelsStopped", "reauthorized"]),
+    "calendar step", "failures",
+  ),
+  outreach: (r) => check(n(rec(r.counts).stepsFailed), n(rec(r.counts).stepsSucceeded), "outreach mailbox step", "failures"),
+  connections: (r) => check(n(r.failed), n(r.succeeded), "connections work item", "failures"),
 };
 
-/** A short, secret-free reason when a run that returned counts as failed; null when it is a success. */
-export function runFailure(job: string, result: object): string | null {
-  const rule = RULES[job];
-  return rule ? rule(result as Counts) : null;
-}
-
-/** The error a failed-by-outcome run records in the alert. */
+export const runFailure = (job: string, result: object): string | null => RULES[job]?.(result as Counts) ?? null;
 export class CronRunFailed extends Error {
-  constructor(job: string, reason: string) {
-    super(`${job} run finished with only failures: ${reason}`);
-    this.name = "CronRunFailed";
-  }
+  constructor(job: string, reason: string) { super(`${job} run finished with only failures: ${reason}`); this.name = "CronRunFailed"; }
 }

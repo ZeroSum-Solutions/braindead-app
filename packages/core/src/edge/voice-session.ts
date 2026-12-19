@@ -1,329 +1,189 @@
-// Missed-call text-back webhooks (docs/requirements/twilio.md T-10..T-14). Like the SMS sessions,
-// the tenant comes from the URL this system gave Twilio (the route has already checked the
-// signature over it) and is checked against that tenant's own rows under its scope. The server
-// builds a principal that may run only the three voice actions. Original code.
-import {
-  ActionError,
-  IdempotencyConflict,
-  MISSED_DIAL_STATUSES,
-  VOICE_CALL_RECORD_ACTION,
-  VOICE_TEXTBACK_OPTIN_ACTION,
-  VOICE_VOICEMAIL_RECORD_ACTION,
-  callSidSchema,
-  dialStatusSchema,
-  recordingSidSchema,
-  uuidSchema,
-  voiceDisclosureVersionSchema,
-  voiceOptinResultSchema,
-  voiceVoicemailResultSchema,
-  contactPhoneSchema,
-  type ActionCommand,
-  type DialStatus,
-  type JsonValue,
-  type OfferReason,
-} from "@zs/contracts";
+// Missed-call text-back webhooks (twilio.md T-10..T-14).
+import * as C from "@zs/contracts";
 import { parseOrFail } from "../crm/rows.js";
 import { voiceCallTargetId } from "../voice/actions.js";
 import { dial, gather, hangup, record, say, voiceResponse } from "../voice/twiml.js";
+import { directCommand, only } from "./dispatch-util.js";
 import { retryableAsUnavailable } from "./errors.js";
 import { derivedId } from "./ids.js";
-import { directDispatch, trimTrailingSlashes, type Authorize, type EdgeDependencies } from "./session.js";
-import { only } from "./dispatch-util.js";
+import { directDispatch, trimTrailingSlashes, type EdgeDependencies } from "./session.js";
 
 export const voiceActorId = (tenantId: string) => derivedId(tenantId, "twilio-voice", "actor");
-
-/** T-14: a bucket and its rule. The API adapts its rate limiter to this port. */
-export interface VoiceCharge {
-  readonly key: string;
-  readonly rule: { readonly limit: number; readonly windowMs: number };
-}
-export interface VoiceLimiter {
-  /** All buckets are checked before any is charged; a refusal consumes nothing. A throw means "cannot answer". */
-  take(charges: readonly VoiceCharge[]): Promise<{ readonly ok: boolean }>;
-}
-
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
-/** T-14 defaults. */
-export const VOICE_LIMITS = Object.freeze({
-  offerPerCaller: { limit: 1, windowMs: DAY },
-  offerPerTenant: { limit: 100, windowMs: DAY },
-  voicemailPerCaller: { limit: 5, windowMs: HOUR },
-  voicemailPerTenant: { limit: 200, windowMs: DAY },
-});
-
-export interface VoiceSessionOptions {
-  /** The API's public origin as Twilio calls it; the callback URLs in the TwiML are built from it. */
-  readonly webhookBaseUrl: string;
-  readonly limiter: VoiceLimiter;
-}
-
+export interface VoiceCharge { readonly key: string; readonly rule: { readonly limit: number; readonly windowMs: number } }
+export interface VoiceLimiter { take(charges: readonly VoiceCharge[]): Promise<{ readonly ok: boolean }> }
+export interface VoiceSessionOptions { readonly webhookBaseUrl: string; readonly limiter: VoiceLimiter }
 export interface VoiceIncoming { readonly CallSid: string; readonly From: string; readonly To: string }
-
-/** A refusal by the action (changed wording, closed mailbox) is answered quietly; a busy database is not: Twilio retries on 503. */
-function refusal(error: unknown): void {
-  if (!(error instanceof ActionError)) throw error;
-  const retry = retryableAsUnavailable(error);
-  if (retry !== error) throw retry;
-}
-
+const HOUR = 3_600_000, DAY = 24 * HOUR;
+export const VOICE_LIMITS = Object.freeze({
+  offerPerCaller: { limit: 1, windowMs: DAY }, offerPerTenant: { limit: 100, windowMs: DAY },
+  voicemailPerCaller: { limit: 5, windowMs: HOUR }, voicemailPerTenant: { limit: 200, windowMs: DAY },
+});
+const refusal = (err: unknown) => {
+  if (!(err instanceof C.ActionError)) throw err;
+  const retry = retryableAsUnavailable(err);
+  if (retry !== err) throw retry;
+};
 const MAILBOX_FULL = "Our mailbox is full. Please try again later. Goodbye.";
 const CANNOT_ANSWER = "We cannot take your call right now. Please try again later. Goodbye.";
 const MESSAGE_PROMPT = "Sorry we missed your call. Please leave a message after the beep.";
 const TEXT_ON_ITS_WAY = "Thank you. Your booking link is on its way by text.";
-
 interface Setup {
-  readonly phone: string;
-  readonly forward: string;
-  readonly ringSeconds: number;
-  readonly enabled: boolean;
-  readonly bookingUrl: string | null;
-  readonly disclosureVersion: string | null;
-  readonly name: string;
+  readonly phone_number: string; readonly forward_to_e164: string; readonly ring_seconds: number;
+  readonly textback_enabled: boolean; readonly booking_url: string | null; readonly disclosure_version: string | null;
 }
 interface Call {
-  readonly from: string | null;
-  readonly dialStatus: string | null;
-  readonly offered: boolean | null;
-  readonly offerReason: OfferReason | null;
-  readonly mailboxOpen: boolean | null;
-  readonly disclosureVersion: string | null;
-  readonly incomingTwiml: string;
+  readonly from_e164: string | null; readonly dial_status: string | null; readonly offered: boolean | null;
+  readonly offer_reason: C.OfferReason | null; readonly mailbox_open: boolean | null;
+  readonly disclosure_version: string | null; readonly incoming_twiml: string;
 }
-
 export function createVoiceSession(deps: EdgeDependencies, options: VoiceSessionOptions) {
   const base = trimTrailingSlashes(options.webhookBaseUrl);
-  const { limiter } = options;
-  const url = (tenantId: string, path: string) => `${base}/webhooks/twilio/voice/${tenantId}${path}`;
-
-  const run = (tenantId: string) => directDispatch(deps, tenantId, voiceActorId(tenantId),
-    only(VOICE_CALL_RECORD_ACTION, VOICE_TEXTBACK_OPTIN_ACTION, VOICE_VOICEMAIL_RECORD_ACTION));
-
-  /** The dispatcher command for one step: IDs derive from tenant and key, so a replay rebuilds it exactly. */
-  const command = (tenantId: string, callSid: string, step: string, actionType: string, payload: JsonValue): ActionCommand => {
-    const idempotencyKey = `twilio-voice:${callSid}:${step}`;
-    return {
-      actionType,
-      target: { tenantId, type: "voice_call", id: voiceCallTargetId(tenantId, callSid) },
-      approvalReference: { tenantId, id: derivedId(tenantId, idempotencyKey, "approval") },
-      idempotencyKey,
-      payload,
-    };
-  };
-
-  const loadSetup = (tenantId: string): Promise<Setup | null> => deps.db.tenant(tenantId, async (tx) => {
-    const row = (await tx.query<{
-      phone_number: string; forward_to_e164: string; ring_seconds: number; textback_enabled: boolean;
-      booking_url: string | null; disclosure_version: string | null; name: string;
-    }>(`SELECT v.phone_number, v.forward_to_e164, v.ring_seconds, v.textback_enabled, v.booking_url, v.disclosure_version, t.name
-          FROM voice_numbers v JOIN tenants t ON t.tenant_id=v.tenant_id WHERE v.tenant_id=$1`, [tenantId])).rows[0];
-    return row ? {
-      phone: row.phone_number, forward: row.forward_to_e164, ringSeconds: row.ring_seconds, enabled: row.textback_enabled,
-      bookingUrl: row.booking_url, disclosureVersion: row.disclosure_version, name: row.name,
-    } : null;
+  const url = (tId: string, path: string) => `${base}/webhooks/twilio/voice/${tId}${path}`;
+  const run = (tId: string) => directDispatch(deps, tId, voiceActorId(tId),
+    only(C.VOICE_CALL_RECORD_ACTION, C.VOICE_TEXTBACK_OPTIN_ACTION, C.VOICE_VOICEMAIL_RECORD_ACTION));
+  const step = (ids: { tenantId: string; callSid: string }, s: string, action: string, payload: C.JsonValue) =>
+    run(ids.tenantId)(directCommand(
+      ids.tenantId, `twilio-voice:${ids.callSid}:${s}`, action, "voice_call", voiceCallTargetId(ids.tenantId, ids.callSid), payload));
+  const queryOne = <T extends Record<string, unknown>>(tId: string, sql: string, params: unknown[]) =>
+    deps.db.tenant(tId, async (tx) => (await tx.query<T>(sql, params)).rows[0] ?? null);
+  const loadSetup = (tId: string) => queryOne<Setup & Record<string, unknown>>(tId,
+    `SELECT phone_number,forward_to_e164,ring_seconds,textback_enabled,booking_url,disclosure_version
+       FROM voice_numbers WHERE tenant_id=$1`, [tId]);
+  const loadCall = (tId: string, callSid: string) => queryOne<Call & Record<string, unknown>>(tId,
+    `SELECT from_e164,dial_status,offered,offer_reason,mailbox_open,disclosure_version,incoming_twiml
+       FROM voice_calls WHERE tenant_id=$1 AND call_sid=$2`, [tId, callSid]);
+  const smsBlocked = (tId: string, num: string) => deps.db.tenant(tId, async (tx) => {
+    const sup = await tx.query("SELECT 1 FROM suppressions WHERE tenant_id=$1 AND channel='sms' AND address=$2", [tId, num]);
+    if (sup.rowCount) return "suppressed" as const;
+    const denied = await tx.query(
+      `SELECT 1 FROM crm_contacts c JOIN crm_contact_consent k ON k.tenant_id=c.tenant_id AND k.contact_id=c.id
+        WHERE c.tenant_id=$1 AND c.e164_phone=$2 AND k.channel='sms' AND k.status='denied'`, [tId, num]);
+    return denied.rowCount ? "sms_denied" as const : null;
   });
-
-  const loadCall = (tenantId: string, callSid: string): Promise<Call | null> => deps.db.tenant(tenantId, async (tx) => {
-    const row = (await tx.query<{
-      from_e164: string | null; dial_status: string | null; offered: boolean | null; offer_reason: OfferReason | null;
-      mailbox_open: boolean | null; disclosure_version: string | null; incoming_twiml: string;
-    }>(`SELECT from_e164, dial_status, offered, offer_reason, mailbox_open, disclosure_version, incoming_twiml
-          FROM voice_calls WHERE tenant_id=$1 AND call_sid=$2`, [tenantId, callSid])).rows[0];
-    return row ? {
-      from: row.from_e164, dialStatus: row.dial_status, offered: row.offered, offerReason: row.offer_reason,
-      mailboxOpen: row.mailbox_open, disclosureVersion: row.disclosure_version, incomingTwiml: row.incoming_twiml,
-    } : null;
-  });
-
-  /** T-11: a SMS suppression on the number, or a recorded SMS denial on the contact that has it. */
-  const smsBlocked = (tenantId: string, number: string): Promise<"suppressed" | "sms_denied" | null> =>
-    deps.db.tenant(tenantId, async (tx) => {
-      if ((await tx.query("SELECT 1 FROM suppressions WHERE tenant_id=$1 AND channel='sms' AND address=$2", [tenantId, number])).rowCount)
-        return "suppressed";
-      const denied = await tx.query(
-        `SELECT 1 FROM crm_contacts c JOIN crm_contact_consent k ON k.tenant_id=c.tenant_id AND k.contact_id=c.id
-          WHERE c.tenant_id=$1 AND c.e164_phone=$2 AND k.channel='sms' AND k.status='denied'`, [tenantId, number]);
-      return denied.rowCount ? "sms_denied" : null;
-    });
-
-  const disclosureText = (tenantId: string, version: string): Promise<string | null> => deps.db.tenant(tenantId, async (tx) =>
-    (await tx.query<{ text: string }>("SELECT text FROM voice_textback_disclosures WHERE tenant_id=$1 AND version=$2",
-      [tenantId, version])).rows[0]?.text ?? null);
-
-  /** T-13: the voicemail prompt and the recording verb. */
-  const voicemail = (tenantId: string) => [
+  const voicemail = (tId: string) => [
     say(MESSAGE_PROMPT),
-    record({ action: url(tenantId, "/recording?step=done"), statusCallback: url(tenantId, "/recording"), maxLength: 120, timeout: 5 }),
+    record({ action: url(tId, "/recording?step=done"), statusCallback: url(tId, "/recording"), maxLength: 120, timeout: 5 }),
   ];
-
-  /** The answer the stored decision calls for; the same stored row always gives the same answer. */
-  async function answerFor(tenantId: string, call: Call): Promise<string> {
-    if (call.offerReason === "limiter_unavailable") return voiceResponse(say(CANNOT_ANSWER), hangup());
-    if (call.offerReason === "mailbox_full") return voiceResponse(say(MAILBOX_FULL), hangup());
-    if (call.mailboxOpen !== true) return voiceResponse(hangup());
-    if (call.offered === true && call.disclosureVersion !== null) {
-      const text = await disclosureText(tenantId, call.disclosureVersion);
-      if (text !== null)
-        return voiceResponse(
-          gather(say(text), { action: url(tenantId, `/gather?v=${encodeURIComponent(call.disclosureVersion)}`), timeout: 6 }),
-          ...voicemail(tenantId));
+  const chargePair = async (k1: string, r1: VoiceCharge["rule"], k2: string, r2: VoiceCharge["rule"]) => {
+    try { return (await options.limiter.take([{ key: k1, rule: r1 }, { key: k2, rule: r2 }])).ok ? "ok" : "refused"; }
+    catch { return "unavailable"; }
+  };
+  const parseIds = (tenant: string, callSid: string) => {
+    const t = C.uuidSchema.safeParse(tenant), c = C.callSidSchema.safeParse(callSid);
+    return t.success && c.success ? { tenantId: t.data, callSid: c.data } : null;
+  };
+  async function answerFor(tId: string, call: Call): Promise<string> {
+    if (call.offer_reason === "limiter_unavailable") return voiceResponse(say(CANNOT_ANSWER), hangup());
+    if (call.offer_reason === "mailbox_full") return voiceResponse(say(MAILBOX_FULL), hangup());
+    if (call.mailbox_open !== true) return voiceResponse(hangup());
+    if (call.offered === true && call.disclosure_version !== null) {
+      const row = await queryOne<{ text: string }>(tId,
+        "SELECT text FROM voice_textback_disclosures WHERE tenant_id=$1 AND version=$2", [tId, call.disclosure_version]);
+      if (row) {
+        const action = url(tId, `/gather?v=${encodeURIComponent(call.disclosure_version)}`);
+        return voiceResponse(gather(say(row.text), { action, timeout: 6 }), ...voicemail(tId));
+      }
     }
-    return voiceResponse(...voicemail(tenantId));
+    return voiceResponse(...voicemail(tId));
   }
-
-  /** A charge that cannot be answered is "no", never an error the caller hears (T-14). */
-  async function charge(charges: readonly VoiceCharge[]): Promise<"ok" | "refused" | "unavailable"> {
-    try {
-      return (await limiter.take(charges)).ok ? "ok" : "refused";
-    } catch {
-      return "unavailable";
-    }
+  async function decide(tId: string, call: Call, setup: Setup, status: C.DialStatus) {
+    const no = (reason: C.OfferReason, mailboxOpen = false) =>
+      ({ offered: false, reason, mailboxOpen, version: null as string | null });
+    if (status === "completed") return no("answered");
+    if (status === "canceled") return no("canceled");
+    if (!(C.MISSED_DIAL_STATUSES as readonly string[]).includes(status) || !setup.textback_enabled) return no("disabled");
+    const mail = await chargePair(`voice-mail:${tId}:${call.from_e164 ?? "withheld"}`, VOICE_LIMITS.voicemailPerCaller,
+      `voice-mail-tenant:${tId}`, VOICE_LIMITS.voicemailPerTenant);
+    if (mail !== "ok") return no(mail === "refused" ? "mailbox_full" : "limiter_unavailable");
+    if (call.from_e164 === null) return no("no_caller_number", true);
+    if (setup.booking_url === null || setup.disclosure_version === null) return no("disabled", true);
+    const blocked = await smsBlocked(tId, call.from_e164);
+    if (blocked !== null) return no(blocked, true);
+    const offer = await chargePair(`voice-offer:${tId}:${call.from_e164}`, VOICE_LIMITS.offerPerCaller,
+      `voice-offer-tenant:${tId}`, VOICE_LIMITS.offerPerTenant);
+    if (offer !== "ok") return no(offer === "refused" ? "limit" : "limiter_unavailable", offer === "refused");
+    return { offered: true, reason: "offered" as const, mailboxOpen: true, version: setup.disclosure_version };
   }
-
   return {
-    /** T-10: a call to the tenant's number rings the forward-to number. */
-    async incoming(tenant: string, call: VoiceIncoming): Promise<string> {
-      const tenantId = uuidSchema.safeParse(tenant);
-      const callSid = callSidSchema.safeParse(call.CallSid);
-      if (!tenantId.success || !callSid.success) return voiceResponse(hangup());
-      const setup = await loadSetup(tenantId.data);
-      if (!setup || setup.phone !== call.To) return voiceResponse(hangup());
-      // T-14: a repeated webhook replays the stored answer, whatever the settings are now.
-      const known = await loadCall(tenantId.data, callSid.data);
-      if (known) return known.incomingTwiml;
-      const from = contactPhoneSchema.safeParse(call.From);
-      const answer = voiceResponse(dial(setup.forward, {
-        timeout: setup.ringSeconds,
-        ...(setup.enabled ? { action: url(tenantId.data, "/dial") } : {}),
+    async incoming(tenant: string, call: VoiceIncoming) {
+      const ids = parseIds(tenant, call.CallSid);
+      if (!ids) return voiceResponse(hangup());
+      const setup = await loadSetup(ids.tenantId);
+      if (!setup || setup.phone_number !== call.To) return voiceResponse(hangup());
+      const known = await loadCall(ids.tenantId, ids.callSid);
+      if (known) return known.incoming_twiml;
+      const from = C.contactPhoneSchema.safeParse(call.From);
+      const answer = voiceResponse(dial(setup.forward_to_e164, {
+        timeout: setup.ring_seconds, ...(setup.textback_enabled ? { action: url(ids.tenantId, "/dial") } : {}),
       }));
       try {
-        await run(tenantId.data)(command(tenantId.data, callSid.data, "call", VOICE_CALL_RECORD_ACTION, {
-          step: "incoming", callSid: callSid.data, from: from.success ? from.data : null, to: setup.phone, twiml: answer,
-        }));
-      } catch (error) {
-        // A concurrent twin stored its answer first: replay that one.
-        if (!(error instanceof IdempotencyConflict)) throw error;
-        const stored = await loadCall(tenantId.data, callSid.data);
-        if (stored) return stored.incomingTwiml;
+        await step(ids, "call", C.VOICE_CALL_RECORD_ACTION, {
+          step: "incoming", callSid: ids.callSid, from: from.success ? from.data : null, to: setup.phone_number, twiml: answer,
+        });
+      } catch (err) {
+        if (!(err instanceof C.IdempotencyConflict)) throw err;
+        return (await loadCall(ids.tenantId, ids.callSid))?.incoming_twiml ?? answer;
       }
       return answer;
     },
-
-    /** T-11, T-14: the dial leg ended; decide once whether to offer the text and open the mailbox. */
-    async dial(tenant: string, input: { readonly CallSid: string; readonly DialCallStatus: string }): Promise<string> {
-      const tenantId = uuidSchema.safeParse(tenant);
-      const callSid = callSidSchema.safeParse(input.CallSid);
-      const status = dialStatusSchema.safeParse(input.DialCallStatus);
-      if (!tenantId.success || !callSid.success || !status.success) return voiceResponse(hangup());
-      // T-14: one callback at a time per call, across instances, so the limits are charged once and a
-      // twin waits for the stored decision. The lock lives in this transaction; the work uses its own.
-      return deps.db.tenant(tenantId.data, async (lock) => {
-      await lock.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`voice-dial:${tenantId.data}:${callSid.data}`]);
-      let call = await loadCall(tenantId.data, callSid.data);
-      if (!call) return voiceResponse(hangup());
-      // A repeated callback answers from the stored decision and charges nothing again.
-      if (call.dialStatus !== null) return answerFor(tenantId.data, call);
-
-      const setup = (await loadSetup(tenantId.data))!;
-      const decided = await decide(tenantId.data, call, setup, status.data);
-      try {
-        await run(tenantId.data)(command(tenantId.data, callSid.data, "dial", VOICE_CALL_RECORD_ACTION, {
-          step: "dial", callSid: callSid.data, dialStatus: status.data, offered: decided.offered,
-          offerReason: decided.reason, mailboxOpen: decided.mailboxOpen, disclosureVersion: decided.version,
-        }));
-      } catch (error) {
-        // A concurrent twin decided first (its payload differed): answer from what it stored.
-        if (!(error instanceof IdempotencyConflict)) throw error;
-      }
-      call = await loadCall(tenantId.data, callSid.data);
-      return call ? answerFor(tenantId.data, call) : voiceResponse(hangup());
+    async dial(tenant: string, input: { readonly CallSid: string; readonly DialCallStatus: string }) {
+      const ids = parseIds(tenant, input.CallSid), status = C.dialStatusSchema.safeParse(input.DialCallStatus);
+      if (!ids || !status.success) return voiceResponse(hangup());
+      // T-14: serialize per-call dial callbacks across instances so limits are charged once.
+      return deps.db.tenant(ids.tenantId, async (lock) => {
+        await lock.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`voice-dial:${ids.tenantId}:${ids.callSid}`]);
+        let call = await loadCall(ids.tenantId, ids.callSid);
+        if (!call) return voiceResponse(hangup());
+        if (call.dial_status !== null) return answerFor(ids.tenantId, call);
+        const d = await decide(ids.tenantId, call, (await loadSetup(ids.tenantId))!, status.data);
+        try {
+          await step(ids, "dial", C.VOICE_CALL_RECORD_ACTION, {
+            step: "dial", callSid: ids.callSid, dialStatus: status.data, offered: d.offered,
+            offerReason: d.reason, mailboxOpen: d.mailboxOpen, disclosureVersion: d.version,
+          });
+        } catch (err) { if (!(err instanceof C.IdempotencyConflict)) throw err; }
+        call = await loadCall(ids.tenantId, ids.callSid);
+        return call ? answerFor(ids.tenantId, call) : voiceResponse(hangup());
       });
     },
-
-    /** T-12: the caller pressed a key. Only `1` on an offered call opts in. */
-    async gather(tenant: string, input: { readonly CallSid: string; readonly Digits: string | undefined }, version: string | undefined): Promise<string> {
-      const tenantId = uuidSchema.safeParse(tenant);
-      const callSid = callSidSchema.safeParse(input.CallSid);
-      if (!tenantId.success || !callSid.success) return voiceResponse(hangup());
-      const call = await loadCall(tenantId.data, callSid.data);
-      if (!call || call.mailboxOpen !== true) return voiceResponse(hangup());
-      const signedVersion = voiceDisclosureVersionSchema.safeParse(version);
-      if (input.Digits === "1" && call.offered === true && call.from !== null && signedVersion.success
-        && call.disclosureVersion === signedVersion.data) {
+    async gather(
+      tenant: string, input: { readonly CallSid: string; readonly Digits: string | undefined }, version: string | undefined,
+    ) {
+      const ids = parseIds(tenant, input.CallSid);
+      if (!ids) return voiceResponse(hangup());
+      const call = await loadCall(ids.tenantId, ids.callSid);
+      if (!call || call.mailbox_open !== true) return voiceResponse(hangup());
+      const signed = C.voiceDisclosureVersionSchema.safeParse(version);
+      if (input.Digits === "1" && call.offered === true && call.from_e164 !== null && signed.success
+        && call.disclosure_version === signed.data) {
         try {
-          const output = await run(tenantId.data)(command(tenantId.data, callSid.data, "optin", VOICE_TEXTBACK_OPTIN_ACTION, {
-            callSid: callSid.data,
-            contactId: derivedId(tenantId.data, callSid.data, "contact"),
-            messageId: derivedId(tenantId.data, callSid.data, "message"),
-            disclosureVersion: signedVersion.data,
-          }));
-          // Only now, with the opt-in committed, may the caller hear that a text is coming (T-10).
-          if (parseOrFail(voiceOptinResultSchema, output.result).outcome === "requested")
-            return voiceResponse(say(TEXT_ON_ITS_WAY), ...voicemail(tenantId.data));
-        } catch (error) {
-          // A refusal (changed wording, no booking link) sends nothing; database errors still propagate.
-          refusal(error);
-        }
+          const out = await step(ids, "optin", C.VOICE_TEXTBACK_OPTIN_ACTION, {
+            callSid: ids.callSid, contactId: derivedId(ids.tenantId, ids.callSid, "contact"),
+            messageId: derivedId(ids.tenantId, ids.callSid, "message"), disclosureVersion: signed.data,
+          });
+          if (parseOrFail(C.voiceOptinResultSchema, out.result).outcome === "requested")
+            return voiceResponse(say(TEXT_ON_ITS_WAY), ...voicemail(ids.tenantId));
+        } catch (err) { refusal(err); }
       }
-      // No press, another key, a denial or a refusal: nothing is written and nothing is sent.
-      return voiceResponse(...voicemail(tenantId.data));
+      return voiceResponse(...voicemail(ids.tenantId));
     },
-
-    /** T-13: `step=done` is the Record action (hang up); otherwise the status callback files the voicemail. */
     async recording(tenant: string, input: {
       readonly CallSid: string; readonly RecordingSid?: string | undefined; readonly RecordingStatus?: string | undefined;
       readonly RecordingDuration?: string | undefined;
-    }, step: string | undefined): Promise<string> {
-      if (step === "done") return voiceResponse(hangup());
-      const tenantId = uuidSchema.safeParse(tenant);
-      const callSid = callSidSchema.safeParse(input.CallSid);
-      const recordingSid = recordingSidSchema.safeParse(input.RecordingSid);
+    }, st: string | undefined) {
+      if (st === "done") return voiceResponse(hangup());
+      const ids = parseIds(tenant, input.CallSid), rec = C.recordingSidSchema.safeParse(input.RecordingSid);
       const seconds = /^[0-9]{1,6}$/.test(input.RecordingDuration ?? "") ? Number(input.RecordingDuration) : 0;
-      if (!tenantId.success || !callSid.success || !recordingSid.success || input.RecordingStatus !== "completed" || seconds < 1)
-        return voiceResponse();
+      if (!ids || !rec.success || input.RecordingStatus !== "completed" || seconds < 1) return voiceResponse();
       try {
-        const output = await run(tenantId.data)(command(tenantId.data, callSid.data, "voicemail", VOICE_VOICEMAIL_RECORD_ACTION, {
-          callSid: callSid.data,
-          voicemailId: derivedId(tenantId.data, callSid.data, "voicemail"),
-          recordingSid: recordingSid.data,
-          durationSeconds: Math.min(seconds, 600),
-        }));
-        parseOrFail(voiceVoicemailResultSchema, output.result);
-      } catch (error) {
-        // A call with no open mailbox, an unknown call or a second recording for one call changes nothing.
-        refusal(error);
-      }
+        const out = await step(ids, "voicemail", C.VOICE_VOICEMAIL_RECORD_ACTION, {
+          callSid: ids.callSid, voicemailId: derivedId(ids.tenantId, ids.callSid, "voicemail"),
+          recordingSid: rec.data, durationSeconds: Math.min(seconds, 600),
+        });
+        parseOrFail(C.voiceVoicemailResultSchema, out.result);
+      } catch (err) { refusal(err); }
       return voiceResponse();
     },
   };
-
-  /** T-11, T-14: the decision for a call whose dial leg just ended. Limits are charged here, once. */
-  async function decide(tenantId: string, call: Call, setup: Setup, status: DialStatus): Promise<{
-    offered: boolean; reason: OfferReason; mailboxOpen: boolean; version: string | null;
-  }> {
-    const no = (reason: OfferReason, mailboxOpen = false) => ({ offered: false, reason, mailboxOpen, version: null });
-    if (status === "completed") return no("answered");
-    if (status === "canceled") return no("canceled");
-    if (!(MISSED_DIAL_STATUSES as readonly string[]).includes(status) || !setup.enabled) return no("disabled");
-    const who = call.from ?? "withheld";
-    // T-14: the mailbox first. A full mailbox or a limiter that cannot answer ends the call politely.
-    const mailbox = await charge([
-      { key: `voice-mail:${tenantId}:${who}`, rule: VOICE_LIMITS.voicemailPerCaller },
-      { key: `voice-mail-tenant:${tenantId}`, rule: VOICE_LIMITS.voicemailPerTenant },
-    ]);
-    if (mailbox === "refused") return no("mailbox_full");
-    if (mailbox === "unavailable") return no("limiter_unavailable");
-    if (call.from === null) return no("no_caller_number", true);
-    if (setup.bookingUrl === null || setup.disclosureVersion === null) return no("disabled", true);
-    const blocked = await smsBlocked(tenantId, call.from);
-    if (blocked !== null) return no(blocked, true);
-    const offer = await charge([
-      { key: `voice-offer:${tenantId}:${call.from}`, rule: VOICE_LIMITS.offerPerCaller },
-      { key: `voice-offer-tenant:${tenantId}`, rule: VOICE_LIMITS.offerPerTenant },
-    ]);
-    if (offer === "refused") return no("limit", true);
-    if (offer === "unavailable") return no("limiter_unavailable");
-    return { offered: true, reason: "offered", mailboxOpen: true, version: setup.disclosureVersion };
-  }
 }
 export type VoiceSession = ReturnType<typeof createVoiceSession>;

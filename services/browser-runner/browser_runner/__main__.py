@@ -1,13 +1,7 @@
-"""`python3 -m browser_runner`: validates the settings, then stops.
-
-The Browser Use executor is not part of this slice, so there is nothing to serve yet. Starting the
-module checks the environment the pilot Mac must have (BT-2) and prints one line.
-"""
+"""Config-only entrypoint until the Browser Use executor ships (validates BT-2 env)."""
 import os
 import sys
-
 from .config import ConfigError, load_config
-
 
 def main() -> int:
     try:
@@ -17,7 +11,6 @@ def main() -> int:
         return 2
     print(f"browser-runner settings are valid for {config.api_url}; no executor is installed yet")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

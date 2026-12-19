@@ -1,95 +1,49 @@
 import { randomUUID } from "node:crypto";
 import { assertRuntimeLogin, checkDatabase, createRuntimePool, createScopedDatabase } from "@zs/db";
-import { createGoogleClient, createHttpConnectorPort, createHttpShopifyPort, createKindSiteCompiler, createMemorySiteStore, createSessionCheckFromConfig, createStripeClient, createStripePlansClient, plainSiteCompiler, type EnrichmentConfigInput, type SiteCompiler } from "@zs/core";
-import { createApp, DEFAULT_RATE_LIMITS, type PublicIntakeConfig, type RateLimits, type UnsubscribeConfig } from "./app.js";
-import { createPostgresRateLimiter } from "./public/postgres-limiter.js";
+import {
+  createGoogleClient, createHttpConnectorPort, createHttpShopifyPort, createKindSiteCompiler, createMemorySiteStore,
+  createSessionCheckFromConfig, createStripeClient, createStripePlansClient, plainSiteCompiler,
+  type EnrichmentConfigInput, type SiteCompiler,
+} from "@zs/core";
+import { createApp, DEFAULT_RATE_LIMITS, type RateLimits } from "./app.js";
 import { createVerifierFromConfig } from "./auth.js";
 import type { ServerEnv } from "./config.js";
 import { createIntakeFileStore } from "./intake-sweep/store.js";
+import { createPostgresRateLimiter } from "./public/postgres-limiter.js";
 import { createR2SiteStore } from "./sites/r2-s3.js";
 
-/**
- * Builds the runtime pool and the app from a parsed environment, for the Node server
- * (main.ts) and the Vercel function (vercel.ts). Returns only after the pool's login passes
- * assertRuntimeLogin, so a misconfigured DATABASE_URL never serves a request.
- */
-export async function createServer(env: ServerEnv, clock: { now(): Date }, options: {
-  /** Replaces the compiler SITE_COMPILER names, such as an adapter over @mish/publisher. */
-  readonly siteCompiler?: SiteCompiler;
-  /** enrichment.md E-5: the service gates and prices the enrichment routes use. */
-  readonly enrichment?: EnrichmentConfigInput;
-} = {}) {
+/** Builds the runtime pool (assertRuntimeLogin-verified) and Hono app for main.ts and vercel.ts. */
+export async function createServer(
+  env: ServerEnv, clock: { now(): Date },
+  options: { readonly siteCompiler?: SiteCompiler; readonly enrichment?: EnrichmentConfigInput } = {},
+) {
   const pool = createRuntimePool({
-    connectionString: env.databaseUrl,
-    max: env.databasePoolMax,
-    connectionTimeoutMs: env.connectTimeoutMs,
-    applicationName: "zs-api",
+    connectionString: env.databaseUrl, max: env.databasePoolMax, connectionTimeoutMs: env.connectTimeoutMs, applicationName: "zs-api",
     ...(env.databaseCaCert === undefined ? {} : { ssl: { ca: env.databaseCaCert, rejectUnauthorized: true } }),
-    // A lost idle connection is logged and replaced; it must not end the process.
     onError: ({ code, message }) => console.error("Database pool error", code ?? "", message),
   });
-  await assertRuntimeLogin(pool).catch(async (error: unknown) => {
-    await pool.end();
-    throw error;
-  });
-  const db = createScopedDatabase(pool, {
-    // Hosted, the runtime URL is Supavisor's transaction pooler (port 6543), where a
-    // backend cancel could stop another request's statement. Never "backend" here.
-    cancel: "none",
-    // A failed reset discards the connection; say so, since a pattern of them means trouble.
-    onResetFailure: (error) => console.error("Session reset failed; connection discarded", error),
-  });
+  await assertRuntimeLogin(pool).catch(async (error: unknown) => { await pool.end(); throw error; });
+  // cancel: "none" is required behind Supavisor transaction pooling (port 6543).
+  const db = createScopedDatabase(pool, { cancel: "none", onResetFailure: (e) => console.error("Session reset failed; connection discarded", e) });
   const limits = (overrides: Readonly<Record<string, number>>): Partial<RateLimits> =>
-    Object.fromEntries(Object.entries(overrides).map(([name, limit]) =>
-      [name, { ...DEFAULT_RATE_LIMITS[name as keyof RateLimits], limit }]));
-  // P-10: one limiter shared by every instance on this database, for the booking and the
-  // unsubscribe routes (their bucket names do not overlap). "memory" (loopback only) leaves each
-  // route group its own per-process limiter.
+    Object.fromEntries(Object.entries(overrides).map(([k, limit]) => [k, { ...DEFAULT_RATE_LIMITS[k as keyof RateLimits], limit }]));
   const shared = env.rateLimitStore === "postgres" ? { limiter: createPostgresRateLimiter(db, clock) } : {};
-  const publicIntake: PublicIntakeConfig | undefined = env.publicIntake === null ? undefined : {
-    keySecrets: env.publicIntake.keySecrets,
-    publicBaseUrl: env.publicIntake.publicBaseUrl,
-    clientIp: env.publicIntake.clientIp,
-    limits: limits(env.publicIntake.limitOverrides),
-    ...shared,
-  };
-  const unsubscribe: UnsubscribeConfig | undefined = env.unsubscribe === null ? undefined : {
-    tokenSecrets: env.unsubscribe.tokenSecrets,
-    clientIp: env.unsubscribe.clientIp,
-    limits: limits(env.unsubscribe.limitOverrides),
-    ...shared,
-  };
   const sites = env.sites === null ? undefined : {
-    store: env.sites.store.kind === "memory"
-      ? createMemorySiteStore()
-      : createR2SiteStore(env.sites.store, { fetch: globalThis.fetch, clock }),
-    // H-17: one compiler per server that dispatches on `spec.kind`. The option fills the untagged (publisher) slot;
-    // without it an untagged spec is a 400. The `linkpage` slot stays empty until its adapter lands.
-    compiler: createKindSiteCompiler({
-      plain: plainSiteCompiler,
-      ...(options.siteCompiler === undefined ? {} : { publisher: options.siteCompiler }),
-    }),
+    store: env.sites.store.kind === "memory" ? createMemorySiteStore() : createR2SiteStore(env.sites.store, { fetch: globalThis.fetch, clock }),
+    compiler: createKindSiteCompiler({ plain: plainSiteCompiler, ...(options.siteCompiler === undefined ? {} : { publisher: options.siteCompiler }) }),
   };
-  // image-port.md IM-21: images share the site store (parseServerEnv requires SITES_STORE); the
-  // API only queues jobs, so it holds no vendor port. The image worker calls the vendor.
-  const images = env.images === null || sites === undefined ? undefined : { store: sites.store, config: env.images.config };
-  // document-intake.md DL-3, DL-16: the PDFs share the site store's bucket (parseServerEnv requires SITES_STORE), at
-  // t/<tenant>/intake/<job>/<sha256>.pdf, where the workers project's 30-day sweep deletes them.
-  const documentIntake = env.documentIntake === null || sites === undefined ? undefined
-    : { store: createIntakeFileStore(sites.store), workerToken: env.documentIntake.workerToken };
+  const connPort = env.connections && { workerUrl: env.connections.workerUrl, env: env.connections.env, secrets: { current: env.connections.internalSecret }, clock };
   const app = createApp({
-    verifier: createVerifierFromConfig(env.jwt, clock),
-    sessionCheck: createSessionCheckFromConfig(env.sessionCheck, { db, clock }),
-    clock,
-    db,
-    generateId: randomUUID,
+    verifier: createVerifierFromConfig(env.jwt, clock), sessionCheck: createSessionCheckFromConfig(env.sessionCheck, { db, clock }),
+    clock, db, generateId: randomUUID, config: { allowedOrigins: env.allowedOrigins, requestTimeoutMs: env.requestTimeoutMs },
     ...(options.enrichment === undefined ? {} : { enrichment: options.enrichment }),
-    config: { allowedOrigins: env.allowedOrigins, requestTimeoutMs: env.requestTimeoutMs },
-    ...(publicIntake === undefined ? {} : { publicIntake }),
+    ...(env.publicIntake === null ? {} : { publicIntake: { ...env.publicIntake, limits: limits(env.publicIntake.limitOverrides), ...shared } }),
     ...(sites === undefined ? {} : { sites }),
-    ...(images === undefined ? {} : { images }),
-    ...(documentIntake === undefined ? {} : { documentIntake }),
-    ...(unsubscribe === undefined ? {} : { unsubscribe }),
+    ...(env.images === null || sites === undefined ? {} : { images: { store: sites.store, config: env.images.config } }),
+    ...(env.documentIntake === null || sites === undefined ? {} : {
+      documentIntake: { store: createIntakeFileStore(sites.store), workerToken: env.documentIntake.workerToken },
+    }),
+    ...(env.unsubscribe === null ? {} : { unsubscribe: { ...env.unsubscribe, limits: limits(env.unsubscribe.limitOverrides), ...shared } }),
     ...(env.signInLimiterSecrets === null ? {} : { signInLimit: { secrets: env.signInLimiterSecrets, ...shared } }),
     ...(env.resendWebhook === null ? {} : {
       resendWebhook: {
@@ -103,18 +57,20 @@ export async function createServer(env: ServerEnv, clock: { now(): Date }, optio
     ...(env.resendInboundWebhook === null ? {} : {
       resendInboundWebhook: {
         ...env.resendInboundWebhook,
-        // IE-4, IE-17: IDs and reasons only, never an address, subject or body. Cron alerts on these lines are a follow-up.
+        // IE-4, IE-17: IDs and reasons only (never address, subject, or body).
         report: ({ id, emailId, outcome }) => {
           if (!outcome.handled) {
             console.warn("Resend inbound email not received", {
               id, emailId, reason: outcome.reason,
-              ...("receivedForUnrouted" in outcome && outcome.receivedForUnrouted > 0 ? { receivedForUnrouted: outcome.receivedForUnrouted } : {}),
+              ...("receivedForUnrouted" in outcome && outcome.receivedForUnrouted > 0
+                ? { receivedForUnrouted: outcome.receivedForUnrouted } : {}),
             });
-          }
-          else {
-            const over = outcome.tenants.filter((tenant) => tenant.outcome === "over_admission").map((tenant) => tenant.tenantId);
-            if (over.length > 0) console.warn("Resend inbound email over admission", { id, emailId, reason: "over_admission", tenantIds: over });
-            if (outcome.receivedForUnrouted > 0) console.warn("Resend inbound email received_for unrouted", { id, emailId, receivedForUnrouted: outcome.receivedForUnrouted });
+          } else {
+            const over = outcome.tenants.filter((t) => t.outcome === "over_admission").map((t) => t.tenantId);
+            if (over.length > 0)
+              console.warn("Resend inbound email over admission", { id, emailId, reason: "over_admission", tenantIds: over });
+            if (outcome.receivedForUnrouted > 0)
+              console.warn("Resend inbound email received_for unrouted", { id, emailId, receivedForUnrouted: outcome.receivedForUnrouted });
           }
         },
       },
@@ -132,52 +88,31 @@ export async function createServer(env: ServerEnv, clock: { now(): Date }, optio
     ...(env.shopifyAppHandle === null ? {} : { shopifyAppHandle: env.shopifyAppHandle }),
     ...(env.google === null ? {} : {
       googleCalendar: {
-        google: createGoogleClient({ config: env.google.client }),
-        stateSecrets: env.google.stateSecrets,
-        tokenPublicKey: env.google.tokenPublicKey,
-        returnUrl: env.google.returnUrl,
-        channelSecret: env.google.channelSecret,
-        report: (event) => {
-          // A forged state or a refused grant may need an operator; the rest are routine.
-          if (event.route === "callback" && !["connected", "staged", "denied"].includes(event.outcome)) console.warn("Google OAuth callback", event);
-        },
+        google: createGoogleClient({ config: env.google.client }), stateSecrets: env.google.stateSecrets,
+        tokenPublicKey: env.google.tokenPublicKey, returnUrl: env.google.returnUrl, channelSecret: env.google.channelSecret,
+        report: (e) => { if (e.route === "callback" && !["connected", "staged", "denied"].includes(e.outcome)) console.warn("Google OAuth callback", e); },
       },
     }),
-    ...(env.connections === null ? {} : {
+    ...(env.connections === null || connPort === null ? {} : {
       connections: {
-        connector: createHttpConnectorPort({
-          workerUrl: env.connections.workerUrl,
-          env: env.connections.env,
-          secrets: { current: env.connections.internalSecret },
-          clock,
-        }),
-        shopify: createHttpShopifyPort({
-          workerUrl: env.connections.workerUrl,
-          env: env.connections.env,
-          secrets: { current: env.connections.internalSecret },
-          clock,
-        }),
-        ...(env.publicIntake === null ? {} : { clientIp: env.publicIntake.clientIp }),
-        stateSecrets: env.connections.stateSecrets,
-        returnUrl: env.connections.returnUrl,
-        embeddedAddressSecret: env.connections.embeddedAddressSecret,
-        // C-4: a refund that failed or hit its cap needs an operator's eye; a made refund is routine.
-        reportQuota: (event) => {
-          if (event.outcome === "failed" || event.outcome === "capped" || event.outcome === "commit_unknown") console.warn("Connections connect refund", event);
+        connector: createHttpConnectorPort(connPort), shopify: createHttpShopifyPort(connPort),
+        ...(env.publicIntake === null ? {} : { clientIp: env.publicIntake.clientIp }), stateSecrets: env.connections.stateSecrets,
+        returnUrl: env.connections.returnUrl, embeddedAddressSecret: env.connections.embeddedAddressSecret,
+        reportQuota: (e) => {
+          if (["failed", "capped", "commit_unknown"].includes(e.outcome)) console.warn("Connections connect refund", e);
         },
-        report: (event) => {
-          // A refused callback may need an operator; the routine outcomes are not logged.
-          if (event.outcome.startsWith("error:") && !["error:browser_mismatch", "error:rate_limited"].includes(event.outcome)) console.warn("Connections callback", event);
+        report: (e) => {
+          if (e.outcome.startsWith("error:") && !["error:browser_mismatch", "error:rate_limited"].includes(e.outcome))
+            console.warn("Connections callback", e);
         },
       },
     }),
     ...(env.twilioWebhook === null ? {} : {
       twilioWebhook: {
-        ...env.twilioWebhook,
-        ...shared,
-        report: (event) => {
-          if (!event.outcome.handled && event.outcome.reason !== "not_a_keyword")
-            console.warn("Twilio webhook not applied", { kind: event.kind, messageSid: event.messageSid, reason: event.outcome.reason });
+        ...env.twilioWebhook, ...shared,
+        report: (e) => {
+          if (!e.outcome.handled && e.outcome.reason !== "not_a_keyword")
+            console.warn("Twilio webhook not applied", { kind: e.kind, messageSid: e.messageSid, reason: e.outcome.reason });
         },
       },
     }),
@@ -185,8 +120,7 @@ export async function createServer(env: ServerEnv, clock: { now(): Date }, optio
     ...(env.activepieces === null ? {} : {
       activepieces: { keySecrets: env.activepieces.keySecrets, urlPolicy: { allowLoopback: env.activepieces.allowLoopback } },
     }),
-    onError: (error) => console.error("Unhandled API error", error),
-    ready: () => checkDatabase(pool),
+    onError: (error) => console.error("Unhandled API error", error), ready: () => checkDatabase(pool),
   });
   return { app, pool };
 }

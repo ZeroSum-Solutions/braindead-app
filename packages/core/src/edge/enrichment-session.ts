@@ -1,114 +1,65 @@
-// Member-facing enrichment edge (enrichment.md E-4, E-6, E-7, E-17). Writes go through the shared
-// dispatcher as the member; the config travels as dispatch config, never in a stored payload.
-import {
-  blockEnrichmentRequestSchema,
-  contactEnrichmentSchema,
-  enrichmentProposalListSchema,
-  createEnrichmentRequestSchema,
-  enrichmentRequestOutputSchema,
-  enrichmentRequestRecordSchema,
-  ENRICHMENT_REQUEST_TARGET,
-  idempotencyKeySchema,
-  NotFound,
-  profileOutputSchema,
-  roleCan,
-  TenantDenied,
-  uuidSchema,
-  type ContactEnrichment,
-  type EnrichmentProposalList,
-  type EnrichmentRequestOutput,
-  type EnrichmentRequestRecord,
-  type ProfileOutput,
-} from "@zs/contracts";
+// Member-facing enrichment edge (enrichment.md E-4, E-6, E-7, E-17).
+import * as C from "@zs/contracts";
 import { readClock } from "../booking/slots.js";
 import type { EnrichmentConfigInput } from "../enrichment/config.js";
 import {
-  ENRICHMENT_BLOCK_ACTION,
-  ENRICHMENT_REQUEST_ACTION,
-  ENRICHMENT_UNBLOCK_ACTION,
-  REGION_ATTEST_ACTION,
+  ENRICHMENT_BLOCK_ACTION, ENRICHMENT_REQUEST_ACTION, ENRICHMENT_UNBLOCK_ACTION, REGION_ATTEST_ACTION,
 } from "../enrichment/handlers.js";
 import { getContactEnrichment, getEnrichmentRequest, listEnrichmentProposals } from "../enrichment/reads.js";
 import { requireMember } from "../members/access.js";
+import { directCommand, mustFind, parsePrincipal, toJson } from "./dispatch-util.js";
 import { derivedId } from "./ids.js";
 import { directDispatch, memberAuthorize, parseInput, type EdgeDependencies, type Principal } from "./session.js";
 
-/** E-5: the actor the worker files approvals under; it is no member and holds no permission. */
+/** E-5: worker actor for filing enrichment approvals (no member, no permission). */
 export const enrichmentActorId = (tenantId: string): string => derivedId(tenantId, "enrichment", "actor");
-
-export function createEnrichmentSession(deps: EdgeDependencies, principal: Principal, enrichment: EnrichmentConfigInput | undefined) {
-  const tenantId = uuidSchema.parse(principal.tenantId);
-  const actorId = uuidSchema.parse(principal.actorId);
+export function createEnrichmentSession(
+  deps: EdgeDependencies, principal: Principal, enrichment: EnrichmentConfigInput | undefined,
+) {
+  const { tenantId, actorId } = parsePrincipal(principal), now = () => new Date(readClock(deps.clock));
   const run = directDispatch(deps, tenantId, actorId, memberAuthorize(tenantId, actorId), enrichment ? { enrichment } : {});
-  const envelope = (rawKey: unknown, type: string, targetId: string) => {
-    const idempotencyKey = parseInput(idempotencyKeySchema, rawKey, "Idempotency-Key");
-    return {
-      target: { tenantId, type, id: targetId },
-      approvalReference: { tenantId, id: derivedId(tenantId, idempotencyKey, "approval") },
-      idempotencyKey,
-    };
-  };
-  /** E-17: a read needs `enrich` or `customers`. */
-  const readEnrichment = <T>(work: Parameters<typeof deps.db.tenant<T>>[1]) =>
-    deps.db.tenant(tenantId, async (tx) => {
-      const access = await requireMember(tx, tenantId, actorId, null);
-      if (!roleCan(access.role, "enrich") && !roleCan(access.role, "customers")) throw new TenantDenied();
-      return work(tx);
-    });
-  const contactId = (raw: unknown) => parseInput(uuidSchema, raw, "contact ID");
-
+  const idOf = (raw: unknown, what: string) => parseInput(C.uuidSchema, raw, what);
+  const write = async <T>(
+    rawKey: unknown, action: string, type: string, id: string, payload: unknown, schema: Parameters<typeof parseInput<T>>[0],
+  ) => parseInput(schema, await run(directCommand(
+    tenantId, parseInput(C.idempotencyKeySchema, rawKey, "Idempotency-Key"), action, type, id, toJson(payload))), "result");
+  /** E-17: reads require `enrich` or `customers`. */
+  const readE = <T>(work: Parameters<typeof deps.db.tenant<T>>[1]) => deps.db.tenant(tenantId, async (tx) => {
+    const a = await requireMember(tx, tenantId, actorId, null);
+    if (!C.roleCan(a.role, "enrich") && !C.roleCan(a.role, "customers")) throw new C.TenantDenied();
+    return work(tx);
+  });
   return {
-    /** E-4: the request ID derives from the key, so a retry replays the stored answer. */
-    async requestEnrichment(body: unknown, key: unknown): Promise<EnrichmentRequestOutput> {
-      const request = parseInput(createEnrichmentRequestSchema, body);
-      const idempotencyKey = parseInput(idempotencyKeySchema, key, "Idempotency-Key");
-      const requestId = derivedId(tenantId, idempotencyKey, ENRICHMENT_REQUEST_TARGET);
-      return parseInput(enrichmentRequestOutputSchema, await run({
-        actionType: ENRICHMENT_REQUEST_ACTION,
-        ...envelope(idempotencyKey, ENRICHMENT_REQUEST_TARGET, requestId),
-        payload: { requestId, op: request.op, contactId: request.contactId },
-      }), "result");
+    async requestEnrichment(body: unknown, key: unknown) {
+      const req = parseInput(C.createEnrichmentRequestSchema, body);
+      const k = parseInput(C.idempotencyKeySchema, key, "Idempotency-Key");
+      const requestId = derivedId(tenantId, k, C.ENRICHMENT_REQUEST_TARGET);
+      return write(k, ENRICHMENT_REQUEST_ACTION, C.ENRICHMENT_REQUEST_TARGET, requestId,
+        { requestId, op: req.op, contactId: req.contactId }, C.enrichmentRequestOutputSchema);
     },
-    async getRequest(rawId: unknown): Promise<EnrichmentRequestRecord> {
-      const id = parseInput(uuidSchema, rawId, "request ID");
-      const found = await readEnrichment((tx) => getEnrichmentRequest(tx, tenantId, id));
-      if (!found) throw new NotFound();
-      return parseInput(enrichmentRequestRecordSchema, found, "result");
+    getRequest: async (rawId: unknown) => {
+      const id = idOf(rawId, "request ID");
+      return parseInput(C.enrichmentRequestRecordSchema,
+        mustFind(await readE((tx) => getEnrichmentRequest(tx, tenantId, id))), "result");
     },
-    async getContactEnrichment(rawId: unknown): Promise<ContactEnrichment> {
-      const id = contactId(rawId);
-      const now = new Date(readClock(deps.clock));
-      const found = await readEnrichment((tx) => getContactEnrichment(tx, tenantId, id, now));
-      if (!found) throw new NotFound();
-      return parseInput(contactEnrichmentSchema, found, "result");
+    getContactEnrichment: async (rawId: unknown) => {
+      const id = idOf(rawId, "contact ID");
+      return parseInput(C.contactEnrichmentSchema,
+        mustFind(await readE((tx) => getContactEnrichment(tx, tenantId, id, now()))), "result");
     },
-    /** E-14: the pending proposals, each with the current and the found value. */
-    async listProposals(): Promise<EnrichmentProposalList> {
-      const now = new Date(readClock(deps.clock));
-      const items = await readEnrichment((tx) => listEnrichmentProposals(tx, tenantId, actorId, now));
-      return parseInput(enrichmentProposalListSchema, { items }, "result");
+    listProposals: async () => parseInput(C.enrichmentProposalListSchema,
+      { items: await readE((tx) => listEnrichmentProposals(tx, tenantId, actorId, now())) }, "result"),
+    block: (rawId: unknown, body: unknown, key: unknown) => {
+      const id = idOf(rawId, "contact ID"), { reason } = parseInput(C.blockEnrichmentRequestSchema, body);
+      return write(key, ENRICHMENT_BLOCK_ACTION, "contact", id, { contactId: id, reason }, C.profileOutputSchema);
     },
-    /** E-6: staff and owners may stop enrichment of a contact. */
-    async block(rawId: unknown, body: unknown, key: unknown): Promise<ProfileOutput> {
-      const id = contactId(rawId);
-      const request = parseInput(blockEnrichmentRequestSchema, body);
-      return parseInput(profileOutputSchema, await run({
-        actionType: ENRICHMENT_BLOCK_ACTION, ...envelope(key, "contact", id), payload: { contactId: id, reason: request.reason },
-      }), "result");
+    unblock: (rawId: unknown, key: unknown) => {
+      const id = idOf(rawId, "contact ID");
+      return write(key, ENRICHMENT_UNBLOCK_ACTION, "contact", id, { contactId: id }, C.profileOutputSchema);
     },
-    /** E-6: only an owner lifts it. */
-    async unblock(rawId: unknown, key: unknown): Promise<ProfileOutput> {
-      const id = contactId(rawId);
-      return parseInput(profileOutputSchema, await run({
-        actionType: ENRICHMENT_UNBLOCK_ACTION, ...envelope(key, "contact", id), payload: { contactId: id },
-      }), "result");
-    },
-    /** E-7: an owner says this contact is outside the EU and UK. */
-    async attestRegion(rawId: unknown, key: unknown): Promise<ProfileOutput> {
-      const id = contactId(rawId);
-      return parseInput(profileOutputSchema, await run({
-        actionType: REGION_ATTEST_ACTION, ...envelope(key, "contact", id), payload: { contactId: id },
-      }), "result");
+    attestRegion: (rawId: unknown, key: unknown) => {
+      const id = idOf(rawId, "contact ID");
+      return write(key, REGION_ATTEST_ACTION, "contact", id, { contactId: id }, C.profileOutputSchema);
     },
   };
 }

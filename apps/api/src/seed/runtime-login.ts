@@ -1,11 +1,6 @@
+// Local dev only: ensures an unprivileged runtime LOGIN role (member of authenticated only, no role settings).
 import type { Pool } from "pg";
 
-/**
- * Local dev only: make sure the API's runtime LOGIN role exists, is unprivileged and is a
- * member of `authenticated` only, the same rules the test harness applies. Role settings
- * (`ALTER ROLE ... SET`, in any database) are reset, so no stored `role` or `search_path`
- * can change what the runtime login does after it connects.
- */
 export async function ensureRuntimeLogin(admin: Pool, login: string): Promise<void> {
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(login)) throw new Error("Runtime login must be a plain lowercase role name");
   const client = await admin.connect();
@@ -31,10 +26,6 @@ export async function ensureRuntimeLogin(admin: Pool, login: string): Promise<vo
       END IF;
     END $$; GRANT authenticated TO ${login};`);
     await client.query("COMMIT");
-  } catch (error) {
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+  } catch (e) { await client.query("ROLLBACK"); throw e; }
+  finally { client.release(); }
 }

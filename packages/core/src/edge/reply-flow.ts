@@ -1,0 +1,153 @@
+// Inbox reply workflows (inbox-home.md I-5..I-7, approvals.md A-5..A-8, A-16).
+import * as C from "@zs/contracts";
+import type { Transaction, TransactionOptions } from "@zs/db";
+import { readClock } from "../booking/slots.js";
+import {
+  RESUME_REPLY_ACTION, SEND_REPLY_ACTION, currentEmail, destinationChanged, discardReply, draftReply, openSendApproval,
+} from "../inbox/index.js";
+import type { MemberAccess } from "../members/access.js";
+import { loadReply } from "../reads/inbox.js";
+import { keyedEnvelope, toJson } from "./dispatch-util.js";
+import { derivedId } from "./ids.js";
+import { parseInput } from "./session.js";
+
+export interface ReplyFlowHost {
+  readonly tenantId: string; readonly actorId: string; readonly clock: { now(): Date };
+  readonly run: (cmd: C.ActionCommand) => Promise<C.ActionResult>;
+  readonly runApproved: (approvalId: string) => Promise<C.ActionResult>;
+  readonly read: <T>(
+    p: C.Permission | null, work: (tx: Transaction, a: MemberAccess) => Promise<T>, o?: TransactionOptions,
+  ) => Promise<T>;
+}
+const SQL_BOUND = `SELECT a.id FROM actions x JOIN approvals a ON a.tenant_id=x.tenant_id
+  AND a.id::text=lower(x.payload->>'approvalId') WHERE x.tenant_id=$1 AND x.idempotency_key=$2
+  AND x.action_type IN ('approval.approve',$3) AND a.action_type=$4 AND a.target_type='inbox_reply' AND a.target_id=$5`;
+const SQL_REBOUND = `SELECT a.target_id FROM actions x JOIN approvals a ON a.tenant_id=x.tenant_id
+  AND a.id::text=lower(x.payload->>'approvalId') WHERE x.tenant_id=$1
+  AND ((x.idempotency_key=$2 AND x.action_type='approval.request')
+    OR (x.idempotency_key=$3 AND x.action_type='approval.revoke'))
+  AND a.action_type=$4 AND a.target_type='inbox_reply'`;
+const SQL_PREV = `SELECT payload->>'destination' AS destination FROM approvals
+  WHERE tenant_id=$1 AND action_type=$2 AND target_type='inbox_reply' AND target_id=$3
+  ORDER BY requested_at DESC,id DESC LIMIT 1`;
+
+export function createReplyMethods(host: ReplyFlowHost) {
+  const { tenantId, actorId, clock, run, runApproved, read } = host;
+  const ctx = { dispatch: run };
+  const env = <T extends "inbox_reply" | "approval">(k: string, t: T, id?: string) => keyedEnvelope(tenantId, k, t, id);
+  // Reserved `inbox:` prefix prevents callers from pre-claiming step keys.
+  const stepKey = (k: string, step: string) => `inbox:${step}:${derivedId(tenantId, k, step)}`;
+  const propose = async (reply: C.ReplyRecord, key: string) => {
+    const { id, ...rest } = env(key, "approval");
+    const req = C.requestApprovalRequestSchema.parse({
+      action: { actionType: SEND_REPLY_ACTION, target: { type: "inbox_reply", id: reply.id }, payload: { replyId: reply.id } },
+      summary: `Send the reply "${reply.subject}"`,
+    });
+    const out = await run({ actionType: "approval.request", ...rest, payload: { approvalId: id, ...req } });
+    return parseInput(C.approvalOutputSchema, out, "result").result;
+  };
+  const revoke = (staleId: string, key: string, note?: string) => {
+    const { id: _id, ...rest } = env(key, "approval", staleId);
+    return run({ actionType: "approval.revoke", ...rest, payload: toJson({ approvalId: staleId, note }) });
+  };
+  return {
+    async draftReply(body: unknown, key: unknown) {
+      const req = parseInput(C.draftReplyRequestSchema, body);
+      const { id, ...rest } = env(parseInput(C.idempotencyKeySchema, key, "Idempotency-Key"), "inbox_reply");
+      const draft = await draftReply({ actionType: "inbox.reply.draft", ...rest, payload: { replyId: id, ...req } }, ctx);
+      await propose(draft.result, stepKey(rest.idempotencyKey, "propose"));
+      return draft;
+    },
+    /** I-6, A-16: approve open proposal (or re-propose on address change -> 409) and run send. */
+    async approveReply(replyId: unknown, body: unknown, key: unknown) {
+      const id = parseInput(C.uuidSchema, replyId, "reply ID"), req = parseInput(C.approveReplyRequestSchema, body);
+      const k = parseInput(C.idempotencyKeySchema, key, "Idempotency-Key"), now = new Date(readClock(clock));
+      const copyId = env(stepKey(id, "redraft"), "inbox_reply").id;
+      const st = await read("approve", async (tx) => {
+        const reply = await loadReply(tx, tenantId, id);
+        const bound = (await tx.query<{ id: string }>(
+          SQL_BOUND, [tenantId, k, RESUME_REPLY_ACTION, SEND_REPLY_ACTION, id])).rows[0]?.id ?? null;
+        const copy = reply?.status === "failed" && reply.deliveryReason === "destination_changed"
+          ? await loadReply(tx, tenantId, copyId) : null;
+        const copyOpen = copy ? await openSendApproval(tx, tenantId, copyId, now) : null;
+        const current = reply ? await currentEmail(tx, tenantId, reply.contactId) : null;
+        const rebound = (await tx.query<{ target_id: string }>(
+          SQL_REBOUND, [tenantId, stepKey(k, "repropose"), stepKey(k, "rebind"), SEND_REPLY_ACTION],
+        )).rows[0]?.target_id ?? null;
+        const open = await openSendApproval(tx, tenantId, id, now);
+        const previous = open ? null : (await tx.query<{ destination: string | null }>(
+          SQL_PREV, [tenantId, SEND_REPLY_ACTION, id])).rows[0] ?? null;
+        return { reply, open, bound, current, rebound, previous, copy, copyOpen };
+      });
+      const { reply, open, bound, current, rebound, previous, copy, copyOpen } = st;
+      if (!reply) throw new C.TenantDenied();
+      const needsEmail = () => {
+        if (current === null) throw new C.Conflict("The customer has no email address to reply to", { reason: "no_email" });
+      };
+      const repropose = async (target: C.ReplyRecord, sk: string, extra?: { replyId?: string }) => {
+        const fresh = await propose(target, sk);
+        return destinationChanged(fresh.send?.destination ?? null, { ...extra, approvalId: fresh.id });
+      };
+      const rebind = async (staleId: string) =>
+        (await revoke(staleId, stepKey(k, "rebind"), "destination_changed"), repropose(reply, stepKey(k, "repropose")));
+      if (rebound !== null) {
+        if (rebound !== id) throw new C.IdempotencyConflict("This Idempotency-Key was used for another reply");
+        throw await repropose(reply, stepKey(k, "repropose"));
+      }
+      const retry = bound !== null;
+      if (!retry && reply.status === "failed" && reply.deliveryReason === "destination_changed") {
+        if (copy) {
+          if (copyOpen) throw destinationChanged(copyOpen.destination, { replyId: copy.id, approvalId: copyOpen.id });
+          throw await repropose(copy, stepKey(k, "redraft-propose"), { replyId: copy.id });
+        }
+        needsEmail();
+        const { id: _c, ...step } = env(stepKey(id, "redraft"), "inbox_reply");
+        const payload = { replyId: copyId, contactId: reply.contactId, subject: reply.subject, body: reply.body };
+        const drafted = await draftReply({ actionType: "inbox.reply.draft", ...step, payload }, ctx);
+        throw await repropose(drafted.result, stepKey(id, "redraft-propose"), { replyId: drafted.result.id });
+      }
+      if (!retry) {
+        if (reply.status !== "draft")
+          throw new C.Conflict("The reply is no longer a draft", { reason: "not_draft", status: reply.status });
+        needsEmail();
+        if (open?.status === "approved" && open.decidedBy !== actorId)
+          throw new C.Conflict("Another owner approved this reply", { reason: "approved_by_other", approvedBy: open.decidedBy });
+        if (open && open.destination !== current) throw await rebind(open.id);
+        if (!open && previous && previous.destination !== current) throw await repropose(reply, stepKey(k, "repropose"));
+        if (req.destination !== undefined && req.destination !== current) throw destinationChanged(current);
+      }
+      let approvalId = bound ?? open?.id;
+      if (!retry && open?.status === "approved") {
+        const { id: _id, ...rest } = env(k, "inbox_reply", id);
+        await run({ actionType: RESUME_REPLY_ACTION, ...rest, payload: { replyId: id, approvalId: open.id } });
+      } else if (!retry) {
+        if (approvalId === undefined) {
+          const created = await propose(reply, stepKey(k, "propose"));
+          const seen = req.destination !== undefined ? req.destination : current;
+          if ((created.send?.destination ?? null) !== seen)
+            throw destinationChanged(created.send?.destination ?? null, { approvalId: created.id });
+          approvalId = created.id;
+        }
+        const { id: _id, ...rest } = env(k, "approval", approvalId);
+        await run({ actionType: "approval.approve", ...rest, payload: { approvalId } });
+      }
+      try { return parseInput(C.replyOutputSchema, await runApproved(approvalId!), "result"); }
+      catch (err) {
+        if (retry || !(err instanceof C.Conflict) || err.details.reason !== "destination_changed") throw err;
+        throw await rebind(approvalId!);
+      }
+    },
+    async discardReply(replyId: unknown, body: unknown, key: unknown) {
+      const id = parseInput(C.uuidSchema, replyId, "reply ID");
+      parseInput(C.replyStepRequestSchema, body);
+      const { id: _id, ...rest } = env(parseInput(C.idempotencyKeySchema, key, "Idempotency-Key"), "inbox_reply", id);
+      const discarded = await discardReply({ actionType: "inbox.reply.discard", ...rest, payload: { replyId: id } }, ctx);
+      const now = new Date(readClock(clock));
+      const { access, open } = await read("inbox.drafts", async (tx, a) =>
+        ({ access: a, open: await openSendApproval(tx, tenantId, id, now) }));
+      if (open && (C.roleCan(access.role, "approve") || (open.status === "pending" && open.requestedBy === actorId)))
+        await revoke(open.id, stepKey(rest.idempotencyKey, "withdraw"));
+      return discarded;
+    },
+  };
+}

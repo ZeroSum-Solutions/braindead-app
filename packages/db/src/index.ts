@@ -1,12 +1,6 @@
 export {
-  createScopedDatabase,
-  asService,
-  DatabaseUnavailable,
-  type ScopedDatabase,
-  type ScopedDatabaseOptions,
-  type TransactionOptions,
-  type Transaction,
-  type TransactionLimits,
+  createScopedDatabase, asService, DatabaseUnavailable,
+  type ScopedDatabase, type ScopedDatabaseOptions, type TransactionOptions, type Transaction, type TransactionLimits,
 } from "./scoped.js";
 export { migrate, type MigrateOptions, type MigrationRecord } from "./migrate.js";
 export * from "./schema/index.js";

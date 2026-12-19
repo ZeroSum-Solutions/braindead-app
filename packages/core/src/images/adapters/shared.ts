@@ -1,71 +1,85 @@
-// Shared parts of the hosted image adapters (image-port.md IM-6, IM-17..IM-19). Each vendor call
-// goes through `vendorFetch`: HTTPS only, to a fixed host list, and never follows a redirect. The
-// output is built here from the vendor's cut-out and background, so a vendor never decides the
-// product's pixels (IM-9); the worker then checks it again.
-import { IMAGE_PRESETS, ValidationFailed, type ImagePreset } from "@zs/contracts";
+// IM-6, IM-9, IM-17..IM-21: shared fetch, bounds, polling, download and composite scaffolding for hosted adapters.
+import { IMAGE_PRESETS, MEDIA_LIMITS, ValidationFailed, type ImagePreset } from "@zs/contracts";
 import { composite } from "../compose.js";
-import { decodePng, encodeGrayPng, encodeRgbaPng, readImageInfo, type RgbaImage } from "../png.js";
-import { ImageAdapterRefused, sha256Hex, type PortFile, type PresetInput, type PresetOutput } from "../port.js";
+import { decodePng, encodeGrayPng, encodeRgbaPng, readImageInfo, resampleNearest, type RgbaImage } from "../png.js";
+import { ImageAdapterRefused, ImageOutcomeUnknown, sha256Hex, type PortFile, type PresetInput, type PresetOutput } from "../port.js";
 
-/** What every hosted adapter takes. The key and the costs come from config, never from a request. */
 export interface VendorAdapterOptions {
   readonly apiKey: string;
   readonly fetch: typeof fetch;
   readonly clock: { now(): Date };
-  /** Waits between status polls; tests pass one that returns at once. */
   readonly sleep: (ms: number) => Promise<void>;
-  /** TODO verify: what one job of each preset costs us at the vendor, in micros of USD (from config). */
+  /** TODO verify: vendor cost per preset in micros of USD, from config. */
   readonly vendorCostMicros: Readonly<Record<ImagePreset, number>>;
   readonly pollIntervalMs?: number;
-  /** How long `runPreset` polls before it gives up with an unknown outcome. */
   readonly timeoutMs?: number;
-  /** How long one request may take, its body included, before it is aborted (a lost answer). */
   readonly requestTimeoutMs?: number;
 }
 
-export const DEFAULT_POLL_INTERVAL_MS = 2_000;
-export const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_POLL_INTERVAL_MS = 2_000, DEFAULT_TIMEOUT_MS = 120_000, MAX_JSON_BYTES = 1024 * 1024;
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
-/** The most a vendor's JSON answer may be; a larger one is read as unreadable. */
-export const MAX_JSON_BYTES = 1024 * 1024;
 
-/** IM-20, IM-21: every preset's vendor cost must come from config as a whole, nonnegative number. */
-export function requireVendorCosts(adapter: string, costs: Readonly<Record<ImagePreset, number>> | undefined): void {
+export const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+export const dataUri = (bytes: Uint8Array, contentType: string) =>
+  `data:${contentType};base64,${Buffer.from(bytes).toString("base64")}`;
+export const studioPrompt = (input: PresetInput): string | null =>
+  input.preset === "studio_background_swap"
+    ? `Studio product photo background: ${String(input.params.backgroundDescription ?? "")}` : null;
+
+export function validateVendorOptions(adapter: string, config: VendorAdapterOptions) {
+  if (!config.apiKey) throw new ValidationFailed(`A ${adapter} API key is required`);
   for (const preset of IMAGE_PRESETS) {
-    const cost = costs?.[preset];
+    const cost = config.vendorCostMicros?.[preset];
     if (typeof cost !== "number" || !Number.isSafeInteger(cost) || cost < 0)
       throw new ValidationFailed(`The ${adapter} image adapter needs a vendor cost for ${preset} in config`);
   }
+  return {
+    pollIntervalMs: config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
+    timeoutMs: config.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    requestTimeoutMs: config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+  };
 }
 
-/**
- * IM-6: a vendor call to one of its fixed HTTPS hosts. A redirect or any other host is refused.
- * The request, its body included, is aborted after `timeoutMs`, so a stalled vendor reads as a lost
- * answer and never holds the worker.
- */
-export async function vendorFetch(
-  fetcher: typeof fetch, hosts: ReadonlySet<string>, url: string, init: RequestInit = {}, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
-): Promise<Response> {
+export function checkHostUrl(hosts: ReadonlySet<string>, url: string, label = "vendor"): URL {
   let parsed: URL;
-  try { parsed = new URL(url); } catch { throw new ImageAdapterRefused("The vendor named an invalid URL"); }
-  if (parsed.protocol !== "https:" || !hosts.has(parsed.hostname)) throw new ImageAdapterRefused("The vendor named a host outside its list");
-  const response = await fetcher(parsed.toString(), { ...init, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
-  if (response.status >= 300 && response.status < 400) throw new ImageAdapterRefused("The vendor answered with a redirect");
-  return response;
+  try { parsed = new URL(url); } catch { throw new ImageAdapterRefused(`The ${label} named an invalid URL`); }
+  if (parsed.protocol !== "https:" || !hosts.has(parsed.hostname))
+    throw new ImageAdapterRefused(`The ${label} named a host outside its list`);
+  return parsed;
 }
 
-/** A body over its limit. The adapters treat it as a definite refusal for files, unreadable for JSON. */
-export class BodyTooLarge extends Error {
+/** IM-6: HTTPS-only fetch to fixed hosts, never follows redirects, bounded by `timeoutMs`. */
+export async function vendorFetch(
+  fetcher: typeof fetch, hosts: ReadonlySet<string>, url: string,
+  init: RequestInit = {}, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+  const parsed = checkHostUrl(hosts, url);
+  const res = await fetcher(parsed.toString(), { ...init, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+  if (res.status >= 300 && res.status < 400) throw new ImageAdapterRefused("The vendor answered with a redirect");
+  return res;
+}
+
+/** Same as vendorFetch, but converts network/abort errors to null while propagating host/redirect refusals. */
+export async function fetchSafe(
+  fetcher: typeof fetch, hosts: ReadonlySet<string>, url: string, init: RequestInit, timeoutMs: number,
+): Promise<Response | null> {
+  try { return await vendorFetch(fetcher, hosts, url, init, timeoutMs); }
+  catch (error) { if (error instanceof ImageAdapterRefused) throw error; return null; }
+}
+
+class BodyTooLarge extends Error {
   constructor() { super("The vendor's answer is too large"); this.name = "BodyTooLarge"; }
 }
 
-/** Reads a body up to `limit` bytes and stops reading past it, so a large answer never fills memory. */
-export async function readBounded(response: Response, limit: number): Promise<Uint8Array> {
+async function readBounded(response: Response, limit: number): Promise<Uint8Array> {
   const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > limit) { await response.body?.cancel().catch(() => undefined); throw new BodyTooLarge(); }
+  if (Number.isFinite(declared) && declared > limit) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new BodyTooLarge();
+  }
   if (!response.body) return new Uint8Array(0);
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+  const reader = response.body.getReader(), chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -76,85 +90,99 @@ export async function readBounded(response: Response, limit: number): Promise<Ui
   }
   const bytes = new Uint8Array(total);
   let at = 0;
-  for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.byteLength; }
+  for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
   return bytes;
 }
 
-/** A JSON object answer, or null when it is missing, too large or not an object. */
 export async function readJsonObject(response: Response): Promise<Record<string, unknown> | null> {
   try {
     const body: unknown = JSON.parse(new TextDecoder().decode(await readBounded(response, MAX_JSON_BYTES)));
-    return typeof body === "object" && body !== null && !Array.isArray(body) ? body as Record<string, unknown> : null;
+    return isObject(body) ? body : null;
   } catch { return null; }
+}
+
+/** Downloads a result file without credentials; transient errors either retry (`null`) or throw unknown. */
+export async function downloadFile(
+  fetcher: typeof fetch, hosts: ReadonlySet<string>, url: string, timeoutMs: number,
+  label: string, transient: "retry" | { readonly jobId: string },
+): Promise<Uint8Array | null> {
+  const onTransient = (msg: string): null => {
+    if (transient === "retry") return null;
+    throw new ImageOutcomeUnknown(transient.jobId, msg);
+  };
+  const res = await fetchSafe(fetcher, hosts, url, { method: "GET" }, timeoutMs);
+  if (!res) return onTransient(`The ${label} file download was lost`);
+  if (res.status >= 400 && res.status < 500)
+    throw new ImageAdapterRefused(`The ${label} file is unavailable (HTTP ${res.status})`);
+  if (!res.ok) return onTransient(`The ${label} file download failed`);
+  let bytes: Uint8Array;
+  try { bytes = await readBounded(res, MEDIA_LIMITS.fileBytes); } catch (error) {
+    if (error instanceof BodyTooLarge) throw new ImageAdapterRefused(`The ${label} file has a bad size`);
+    return onTransient(`The ${label} file download was lost`);
+  }
+  if (bytes.byteLength === 0 || bytes.byteLength > MEDIA_LIMITS.fileBytes)
+    throw new ImageAdapterRefused(`The ${label} file has a bad size`);
+  return bytes;
+}
+
+export async function pollUntilDone<T>(
+  clock: { now(): Date }, sleep: (ms: number) => Promise<void>, timeoutMs: number, pollIntervalMs: number,
+  providerJobId: string, label: string, tick: () => Promise<T | null>,
+): Promise<T> {
+  const deadline = clock.now().getTime() + timeoutMs;
+  for (;;) {
+    const done = await tick();
+    if (done !== null) return done;
+    if (clock.now().getTime() >= deadline)
+      throw new ImageOutcomeUnknown(providerJobId, `The ${label} did not finish in time`);
+    await sleep(pollIntervalMs);
+  }
 }
 
 const file = (bytes: Uint8Array): PortFile => ({ bytes, sha256: sha256Hex(bytes) });
 
-/** Nearest-neighbour resize of a generated background to the source's size. Never used on the product. */
-export function fitBackground(background: RgbaImage, width: number, height: number): RgbaImage {
-  if (background.width === width && background.height === height) return background;
-  const rgba = new Uint8Array(width * height * 4);
-  for (let y = 0; y < height; y += 1) {
-    const sy = Math.min(background.height - 1, Math.floor((y * background.height) / height));
-    for (let x = 0; x < width; x += 1) {
-      const sx = Math.min(background.width - 1, Math.floor((x * background.width) / width));
-      const from = (sy * background.width + sx) * 4;
-      rgba.set(background.rgba.subarray(from, from + 4), (y * width + x) * 4);
-      rgba[(y * width + x) * 4 + 3] = 255;
-    }
-  }
-  return { width, height, rgba };
-}
-
 export interface Provenance {
   readonly adapter: PresetOutput["provenance"]["adapter"];
-  readonly modelId: string;
-  readonly workflowHash: string;
-  readonly promptText: string | null;
-  readonly providerJobId: string;
-  readonly vendorCostMicros: number;
+  readonly modelId: string; readonly workflowHash: string; readonly promptText: string | null;
+  readonly providerJobId: string; readonly vendorCostMicros: number;
 }
 
-/**
- * IM-9, IM-17: the matte presets. The vendor's cut-out (a PNG with alpha at the source's size)
- * gives the matte; for a swap the vendor's background is fitted to the source's size; our own
- * composite is the output. An unreadable or wrongly sized cut-out is a definite refusal.
- */
-export function buildMatteOutput(input: PresetInput, cutoutPng: Uint8Array, backgroundPng: Uint8Array | null, provenance: Provenance): PresetOutput {
-  let source; let cutout;
+export function buildMatteOutput(
+  input: PresetInput, cutoutPng: Uint8Array, backgroundPng: Uint8Array | null, provenance: Provenance,
+): PresetOutput {
+  let source, cutout;
   try { source = decodePng(input.source.bytes); } catch { throw new ImageAdapterRefused("The source is not a readable PNG"); }
   try { cutout = decodePng(cutoutPng); } catch { throw new ImageAdapterRefused("The vendor's cut-out is not a readable PNG"); }
-  if (cutout.width !== source.width || cutout.height !== source.height) throw new ImageAdapterRefused("The vendor's cut-out changed size");
+  if (cutout.width !== source.width || cutout.height !== source.height)
+    throw new ImageAdapterRefused("The vendor's cut-out changed size");
   const alpha = new Uint8Array(source.width * source.height);
   for (let p = 0; p < alpha.length; p += 1) alpha[p] = cutout.rgba[p * 4 + 3]!;
   let background: RgbaImage | null = null;
   if (input.preset === "studio_background_swap") {
     if (!backgroundPng) throw new ImageAdapterRefused("The vendor returned no background");
-    try { background = fitBackground(decodePng(backgroundPng), source.width, source.height); } catch {
-      throw new ImageAdapterRefused("The vendor's background is not a readable PNG");
-    }
+    try { background = resampleNearest(decodePng(backgroundPng), source.width, source.height, true); }
+    catch { throw new ImageAdapterRefused("The vendor's background is not a readable PNG"); }
   }
-  const image = composite(source, alpha, background);
-  const bytes = encodeRgbaPng(image);
+  const image = composite(source, alpha, background), bytes = encodeRgbaPng(image);
   return {
     bytes, contentType: "image/png", width: image.width, height: image.height, sha256: sha256Hex(bytes),
     matte: file(encodeGrayPng(source.width, source.height, alpha)),
-    background: background ? file(encodeRgbaPng(background)) : null,
-    provenance,
+    background: background ? file(encodeRgbaPng(background)) : null, provenance,
   };
 }
 
-/** `upscale_2k`: the vendor's file is the output, if it is a PNG or WebP we can read the size of. */
-export function buildUpscaleOutput(bytes: Uint8Array, provenance: Provenance): PresetOutput {
-  const info = readImageInfo(bytes);
+export function buildVendorOutput(
+  input: PresetInput, primary: Uint8Array, background: Uint8Array | null, provenance: Provenance,
+): PresetOutput {
+  if (input.preset !== "upscale_2k") return buildMatteOutput(input, primary, background, provenance);
+  const info = readImageInfo(primary);
   if (!info || (info.contentType !== "image/png" && info.contentType !== "image/webp"))
     throw new ImageAdapterRefused("The vendor's upscale is not a PNG or WebP");
   return {
-    bytes, contentType: info.contentType, width: info.width, height: info.height, sha256: sha256Hex(bytes),
-    matte: null, background: null, provenance,
+    bytes: primary, contentType: info.contentType, width: info.width, height: info.height,
+    sha256: sha256Hex(primary), matte: null, background: null, provenance,
   };
 }
 
-/** A workflow hash names the adapter's fixed request shape per preset, so a change to it shows. */
 export const workflowHash = (adapter: string, preset: ImagePreset, shape: unknown): string =>
   sha256Hex(new TextEncoder().encode(`${adapter}:${preset}:${JSON.stringify(shape)}`));

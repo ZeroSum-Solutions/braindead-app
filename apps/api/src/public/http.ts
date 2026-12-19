@@ -1,0 +1,58 @@
+// Shared HTTP helpers for anonymous public and webhook routes (API-safe; no worker-only imports).
+import { createHash } from "node:crypto";
+import { type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { apiErrorBody, verifyResendWebhook, type EdgeDependencies, type ResendWebhookSecrets } from "@zs/core";
+import type { AppEnv } from "../app.js";
+import { addressBucket, type ClientIpConfig } from "./client-ip.js";
+import type { Charge, RateLimiter } from "./limiter.js";
+import { RateLimited } from "./routes.js";
+
+export const NO_STORE = { "Cache-Control": "no-store" } as const;
+export const CALLBACK_HEADERS = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" } as const;
+export const TRANSIENT_SQLSTATES: ReadonlySet<string> = new Set(["55P03", "40001", "40P01", "57014"]);
+export const sha256Digest = (value: string) => createHash("sha256").update(value).digest();
+export const socketOf = (c: Context<AppEnv>) =>
+  (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket?.remoteAddress;
+export const callerBucket = (c: Context<AppEnv>, resolve: (s: string | undefined, r: (n: string) => string | undefined) => string) => {
+  const address = resolve(socketOf(c), (name) => c.req.header(name));
+  return { address, bucket: addressBucket(address) };
+};
+export const setHeaders = (c: Context, headers: Readonly<Record<string, string>>) => {
+  for (const [k, v] of Object.entries(headers)) c.header(k, v);
+};
+export const noStore = async (c: Context<AppEnv>, next: () => Promise<void>) => { await next(); c.header("Cache-Control", "no-store"); };
+export const limitBody = (maxSize: number, headers?: Readonly<Record<string, string>>) =>
+  bodyLimit({ maxSize, onError: (c) => c.json(apiErrorBody("ValidationFailed", "Request body is too large"), 413, headers) });
+export const bearerOf = (c: Context<AppEnv>): string | null =>
+  /^Bearer (\S+)$/.exec(c.req.header("Authorization") ?? "")?.[1] ?? null;
+
+export async function admitLimit(limiter: RateLimiter, edge: EdgeDependencies, c: Context<AppEnv>, charges: readonly Charge[]) {
+  const taken = await limiter.take(charges, { signal: c.var.signal, remainingMs: () => c.var.deadline - edge.clock.now().getTime() });
+  if (!taken.ok) throw new RateLimited(taken.retryAfterSeconds);
+}
+export function verifySvixResend(c: Context<AppEnv>, secrets: ResendWebhookSecrets, body: Uint8Array, now: Date) {
+  const v = verifyResendWebhook({
+    secrets, body, now,
+    headers: {
+      id: c.req.header("svix-id") ?? c.req.header("webhook-id"),
+      timestamp: c.req.header("svix-timestamp") ?? c.req.header("webhook-timestamp"),
+      signature: c.req.header("svix-signature") ?? c.req.header("webhook-signature"),
+    },
+  });
+  if (v.ok) return { ok: true as const, id: v.id, payload: v.payload };
+  return {
+    ok: false as const,
+    response: v.reason === "bad_json"
+      ? c.json(apiErrorBody("ValidationFailed", "Invalid webhook payload"), 400)
+      : c.json(apiErrorBody("Unauthorized", "Invalid webhook signature"), 401),
+  };
+}
+export function callbackRedirect(c: Context<AppEnv>, returnUrl: string, params: Record<string, string>, header?: [string, string]) {
+  const target = new URL(returnUrl);
+  for (const [k, v] of Object.entries(params)) target.searchParams.set(k, v);
+  if (header) c.header(header[0], header[1]);
+  setHeaders(c, CALLBACK_HEADERS);
+  return c.redirect(target.toString(), 303);
+}
+export type { ClientIpConfig };

@@ -1,143 +1,87 @@
-// M3d stop paths (delivery.md D-9). Like the public intake session, the tenant comes from a
-// signed token (email) or from the server's own mapping of a provider number (SMS, M5), never
-// from the request body, and the server builds a principal that may run only the suppression
-// action it needs.
-import {
-  IdempotencyConflict,
-  inboundSmsReplySchema,
-  inboundSmsSchema,
-  NotFound,
-  SMS_REPLY_RECORD_ACTION,
-  SUPPRESSION_LIFT_ACTION,
-  SUPPRESSION_RECORD_ACTION,
-  uuidSchema,
-  type DeliveryChannel,
-  type InboundSms,
-  type InboundSmsReply,
-  type SuppressionResult,
-  type Target,
-} from "@zs/contracts";
+// M3d stop paths (delivery.md D-9, twilio.md T-8, outreach OS-18).
+import * as C from "@zs/contracts";
 import { parseOrFail } from "../crm/rows.js";
 import { liftSuppression, recordSmsReply, recordSuppression, smsKeyword, suppressionTargetId } from "../delivery/suppression.js";
 import { verifyUnsubscribeToken, type UnsubscribeSecrets } from "../delivery/unsubscribe.js";
+import { directCommand, only } from "./dispatch-util.js";
 import { derivedId } from "./ids.js";
-import { directDispatch, parseInput, type Authorize, type EdgeDependencies } from "./session.js";
-import { only } from "./dispatch-util.js";
+import { directDispatch, parseInput, type EdgeDependencies } from "./session.js";
 
-export const unsubscribeActorId = (tenantId: string) => derivedId(tenantId, "public-unsubscribe", "actor");
-export const inboundSmsActorId = (tenantId: string) => derivedId(tenantId, "inbound-sms", "actor");
-
+export const unsubscribeActorId = (tId: string) => derivedId(tId, "public-unsubscribe", "actor");
+export const inboundSmsActorId = (tId: string) => derivedId(tId, "inbound-sms", "actor");
 export function createUnsubscribeSession(deps: EdgeDependencies, secrets: UnsubscribeSecrets) {
-  /**
-   * The send a token names and where it went; a forged token and an unknown send look the same. A delivery is looked up
-   * first; an outreach send (outreach-sequencer.md OS-18) answers when no delivery has that ID. The outreach lookup
-   * ignores the outreach allowlist on purpose: an address that asked to stop stays stopped.
-   */
-  async function resolve(token: string): Promise<{ ref: { tenantId: string; deliveryId: string }; address: string; source: string }> {
+  /** Resolves signed token to delivery or outreach send (ignores outreach allowlist so stops stay stopped). */
+  async function resolve(token: string) {
     const ref = verifyUnsubscribeToken(secrets, token);
-    if (!ref) throw new NotFound();
+    if (!ref) throw new C.NotFound();
     const found = await deps.db.tenant(ref.tenantId, async (tx) => {
-      const delivery = (await tx.query<{ channel: DeliveryChannel; recipient_address: string | null }>(
-        "SELECT channel, recipient_address FROM message_deliveries WHERE tenant_id=$1 AND id=$2",
+      const d = (await tx.query<{ channel: C.DeliveryChannel; recipient_address: string | null }>(
+        "SELECT channel,recipient_address FROM message_deliveries WHERE tenant_id=$1 AND id=$2",
         [ref.tenantId, ref.deliveryId])).rows[0];
-      if (delivery) return delivery.channel === "email" && delivery.recipient_address
-        ? { address: delivery.recipient_address, source: `email:${ref.deliveryId}` } : null;
-      const send = (await tx.query<{ recipient_address: string }>(
+      if (d) return d.channel === "email" && d.recipient_address
+        ? { address: d.recipient_address, source: `email:${ref.deliveryId}` } : null;
+      const s = (await tx.query<{ recipient_address: string }>(
         "SELECT recipient_address FROM outreach_sends WHERE tenant_id=$1 AND id=$2", [ref.tenantId, ref.deliveryId])).rows[0];
-      return send ? { address: send.recipient_address.toLowerCase(), source: `outreach:${ref.deliveryId}` } : null;
+      return s ? { address: s.recipient_address.toLowerCase(), source: `outreach:${ref.deliveryId}` } : null;
     });
-    if (!found) throw new NotFound();
+    if (!found) throw new C.NotFound();
     return { ref, ...found };
   }
-
   return {
-    /** For the confirmation page a GET shows; it never changes anything. */
-    check: async (token: string): Promise<{ valid: true }> => {
-      await resolve(token);
-      return { valid: true };
-    },
-    /** RFC 8058 one-click: suppress the address the delivery went to. A repeat replays. */
-    unsubscribe: async (token: string): Promise<SuppressionResult> => {
+    check: async (token: string): Promise<{ valid: true }> => (await resolve(token), { valid: true }),
+    unsubscribe: async (token: string) => {
       const { ref, address, source } = await resolve(token);
-      const tenantId = ref.tenantId;
-      const idempotencyKey = `unsubscribe:${ref.deliveryId}`;
-      const run = directDispatch(deps, tenantId, unsubscribeActorId(tenantId), only(SUPPRESSION_RECORD_ACTION));
-      return recordSuppression({
-        actionType: SUPPRESSION_RECORD_ACTION,
-        target: { tenantId, type: "suppression", id: suppressionTargetId(tenantId, "email", address) },
-        approvalReference: { tenantId, id: derivedId(tenantId, idempotencyKey, "approval") },
-        idempotencyKey,
-        payload: { channel: "email", address, reason: "unsubscribe", source },
-      }, { dispatch: run });
+      const run = directDispatch(deps, ref.tenantId, unsubscribeActorId(ref.tenantId), only(C.SUPPRESSION_RECORD_ACTION));
+      const targetId = suppressionTargetId(ref.tenantId, "email", address);
+      return recordSuppression(directCommand(ref.tenantId, `unsubscribe:${ref.deliveryId}`, C.SUPPRESSION_RECORD_ACTION,
+        "suppression", targetId, { channel: "email", address, reason: "unsubscribe", source }), { dispatch: run });
     },
   };
 }
-
-export interface InboundSmsReplies {
-  readonly stop: string;
-  readonly start: string;
-  readonly help: string;
-}
+export interface InboundSmsReplies { readonly stop: string; readonly start: string; readonly help: string }
 export const DEFAULT_SMS_REPLIES: InboundSmsReplies = Object.freeze({
   stop: "You are unsubscribed and will get no more messages. Reply START to resubscribe.",
   start: "You are resubscribed. Reply STOP to opt out.",
   help: "Reply STOP to opt out. Reply START to resubscribe.",
 });
-
-/**
- * D-9: an inbound SMS for one tenant. The tenant comes from the server's mapping of the
- * receiving number (M5 webhooks); the provider message ID keys the action, so a redelivered
- * webhook replays instead of acting twice. `replies: null` answers nothing (the provider replies).
- */
-export function createInboundSmsSession(deps: EdgeDependencies, tenant: string, replies: InboundSmsReplies | null = DEFAULT_SMS_REPLIES) {
-  const tenantId = uuidSchema.parse(tenant);
+export function createInboundSmsSession(
+  deps: EdgeDependencies, tenant: string, replies: InboundSmsReplies | null = DEFAULT_SMS_REPLIES,
+) {
+  const tenantId = C.uuidSchema.parse(tenant);
   const run = directDispatch(deps, tenantId, inboundSmsActorId(tenantId),
-    only(SUPPRESSION_RECORD_ACTION, SUPPRESSION_LIFT_ACTION, SMS_REPLY_RECORD_ACTION));
-
-  /** twilio.md T-8: the first reply to a message is stored, and a repeat gets it back unchanged. */
-  async function replyOnce(message: InboundSms, target: Target, keyword: "stop" | "start" | "help", text: string | null) {
+    only(C.SUPPRESSION_RECORD_ACTION, C.SUPPRESSION_LIFT_ACTION, C.SMS_REPLY_RECORD_ACTION));
+  /** T-8: first reply per provider message stands, even if reply settings change before retry. */
+  async function replyOnce(msg: C.InboundSms, targetId: string, keyword: "stop" | "start" | "help", text: string | null) {
     if (text === null) return null;
-    const idempotencyKey = `sms-inbound:${message.providerMessageId}:reply`;
+    const key = `sms-inbound:${msg.providerMessageId}:reply`;
     try {
-      return (await recordSmsReply({
-        actionType: SMS_REPLY_RECORD_ACTION,
-        target,
-        approvalReference: { tenantId, id: derivedId(tenantId, idempotencyKey, "approval") },
-        idempotencyKey,
-        payload: { address: message.from, keyword, reply: text },
-      }, { dispatch: run })).reply;
-    } catch (error) {
-      if (!(error instanceof IdempotencyConflict)) throw error;
-      // The reply was built again from settings changed since: the stored one stands.
+      const cmd = directCommand(tenantId, key, C.SMS_REPLY_RECORD_ACTION, "suppression", targetId,
+        { address: msg.from, keyword, reply: text });
+      return (await recordSmsReply(cmd, { dispatch: run })).reply;
+    } catch (err) {
+      if (!(err instanceof C.IdempotencyConflict)) throw err;
       const stored = await deps.db.tenant(tenantId, async (tx) => (await tx.query<{ result: unknown }>(
-        "SELECT result FROM actions WHERE tenant_id=$1 AND idempotency_key=$2", [tenantId, idempotencyKey])).rows[0]?.result);
-      return parseOrFail(inboundSmsReplySchema, stored).reply;
+        "SELECT result FROM actions WHERE tenant_id=$1 AND idempotency_key=$2", [tenantId, key])).rows[0]?.result);
+      return parseOrFail(C.inboundSmsReplySchema, stored).reply;
     }
   }
-
   return {
-    async receive(body: unknown): Promise<InboundSmsReply> {
-      const message = parseInput(inboundSmsSchema, body, "inbound message");
-      const keyword = smsKeyword(message.body);
-      if (keyword === null) return { keyword: null, reply: null };
-      const target = { tenantId, type: "suppression", id: suppressionTargetId(tenantId, "sms", message.from) };
-      if (keyword === "help") return { keyword, reply: await replyOnce(message, target, keyword, replies?.help ?? null) };
-      const idempotencyKey = `sms-inbound:${message.providerMessageId}`;
-      const envelope = {
-        target,
-        approvalReference: { tenantId, id: derivedId(tenantId, idempotencyKey, "approval") },
-        idempotencyKey,
-      };
-      const source = `sms:${message.providerMessageId}`;
-      if (keyword === "stop") {
-        await recordSuppression({ actionType: SUPPRESSION_RECORD_ACTION, ...envelope,
-          payload: { channel: "sms", address: message.from, reason: "stop", source } }, { dispatch: run });
-        return { keyword, reply: await replyOnce(message, target, keyword, replies?.stop ?? null) };
+    async receive(body: unknown) {
+      const msg = parseInput(C.inboundSmsSchema, body, "inbound message");
+      const kw = smsKeyword(msg.body);
+      if (kw === null) return { keyword: null, reply: null };
+      const targetId = suppressionTargetId(tenantId, "sms", msg.from);
+      if (kw === "help") return { keyword: kw, reply: await replyOnce(msg, targetId, kw, replies?.help ?? null) };
+      const key = `sms-inbound:${msg.providerMessageId}`;
+      const p = { channel: "sms" as const, address: msg.from, reason: "stop" as const, source: `sms:${msg.providerMessageId}` };
+      if (kw === "stop") {
+        await recordSuppression(directCommand(tenantId, key, C.SUPPRESSION_RECORD_ACTION, "suppression", targetId, p),
+          { dispatch: run });
+        return { keyword: kw, reply: await replyOnce(msg, targetId, kw, replies?.stop ?? null) };
       }
-      const lifted = await liftSuppression({ actionType: SUPPRESSION_LIFT_ACTION, ...envelope,
-        payload: { channel: "sms", address: message.from, reason: "stop", source } }, { dispatch: run });
-      // A number listed for another reason (a carrier block, an owner's manual entry) stays listed.
-      return { keyword, reply: lifted.suppressed ? null : await replyOnce(message, target, keyword, replies?.start ?? null) };
+      const lifted = await liftSuppression(directCommand(tenantId, key, C.SUPPRESSION_LIFT_ACTION, "suppression", targetId, p),
+        { dispatch: run });
+      return { keyword: kw, reply: lifted.suppressed ? null : await replyOnce(msg, targetId, kw, replies?.start ?? null) };
     },
   };
 }

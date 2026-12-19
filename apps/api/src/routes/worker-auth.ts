@@ -5,10 +5,7 @@ import type { AppEnv } from "../app.js";
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
-/**
- * A worker's bearer token, compared in constant time over fixed-length digests. `variable` names
- * the setting in the error thrown for a token shorter than 32 characters.
- */
+/** Constant-time bearer check over SHA-256 digests; refuses tokens shorter than 32 chars. */
 export function workerBearerAuth(variable: string, token: string): MiddlewareHandler<AppEnv> {
   if (token.length < 32) throw new Error(`${variable} must be at least 32 characters`);
   const expected = digest(token);

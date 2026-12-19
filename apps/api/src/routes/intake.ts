@@ -1,11 +1,7 @@
-import { Hono } from "hono";
-import type { AppEnv } from "../app.js";
-import { idempotencyKey, jsonBody } from "./request.js";
+import { idempotencyKey as key, jsonBody as body, pid, routes } from "./request.js";
 
-// public-intake.md P-12: the owner reviews website intake through the shared dispatcher.
-export const intakeRoutes = new Hono<AppEnv>()
-  .get("/items", async (c) => c.json(await c.var.session.listIntakeItems(c.req.query())))
-  .post("/items/:id/link", async (c) =>
-    c.json(await c.var.session.linkIntakeItem(c.req.param("id"), await jsonBody(c), idempotencyKey(c))))
-  .post("/items/:id/reject", async (c) =>
-    c.json(await c.var.session.rejectIntakeItem(c.req.param("id"), await jsonBody(c), idempotencyKey(c))));
+export const intakeRoutes = routes([
+  ["get", "/items", (c) => c.var.session.listIntakeItems(c.req.query())],
+  ["post", "/items/:id/link", async (c) => c.var.session.linkIntakeItem(pid(c), await body(c), key(c))],
+  ["post", "/items/:id/reject", async (c) => c.var.session.rejectIntakeItem(pid(c), await body(c), key(c))],
+]);

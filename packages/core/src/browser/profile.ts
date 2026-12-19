@@ -1,5 +1,4 @@
-// BT-6: each (tenant, target) has its own browser profile, built only from the server-derived tenant
-// and a target UUID. A value that is not a UUID never reaches the path.
+// BT-6: tenant/target-scoped profile path (UUID-validated) and artifact storage key.
 import { isAbsolute, join } from "node:path";
 import { uuidSchema, ValidationFailed } from "@zs/contracts";
 
@@ -11,7 +10,5 @@ export function profilePath(browserRoot: string, tenantId: string, targetId: str
   return join(browserRoot, tenant.data.toLowerCase(), target.data.toLowerCase(), "profile");
 }
 
-/** BT-6: where a run's files go in object storage. */
-export function artifactKey(tenantId: string, runId: string, artifactId: string, extension: "pdf" | "png"): string {
-  return `tenants/${tenantId}/browser-runs/${runId}/${artifactId}.${extension}`;
-}
+export const artifactKey = (tenantId: string, runId: string, artifactId: string, ext: "pdf" | "png") =>
+  `tenants/${tenantId}/browser-runs/${runId}/${artifactId}.${ext}`;
