@@ -1,6 +1,6 @@
 // Google OAuth 2.0 and Calendar API v3 client over injected fetch (google-calendar.md G-1..G-10).
 import { z } from "zod";
-import { asObj, tryJson } from "../common.js";
+import { asObj, tryJson, trimEndChar } from "../common.js";
 import { parseOrThrow, readBoundedJson, secureUrlField, type Fetch } from "../delivery/http.js";
 import {
   GoogleRequestFailed, type GoogleClient, type GoogleEvent, type GoogleEventPage,
@@ -93,7 +93,7 @@ function pickEvent(value: unknown): GoogleEvent | null {
 }
 export function createGoogleClient(deps: { readonly config: GoogleClientConfig; readonly fetch?: Fetch }): ConfiguredGoogleClient {
   const config = parseOrThrow(googleClientConfigSchema, deps.config, "Invalid Google config");
-  const doFetch: Fetch = deps.fetch ?? ((input, init) => fetch(input, init)), trim = (u: string) => u.replace(/\/+$/, "");
+  const doFetch: Fetch = deps.fetch ?? ((input, init) => fetch(input, init)), trim = (u: string) => trimEndChar(u);
   const [oauthBase, tokenBase, apiBase] = [trim(config.oauthBaseUrl), trim(config.tokenBaseUrl), trim(config.apiBaseUrl)];
   const eventsUrl = (calId: string) => `${apiBase}/calendar/v3/calendars/${encodeURIComponent(calId)}/events`;
   const needRedirect = () => {

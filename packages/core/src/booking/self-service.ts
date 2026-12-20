@@ -6,7 +6,7 @@ import {
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
-import { asObj } from "../common.js";
+import { asObj, trimEndChar } from "../common.js";
 import { actionHandler, one } from "../crm/rows.js";
 import { toJson } from "../edge/dispatch-util.js";
 import { derivedId } from "../edge/ids.js";
@@ -30,7 +30,7 @@ export function linkOrigin(publicBaseUrl: string): boolean {
     || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)));
 }
 export const manageUrl = (config: ManageLinkConfig, tenantId: string, bookingId: string, startsAt: Date | string) =>
-  `${config.publicBaseUrl.replace(/\/+$/, "")}/manage/${signManageToken(
+  `${trimEndChar(config.publicBaseUrl)}/manage/${signManageToken(
     config.secret, { tenantId, bookingId, expiresAt: manageExpiry(startsAt) })}`;
 /** BS-3: use visitor-supplied name only if it is a single plain word of letters; otherwise "there". */
 export const greetingName = (displayName: string | null): string =>

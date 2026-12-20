@@ -1,6 +1,6 @@
 // M5 Resend email adapter behind DeliveryProvider (resend.md R-1..R-6).
 import { z } from "zod";
-import { asObj } from "../common.js";
+import { asObj, trimEndChar } from "../common.js";
 import { classifyHttpOutcome, parseEnvKeys, parseOrThrow, postProvider, secureUrlField, type Fetch } from "./http.js";
 import type { DeliveryProvider, ProviderSendOutcome, ProviderSendRequest } from "./provider.js";
 
@@ -64,7 +64,7 @@ function buildBody(
 export function createResendProvider(deps: { readonly config: ResendConfig; readonly fetch?: Fetch }): DeliveryProvider {
   const cfg = parseOrThrow(resendConfigSchema, deps.config, "Invalid Resend config");
   const doFetch: Fetch = deps.fetch ?? ((input, init) => fetch(input, init));
-  const endpoint = `${cfg.baseUrl.replace(/\/+$/, "")}/emails`;
+  const endpoint = `${trimEndChar(cfg.baseUrl)}/emails`;
   return {
     name: cfg.name, dedupeWindowMs: cfg.dedupeWindowMs,
     async send(req, { signal }) {

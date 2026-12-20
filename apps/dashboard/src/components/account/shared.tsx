@@ -74,11 +74,11 @@ export const PickPlaceholder = ({ title, body, icon: Icon, minH = "min-h-[320px]
     <p className="font-bold text-fg">{title}</p><p className="max-w-64 text-sm text-muted">{body}</p>
   </div>
 );
-export const FactList = ({ rows, testId, className, rowCls, dtCls, ddCls }: {
-  rows: readonly [string, ReactNode, string?][]; testId?: string;
+export const FactList = ({ rows, testId, receiptId, className, rowCls, dtCls, ddCls }: {
+  rows: readonly [string, ReactNode, string?][]; testId?: string; receiptId?: string;
   className?: string; rowCls?: string; dtCls?: string; ddCls?: string;
 }) => (
-  <dl data-testid={testId} className={className}>
+  <dl data-testid={testId} data-receipt={receiptId} className={className}>
     {rows.map(([label, value, id]) => (
       <div key={id ?? label} className={rowCls ?? "py-2 first:pt-0 last:pb-0"}>
         <dt className={dtCls ?? "text-xs font-semibold text-meta"}>{label}</dt>

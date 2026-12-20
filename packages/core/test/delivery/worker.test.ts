@@ -146,8 +146,8 @@ describe("producer settlement hook, faults and hub review r1", () => {
     await s.step(s.w({ unsubscribe: { secret: "rotated-secret-rotated-secret-rotated", baseUrl: "https://other.example.test/u" } }), 1_000);
     const r1 = await s.delIs(f1.messageId, { status: "sent" }, fresh);
     const calls = s.h.provider.calls.filter((c) => c.deliveryId === r1.id);
-    expect([calls.length, calls[1], calls[0]!.text.includes("https://api.example.test/public/v1/unsubscribe/zsu1_")])
-      .toEqual([2, calls[0], true]);
+    expect([calls.length, calls[1]]).toEqual([2, calls[0]]);
+    expect(calls[0]!.text).toContain("https://api.example.test/public/v1/unsubscribe/zsu1_");
     const f2 = await s.enq({ contactId: f1.contactId }, fresh); s.h.provider.queue("lose-reply"); await s.run();
     const rep = createFakeProvider({ clock: s.h.clock, name: "replacement" });
     await s.step(s.w({}, rep), 1_000);

@@ -1,6 +1,6 @@
 // OS-21: Gmail API v1 client over injected fetch. Tokens stay in Authorization headers; responses capped at 1 MiB.
 import { z } from "zod";
-import { asObj, readBoundedText, tryJson } from "../common.js";
+import { asObj, readBoundedText, tryJson, trimEndChar } from "../common.js";
 import { secureUrlProblem } from "../edge/auth.js";
 import { GmailRequestFailed, isRateLimitError, type GmailCallOptions, type GmailMessageMetadata, type GmailPort } from "./gmail-port.js";
 
@@ -46,7 +46,7 @@ const toMeta = (msg: z.infer<typeof messageSchema>, wanted: ReadonlySet<string>)
 export function createGmailClient(deps: { readonly config?: GmailClientConfig; readonly fetch?: Fetch } = {}): GmailPort {
   const parsed = gmailClientConfigSchema.safeParse(deps.config ?? {});
   if (!parsed.success) throw new Error(`Invalid Gmail config: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
-  const [users, doFetch] = [`${parsed.data.baseUrl.replace(/\/+$/, "")}/gmail/v1/users/me`, deps.fetch ?? fetch];
+  const [users, doFetch] = [`${trimEndChar(parsed.data.baseUrl)}/gmail/v1/users/me`, deps.fetch ?? fetch];
   const metaPath = (kind: "messages" | "threads", id: string, names: readonly string[]) =>
     `/${kind}/${encodeURIComponent(id)}?format=metadata&${names.map((n) => `metadataHeaders=${encodeURIComponent(n)}`).join("&")}`;
   async function req<T>(

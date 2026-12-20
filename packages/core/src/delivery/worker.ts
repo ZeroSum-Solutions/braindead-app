@@ -7,7 +7,7 @@ import {
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { readClock } from "../booking/slots.js";
-import { pgErrCode, qFirst, qHit, safeReport } from "../common.js";
+import { pgErrCode, qFirst, qHit, safeReport, trimEndChar } from "../common.js";
 import { captureReservation, heldReservation, releaseReservation, reserveFunds } from "../wallet/index.js";
 import {
   boundedErr, createLeasedOps, LEASE_HALF_MSG, leasedWorkerConfigShape, leaseHalfRule,
@@ -222,7 +222,7 @@ export function createDeliveryWorker(deps: DeliveryWorkerDeps) {
   }
   function buildContent(row: DeliveryRow): StoredRequest {
     if (row.channel === "sms") return { subject: null, text: `${row.body}\n${config.smsOptOutText}`, headers: {} };
-    const url = `${config.unsubscribe.baseUrl.replace(/\/+$/, "")}/` +
+    const url = `${trimEndChar(config.unsubscribe.baseUrl)}/` +
       signUnsubscribeToken(config.unsubscribe.secret, { tenantId: row.tenant_id, deliveryId: row.id });
     return {
       subject: row.subject, text: `${row.body}\n\n--\nTo stop these emails, unsubscribe: ${url}`,

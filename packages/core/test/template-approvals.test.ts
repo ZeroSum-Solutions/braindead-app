@@ -180,7 +180,8 @@ describe("templated agents & standing approvals (G-15..G-21, A-15, A-16, B-43..B
       expect.objectContaining({ subjectId: b0.bookingId, outcome: "skipped", reason: "template_not_approved", messageId: null })]);
     const ap = await ready(REM), run = await runNow(REM), dec = run.decisions.find((d) => d.subjectId === b0.bookingId)!;
     const [ev] = await sendEv(b0.bookingId);
-    expect([dec.outcome, ev!.payload.purpose, ev!.payload.body.includes(LINK)]).toEqual(["queued", "transactional", true]);
+    expect([dec.outcome, ev!.payload.purpose]).toEqual(["queued", "transactional"]);
+    expect(ev!.payload.body).toContain(LINK);
     expect(ev!.payload.body).toMatch(/^Hi Ana, see you \w{3}, \w{3} \d{1,2} at 10:00 AM at /);
     const act = await env.one<{ actor_id: string; payload: { values: Record<string, string>; standingApprovalId: string } }>(
       "SELECT actor_id, payload FROM actions WHERE tenant_id=$1 AND action_type='agent.reminder.queue' AND payload->>'bookingId'=$2",
@@ -292,7 +293,7 @@ describe("templated agents & standing approvals (G-15..G-21, A-15, A-16, B-43..B
       .toEqual([ap.approval.result.id, "consent_missing", "consent_denied", "consent_missing"]);
     await wRun();
     expect(await deliv(ok.bookingId)).toMatchObject({ status: "sent", final_reason: null });
-    expect(provider.delivered.find((d) => d.request.text.split(/\s+/).includes(REV_URL))!.request.headers["List-Unsubscribe-Post"])
+    expect(provider.delivered.find((d) => d.request.text.split(/\s+/).some((tok) => tok === REV_URL))!.request.headers["List-Unsubscribe-Post"])
       .toBe("List-Unsubscribe=One-Click");
     const web = await ended({ consent: "granted", consentSource: "booking_page", outcome: "completed" });
     await ready("review_request");

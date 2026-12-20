@@ -50,7 +50,8 @@ describe("ShopifyCard & ReconnectNotice", () => {
     expect(txt(html)).toContain(
       "Let your agents read orders from your Shopify store. They can read only; nothing in your store is changed.", );
     const nat = card({ fill: native });
-    expect([nat.includes(FORM), nat.includes("your-store.myshopify.com")]).toEqual([false, false]);
+    expect(nat).not.toContain(FORM);
+    expect(nat).not.toContain("your-store.myshopify.com");
     expect(txt(nat)).toContain("install ZS Business Connections from the Shopify App Store");
     for (const tier of ["native", undefined] as const) { const r = rCard(tier ? { tier } : {}, { fill: native });
       expect([txt(r).includes("open ZS Business Connections in your Shopify admin"), txt(r).includes("Reconnect Halden Rowe")])

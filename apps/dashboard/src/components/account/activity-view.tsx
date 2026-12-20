@@ -144,11 +144,9 @@ export function ReceiptView({ id }: { id: string }) {
               <ErrorNote error={receipt.error} retry={isApiError(receipt.error, "not_found") ? undefined : () => void receipt.refetch()} />
             ) : null}
             {entry ? (
-              <div data-receipt={entry.id}>
-                <FactList rows={rows} className="divide-y divide-border-soft rounded-md bg-surface px-3 shadow-card"
-                  rowCls="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-3 py-2.5" dtCls="text-sm text-muted"
-                  ddCls="min-w-0 text-sm font-semibold [overflow-wrap:anywhere] text-fg" />
-              </div>
+              <FactList receiptId={entry.id} rows={rows} className="divide-y divide-border-soft rounded-md bg-surface px-3 shadow-card"
+                rowCls="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-3 py-2.5" dtCls="text-sm text-muted"
+                ddCls="min-w-0 text-sm font-semibold [overflow-wrap:anywhere] text-fg" />
             ) : null}
           </div>
         </Tray>

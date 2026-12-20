@@ -1,3 +1,4 @@
+import { trimEndChar } from "../common.js";
 // Hard suppression for cold outreach (owner rule, 2026-11-07): never contact Broken English or Rise Movement.
 const BRAND_TOKENS: readonly string[] = ["brokenenglish", "risemovement"];
 export const HARD_SUPPRESSED_DOMAINS: readonly string[] = Object.freeze([
@@ -9,7 +10,7 @@ export const HARD_SUPPRESSED_COMPANIES: readonly string[] = Object.freeze([
 export const HARD_SUPPRESSED_PEOPLE: readonly string[] = Object.freeze(["Jason Walsh", "Polina Schultz"]);
 const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 const [COMPANIES, PEOPLE] = [HARD_SUPPRESSED_COMPANIES.map(squash), HARD_SUPPRESSED_PEOPLE.map(squash)];
-const cleanHost = (h: string) => h.replace(/\.+$/, "").replace(/^www\./, "");
+const cleanHost = (h: string) => trimEndChar(h, ".").replace(/^www\./, "");
 
 export function normaliseDomain(input: string): string {
   const raw = input.trim().toLowerCase();

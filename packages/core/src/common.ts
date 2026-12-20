@@ -21,6 +21,12 @@ export const pgErrConstraint = (e: unknown): string | undefined => {
 export const tryJson = (raw: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } => {
   try { return { ok: true, value: JSON.parse(raw) }; } catch { return { ok: false }; }
 };
+export function trimEndChar(s: string, ch = "/"): string {
+  const code = ch.charCodeAt(0);
+  let end = s.length;
+  while (end > 0 && s.charCodeAt(end - 1) === code) end -= 1;
+  return end === s.length ? s : s.slice(0, end);
+}
 export async function readBoundedText(
   res: Response, maxBytes: number, checkDeclared = true,
 ): Promise<{ readonly ok: true; readonly text: string } | { readonly ok: false; readonly reason: "too_large" }> {

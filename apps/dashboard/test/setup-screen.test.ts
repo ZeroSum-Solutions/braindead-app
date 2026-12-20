@@ -83,7 +83,8 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
       'href="/calendar"', 'href="/customers"', 'href="/account/connections"');
     expect(off).toMatch(/id="setup-page-live"[^>]*aria-checked="false"|aria-checked="false"[^>]*id="setup-page-live"/);
     expect(off).not.toMatch(/<button[^>]*id="setup-page-live"[^>]*disabled/);
-    expect([off.includes("https://book.example.com/book/k"), off.match(new RegExp(SENDING_OFF, "g"))?.length]).toEqual([false, 2]);
+    expect(off).not.toContain("https://book.example.com/book/k");
+    expect(off.match(new RegExp(SENDING_OFF, "g"))?.length).toBe(2);
     const live = sv(fillSetup(applied("agency", true), [conn("active")]));
     has(live, ">Live<", 'href="https://book.example.com/book/k"', 'href="/agents#reminder-title"');
     expect([live.includes("Google Calendar is not connected yet"), live.includes('href="/agents#review-title"')]).toEqual([false, false]);

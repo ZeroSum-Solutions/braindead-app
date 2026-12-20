@@ -2,7 +2,7 @@
 // Sends only `x-api-key`, builds execute envelopes from 4 fixed fields, follows no redirects,
 // reads bounded bodies, drops credentials/state, and never leaks provider text in errors.
 import { z } from "zod";
-import { asObj } from "../common.js";
+import { asObj, trimEndChar } from "../common.js";
 import { OVERRIDE_KEYS } from "./catalog.js";
 import { fetchBounded, SECOND } from "./shared.js";
 
@@ -169,7 +169,7 @@ const kindOf = (s: number): ComposioErrorKind =>
   STATUS_KIND[s] ?? (s === 401 || s === 403 || s === 410 ? "key_refused" : s >= 400 && s < 500 ? "bad_request" : "unavailable");
 
 export function createComposioClient(config: ComposioClientConfig): ComposioClient {
-  const base = (config.baseUrl ?? COMPOSIO_BASE_URL).replace(/\/+$/, ""), enc = encodeURIComponent;
+  const base = trimEndChar(config.baseUrl ?? COMPOSIO_BASE_URL), enc = encodeURIComponent;
   const doFetch = config.fetch ?? fetch, timeoutMs = config.timeoutMs ?? COMPOSIO_TIMEOUT_MS;
   const maxBytes = config.maxBodyBytes ?? COMPOSIO_MAX_BODY_BYTES;
   const maxErrorBytes = config.maxErrorBodyBytes ?? COMPOSIO_MAX_ERROR_BODY_BYTES;

@@ -1,6 +1,6 @@
 // enrichment.md E-1, E-2, E-11..E-13, E-18, E-20: Treg adapter and scripted fake. Never logs or keeps raw body.
 import { ValidationFailed } from "@zs/contracts";
-import { asObj, readLimitedText, tryJson } from "../common.js";
+import { asObj, readLimitedText, tryJson, trimEndChar } from "../common.js";
 import { minimizeOutput } from "./minimize.js";
 import {
   ENRICHMENT_TOOLS, isAllowedTool, TREG_DEDUPE_WINDOW_MS, type EnrichmentCall, type EnrichmentCallOptions,
@@ -34,7 +34,7 @@ async function readJson(res: Response): Promise<Record<string, unknown> | null> 
 }
 export function createTregEnrichment(config: TregConfig): EnrichmentPort {
   if (!config.token) throw new ValidationFailed("A Treg token is required");
-  const base = (config.baseUrl ?? TREG_DEFAULT_BASE_URL).replace(/\/+$/, ""), baseUrl = new URL(base);
+  const base = trimEndChar(config.baseUrl ?? TREG_DEFAULT_BASE_URL), baseUrl = new URL(base);
   if (baseUrl.protocol !== "https:" && !(baseUrl.protocol === "http:" && LOOPBACK.has(baseUrl.hostname)))
     throw new ValidationFailed("The Treg base URL must use HTTPS");
   const safe = (text: unknown, fallback: string) => {

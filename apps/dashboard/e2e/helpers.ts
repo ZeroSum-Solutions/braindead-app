@@ -108,7 +108,8 @@ export const openAccountItem = async (p: Page, item: "Settings" | "Connections" 
 };
 export async function openCalendar(p: Page, opts: { calendar?: string; view?: "Day" | "Week"; clock?: Date } = {}) {
   if (opts.clock) await p.clock.setFixedTime(opts.clock);
-  await openPage(p, "/calendar", "Calendar");
+  await p.goto("/calendar");
+  await expect(h1(p, "Calendar")).toBeVisible();
   if (opts.calendar) await clickBtn(p.getByRole("group", { name: "Calendar" }), opts.calendar);
   if (opts.view) {
     const vb = btn(p.getByRole("group", { name: "View" }), opts.view);

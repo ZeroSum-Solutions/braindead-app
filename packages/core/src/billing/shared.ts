@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { Conflict, ValidationFailed, type ActionCommand, type ActionResult } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
-import { asObj, qFirst, readLimitedJson, readLimitedText } from "../common.js";
+import { asObj, qFirst, readLimitedJson, readLimitedText, trimEndChar } from "../common.js";
 import { secureUrlProblem } from "../edge/auth.js";
 
 export { readLimitedJson as readLimited, readLimitedText };
@@ -95,7 +95,7 @@ export async function stripeHttp(
   const signal = opts.signal ?? (cfg.timeoutMs ? AbortSignal.timeout(cfg.timeoutMs) : undefined);
   let res: Response;
   try {
-    res = await doFetch(`${cfg.baseUrl.replace(/\/+$/, "")}${path}`, {
+    res = await doFetch(`${trimEndChar(cfg.baseUrl)}${path}`, {
       method: opts.method, redirect: "manual", ...(signal ? { signal } : {}),
       ...(opts.body !== undefined ? { body: opts.body } : {}),
       headers: {

@@ -1,6 +1,6 @@
 // M5 Twilio SMS adapter behind DeliveryProvider (twilio.md T-1..T-5, T-9).
 import { z } from "zod";
-import { asObj } from "../common.js";
+import { asObj, trimEndChar } from "../common.js";
 import { classifyHttpOutcome, parseEnvKeys, parseOrThrow, postProvider, secureUrlField, type Fetch } from "./http.js";
 import type { DeliveryProvider, ProviderLookupOutcome, ProviderSendOutcome, ProviderSendRequest } from "./provider.js";
 
@@ -57,8 +57,8 @@ export function createTwilioProvider(deps: {
 }): DeliveryProvider {
   const cfg = parseOrThrow(twilioConfigSchema, deps.config, "Invalid Twilio config");
   const doFetch: Fetch = deps.fetch ?? ((input, init) => fetch(input, init));
-  const endpoint = `${cfg.baseUrl.replace(/\/+$/, "")}/2010-04-01/Accounts/${cfg.accountSid}/Messages.json`;
-  const webhookBase = cfg.webhookBaseUrl.replace(/\/+$/, "");
+  const endpoint = `${trimEndChar(cfg.baseUrl)}/2010-04-01/Accounts/${cfg.accountSid}/Messages.json`;
+  const webhookBase = trimEndChar(cfg.webhookBaseUrl);
   const auth = `Basic ${Buffer.from(`${cfg.apiKeySid ?? cfg.accountSid}:${(cfg.apiKeySid ? cfg.apiKeySecret : cfg.authToken) ?? ""}`)
     .toString("base64")}`;
   return {

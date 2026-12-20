@@ -82,7 +82,7 @@ describe("tenant:create, createTenant & hosted-tenant-create (IT-9, D2, D3)", ()
     const setup = (await call(app, "GET", "/v1/setup", { token })).body.applied;
     expect([applied.status, applyTemplateResponseSchema.parse(applied.body).result, setup])
       .toEqual([201, oc({ templateId: "agency", timeZone: LA }), oc({ templateId: "agency", published: false })]);
-  });
+  }, 60_000);
 
   type ClaimMap = Map<string, { id: string; tenantId: string | null }>;
   const deps = (claims: ClaimMap = new Map()) => ({

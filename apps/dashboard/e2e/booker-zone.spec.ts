@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   BOOKER_ORIGIN, expectHeading, fillBookerDetails, jsonResp, makeBookerKey, pickFirstTime, routeBooker, slotsAfter,
 } from "./booker-helper";
-import { clickBtn, expectGone, expectTexts } from "./helpers";
+import { btn, expectGone, expectTexts } from "./helpers";
 
 const KEY = makeBookerKey("Zk3_-");
 const RESOURCE_ID = "2b7c9d1e-4f5a-4b6c-8d7e-9f0a1b2c3d4e";
@@ -36,7 +36,7 @@ test.describe("visitor in another zone", () => {
     await page.goto(`${BOOKER_ORIGIN}/book/${KEY}`);
     await expect(page.getByText("Times are in Central Time (Chicago), local time for Ironside Strength.")).toBeVisible();
     await expectGone(page.getByText("America/Chicago"));
-    await clickBtn(page, /3 times$/);
+    await btn(page, /3 times$/).first().click();
     await expect(page.getByText(
       "Times are in Central Time (Chicago), local time for Ironside Strength. Your time is shown under each one.",
     )).toBeVisible();
@@ -58,7 +58,7 @@ test.describe("visitor in the business's zone", () => {
     await serve(page, "America/Chicago", []);
     await page.goto(`${BOOKER_ORIGIN}/book/${KEY}`);
     await expect(page.getByText("Times are in Central Time (Chicago), local time for Ironside Strength.")).toBeVisible();
-    await clickBtn(page, /3 times$/);
+    await btn(page, /3 times$/).first().click();
     await expect(page.locator(".booker-grid button").first()).toHaveText("9:00 AM");
     await expectGone(page.getByText("your time"));
   });
