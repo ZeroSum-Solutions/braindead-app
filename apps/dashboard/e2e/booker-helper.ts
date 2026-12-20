@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, type Page, type Route } from "@playwright/test";
+import { expect, type Frame, type Page, type Route } from "@playwright/test";
 
 export const BOOKER_ORIGIN = "https://book.test";
 export const BOOKER_CSP =
@@ -11,6 +11,7 @@ export const bookerAsset = (name: string) => readFileSync(new URL(`../../api/sta
 export const jsonResp = (status: number, body: unknown) => ({
   status, contentType: "application/json", body: JSON.stringify(body),
 });
+export const expectHeading = (s: Page | Frame, name: string | RegExp) => expect(s.getByRole("heading", { name })).toBeVisible();
 
 export function slotsAfter(
   from: string | Date, hours: number[], offsets: number[], durationMs: number,
@@ -27,27 +28,41 @@ export function slotsAfter(
   }));
 }
 
-export function serveBookerStatic(route: Route, key: string, pathname: string): Promise<void> | null {
-  if (pathname === `/book/${key}`) {
-    return route.fulfill({
-      status: 200, contentType: "text/html; charset=utf-8",
-      headers: { "Content-Security-Policy": BOOKER_CSP }, body: bookerAsset("book.html"),
-    });
-  }
-  const types: Record<string, string> = {
-    "/booker.js": "text/javascript; charset=utf-8",
-    "/embed.js": "text/javascript; charset=utf-8",
-    "/booker.css": "text/css; charset=utf-8",
+export function routeBooker(
+  page: Page, key: string,
+  handlers: {
+    page: (r: Route, url: URL) => Promise<void>;
+    slots: (r: Route, url: URL) => Promise<void>;
+    requests?: (r: Route, url: URL) => Promise<void>;
+  },
+) {
+  const staticTypes: Record<string, string> = {
+    "/booker.js": "text/javascript; charset=utf-8", "/embed.js": "text/javascript; charset=utf-8", "/booker.css": "text/css; charset=utf-8",
   };
-  const contentType = types[pathname];
-  return contentType ? route.fulfill({ contentType, body: bookerAsset(pathname.slice(1)) }) : null;
+  return page.route(`${BOOKER_ORIGIN}/**`, (route) => {
+    const url = new URL(route.request().url());
+    const p = url.pathname;
+    if (p === `/book/${key}`) {
+      return route.fulfill({
+        status: 200, contentType: "text/html; charset=utf-8",
+        headers: { "Content-Security-Policy": BOOKER_CSP }, body: bookerAsset("book.html"),
+      });
+    }
+    if (staticTypes[p]) return route.fulfill({ contentType: staticTypes[p], body: bookerAsset(p.slice(1)) });
+    if (p === `/public/v1/pages/${key}`) return handlers.page(route, url);
+    if (p === `/public/v1/pages/${key}/slots`) return handlers.slots(route, url);
+    if (handlers.requests && p === `/public/v1/pages/${key}/requests` && route.request().method() === "POST") {
+      return handlers.requests(route, url);
+    }
+    return route.fulfill({ status: 404, body: "" });
+  });
 }
 
 export async function pickFirstTime(page: Page, timeIndex = 0) {
-  await expect(page.getByRole("heading", { name: "Pick a day" })).toBeVisible();
+  await expectHeading(page, "Pick a day");
   await page.getByRole("button", { name: /\d+ times?$/ }).first().click();
   await page.locator(".booker-grid button").nth(timeIndex).click();
-  await expect(page.getByRole("heading", { name: "Your details" })).toBeVisible();
+  await expectHeading(page, "Your details");
 }
 
 export async function fillBookerDetails(

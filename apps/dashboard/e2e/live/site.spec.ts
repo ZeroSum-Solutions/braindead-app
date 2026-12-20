@@ -1,12 +1,10 @@
-import { dlg, expectIdle, openPage, shot, statusText, tid } from "../helpers";
+import { btn, clickBtn, dlg, expectHidden, expectIdle, fillLabels, openPage, shot, statusText, tid } from "../helpers";
 import { expect, test } from "./fixtures";
 import { LIVE_PREFIX } from "./helpers";
 
-// Site history is append-only, so each run builds on versions left by the previous one.
 test("creates the website, previews and publishes two versions, then brings the first back", async ({ page }, info) => {
   await openPage(page, "/site", "Site");
-  const create = page.getByRole("button", { name: "Create website" });
-  const edit = page.getByRole("button", { name: "Edit site" });
+  const [create, edit] = [btn(page, "Create website"), btn(page, "Edit site")];
   await expect(create.or(edit)).toBeVisible();
   if (await create.isVisible()) { await page.getByLabel("Website name").fill("Halden & Rowe"); await create.click(); }
   await expect(edit).toBeEnabled();
@@ -20,13 +18,12 @@ test("creates the website, previews and publishes two versions, then brings the 
   const publish = async (tagline: string) => {
     await edit.click();
     const editor = dlg(page, "Edit site");
-    await editor.getByLabel("Site title").fill("Halden & Rowe");
-    await editor.getByLabel("Tagline").fill(tagline);
-    await editor.getByRole("button", { name: "Preview" }).click();
+    await fillLabels(editor, { "Site title": "Halden & Rowe", Tagline: tagline });
+    await clickBtn(editor, "Preview");
     await expect(page.frameLocator('[data-testid="site-preview"]').getByText(tagline)).toBeVisible();
-    await editor.getByRole("button", { name: "Publish" }).click();
+    await clickBtn(editor, "Publish");
     await expect(statusText(page, "Published. Your site is live.").last()).toBeVisible();
-    await expect(editor).toBeHidden();
+    await expectHidden(editor);
   };
 
   const first = `Fittings by appointment (${info.project.name} ${Date.now()})`;
@@ -38,8 +35,8 @@ test("creates the website, previews and publishes two versions, then brings the 
   await expect(releases.first()).toContainText(`Version ${before + 2}`);
   await shot(page, "21-site", info.project.name, LIVE_PREFIX);
 
-  await page.getByRole("button", { name: `Make live version ${before + 1}` }).click();
-  await dlg(page, `Make version ${before + 1} live?`).getByRole("button", { name: `Make version ${before + 1} live` }).click();
+  await clickBtn(page, `Make live version ${before + 1}`);
+  await clickBtn(dlg(page, `Make version ${before + 1} live?`), `Make version ${before + 1} live`);
   await expect(statusText(page, `Version ${before + 1} is live again.`)).toBeVisible();
   await expect(summary).toHaveText(new RegExp(`^Version ${before + 1} is live\\.`));
   await page.reload();

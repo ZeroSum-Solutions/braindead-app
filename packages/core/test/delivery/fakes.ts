@@ -12,10 +12,11 @@ export type ScriptBehaviour = "accept" | "lose-reply" | "drop"
   | { huge: number; status?: number; id?: string; sid?: string }
   | { hold: Promise<void>; then?: ScriptBehaviour; reached?: () => void } | { delay: number; then?: ScriptBehaviour };
 export const fakeMessageSid = () => `SM${randomBytes(16).toString("hex")}`;
+export const openSignal = () => ({ signal: new AbortController().signal });
 export const readBody = (req: IncomingMessage) => new Promise<string>((resolve, reject) => {
   const chunks: Buffer[] = [];
-  req.on("data", (c: Buffer) => chunks.push(c)); req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-  req.on("error", reject);
+  req.on("data", (c: Buffer) => chunks.push(c));
+  req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8"))); req.on("error", reject);
 });
 export function replyJson(res: ServerResponse, status: number, body: unknown, hdrs: Readonly<Record<string, string>> = {}) {
   if (res.destroyed || res.writableEnded) return;
@@ -69,7 +70,9 @@ async function runScripted<Req, Del>(
     queue: (...items: ScriptBehaviour[]) => { script.push(...items); },
     setFallback: (item: ScriptBehaviour) => { fallback = item; }, close: http.close };
 }
-const rErr = (statusCode: number, name: string, message: string) => ({ statusCode, name, message });
+const rErr = (statusCode: number, name: string, message: string) => ({ status: statusCode, body: { statusCode, name, message } });
+const tErr = (status: number, code: number, msg: string) =>
+  ({ status, body: { code, message: msg, more_info: `https://errors.example.test/${code}`, status } });
 const parseJson = (t: string): unknown => { try { return JSON.parse(t); } catch { return null; } };
 const reqPath = (req: IncomingMessage) => (req.url ?? "/").split("?")[0] ?? "/";
 
@@ -79,15 +82,13 @@ export async function startFakeResend(opts: { apiKey: string; clock: { now(): Da
   type Req = { method: string; path: string; headers: IncomingHttpHeaders; raw: string; body: unknown; at: number };
   type Del = { id: string; idempotencyKey: string | null; raw: string; body: unknown; at: number };
   const refusal = (r: Req) => {
-    if (r.path !== "/emails") return { status: 404, body: rErr(404, "not_found", "Not found.") };
-    if (r.method !== "POST") return { status: 405, body: rErr(405, "method_not_allowed", "Method not allowed.") };
-    const auth = r.headers.authorization;
-    if (!auth) return { status: 401, body: rErr(401, "missing_api_key", "Missing key.") };
-    if (auth !== `Bearer ${opts.apiKey}`) return { status: 403, body: rErr(403, "invalid_api_key", "Invalid key.") };
     const b = r.body as { from?: unknown; to?: unknown; subject?: unknown } | null;
-    if (!b || typeof b !== "object" || typeof b.from !== "string" || !Array.isArray(b.to) || typeof b.subject !== "string")
-      return { status: 422, body: rErr(422, "validation_error", "Missing field.") };
-    return null;
+    if (r.path !== "/emails") return rErr(404, "not_found", "Not found.");
+    if (r.method !== "POST") return rErr(405, "method_not_allowed", "Method not allowed.");
+    if (!r.headers.authorization) return rErr(401, "missing_api_key", "Missing key.");
+    if (r.headers.authorization !== `Bearer ${opts.apiKey}`) return rErr(403, "invalid_api_key", "Invalid key.");
+    return (!b || typeof b !== "object" || typeof b.from !== "string" || !Array.isArray(b.to) || typeof b.subject !== "string")
+      ? rErr(422, "validation_error", "Missing field.") : null;
   };
   return runScripted<Req, Del>(
     (req, raw) => ({ method: req.method ?? "", path: reqPath(req), headers: req.headers, raw, body: parseJson(raw), at: now() }),
@@ -100,9 +101,9 @@ export async function startFakeResend(opts: { apiKey: string; clock: { now(): Da
       if (key !== null) {
         const prev = keys.get(key); if (prev && now() - prev.at > windowMs) keys.delete(key);
         const cur = keys.get(key);
-        if (cur?.state === "p") return send(409, rErr(409, "concurrent_idempotent_requests", "In progress."));
+        if (cur?.state === "p") return send(409, rErr(409, "concurrent_idempotent_requests", "In progress.").body);
         if (cur?.state === "d")
-          return cur.raw === r.raw ? send(cur.status!, cur.res) : send(409, rErr(409, "invalid_idempotent_request", "Body mismatch."));
+          return cur.raw === r.raw ? send(cur.status!, cur.res) : send(409, rErr(409, "invalid_idempotent_request", "Body mismatch.").body);
         keys.set(key, { state: "p", raw: r.raw, at: r.at });
       }
       try { await Promise.all(waits); } catch (e) { if (key !== null) keys.delete(key); throw e; }
@@ -114,11 +115,8 @@ export async function startFakeResend(opts: { apiKey: string; clock: { now(): Da
 }
 export type FakeResend = Awaited<ReturnType<typeof startFakeResend>>;
 
-const tErr = (status: number, code: number, msg: string) =>
-  ({ code, message: msg, more_info: `https://errors.example.test/${code}`, status });
 export async function startFakeTwilio(opts: { accountSid: string; authToken?: string; apiKey?: { sid: string; secret: string } }) {
-  const optedOut = new Set<string>();
-  const basic = (u: string, p: string) => `Basic ${Buffer.from(`${u}:${p}`).toString("base64")}`;
+  const optedOut = new Set<string>(), basic = (u: string, p: string) => `Basic ${Buffer.from(`${u}:${p}`).toString("base64")}`;
   const allowed = new Set<string>([
     ...(opts.authToken === undefined ? [] : [basic(opts.accountSid, opts.authToken)]),
     ...(opts.apiKey === undefined ? [] : [basic(opts.apiKey.sid, opts.apiKey.secret)]),
@@ -127,16 +125,15 @@ export async function startFakeTwilio(opts: { accountSid: string; authToken?: st
     fields: readonly (readonly [string, string])[]; form: Readonly<Record<string, string>> };
   type Del = { sid: string; to: string; from: string; body: string; statusCallback: string | null; raw: string };
   const refusal = (r: Req) => {
-    if (!r.headers.authorization || !allowed.has(r.headers.authorization)) return { status: 401, body: tErr(401, 20003, "Auth.") };
-    const m = TWILIO_PATH.exec(r.path);
-    if (!m || m[1] !== opts.accountSid) return { status: 404, body: tErr(404, 20404, "No resource.") };
-    if (r.method !== "POST") return { status: 405, body: tErr(405, 20004, "Method.") };
-    const { To: to, From: from, Body: body } = r.form;
-    if (!to || !E164.test(to)) return { status: 400, body: tErr(400, 21211, "Bad To.") };
-    if (!from || !E164.test(from)) return { status: 400, body: tErr(400, 21212, "Bad From.") };
-    if (!body) return { status: 400, body: tErr(400, 21602, "No body.") };
-    if (body.length > 1600) return { status: 400, body: tErr(400, 21617, "Too long.") };
-    return optedOut.has(to) ? { status: 400, body: tErr(400, 21610, "Opted out.") } : null;
+    if (!r.headers.authorization || !allowed.has(r.headers.authorization)) return tErr(401, 20003, "Auth.");
+    const m = TWILIO_PATH.exec(r.path), { To: to, From: from, Body: body } = r.form;
+    if (!m || m[1] !== opts.accountSid) return tErr(404, 20404, "No resource.");
+    if (r.method !== "POST") return tErr(405, 20004, "Method.");
+    if (!to || !E164.test(to)) return tErr(400, 21211, "Bad To.");
+    if (!from || !E164.test(from)) return tErr(400, 21212, "Bad From.");
+    if (!body) return tErr(400, 21602, "No body.");
+    if (body.length > 1600) return tErr(400, 21617, "Too long.");
+    return optedOut.has(to) ? tErr(400, 21610, "Opted out.") : null;
   };
   const api = await runScripted<Req, Del>(
     (req, raw) => {
@@ -161,12 +158,10 @@ export type FakeTwilio = Awaited<ReturnType<typeof startFakeTwilio>>;
 export async function checkCommonHttpFaults(opts: {
   prefix: "resend" | "twilio";
   server: { url: string; received: readonly unknown[]; delivered: readonly unknown[]; queue: (...items: ScriptBehaviour[]) => void };
-  makeProvider: (baseUrl?: string) => DeliveryProvider;
-  makeRequest: () => ProviderSendRequest;
+  makeProvider: (baseUrl?: string) => DeliveryProvider; makeRequest: () => ProviderSendRequest;
   huge: { field: "id" | "sid"; val: string; errStatus: number; errExpected: unknown };
 }) {
   const { prefix, server, makeProvider, makeRequest, huge } = opts;
-  const open = () => ({ signal: new AbortController().signal });
   const [p, g, ac] = [makeProvider(), gate(), new AbortController()];
   server.queue({ hold: g.wait, then: { respond: 200, body: { [huge.field]: "late" } }, reached: g.reached });
   const pending = p.send(makeRequest(), { signal: ac.signal });
@@ -174,13 +169,13 @@ export async function checkCommonHttpFaults(opts: {
   server.queue({ delay: 300 }); const d0 = server.delivered.length;
   expect(await p.send(makeRequest(), { signal: AbortSignal.timeout(30) })).toEqual({ status: "uncertain", code: `${prefix}_timeout` });
   await new Promise((r) => setTimeout(r, 400)); expect(server.delivered.length).toBe(d0 + 1);
-  expect(await makeProvider(`http://127.0.0.1:${await closedPort()}`).send(makeRequest(), open()))
+  expect(await makeProvider(`http://127.0.0.1:${await closedPort()}`).send(makeRequest(), openSignal()))
     .toEqual({ status: "failed", code: `${prefix}_connect_econnrefused` });
-  server.queue("drop"); const dropped = await observeServer(server, () => p.send(makeRequest(), open()));
+  server.queue("drop"); const dropped = await observeServer(server, () => p.send(makeRequest(), openSignal()));
   expect([dropped.result.status, dropped.received.length, dropped.delivered.length]).toEqual(["uncertain", 1, 0]);
   server.queue({ huge: 65_537, [huge.field]: huge.val }, { huge: 1_048_576, status: huge.errStatus },
     { huge: 65_536, [huge.field]: huge.val });
-  expect([await p.send(makeRequest(), open()), await p.send(makeRequest(), open()), await p.send(makeRequest(), open())])
+  expect([await p.send(makeRequest(), openSignal()), await p.send(makeRequest(), openSignal()), await p.send(makeRequest(), openSignal())])
     .toEqual([{ status: "uncertain", code: `${prefix}_unreadable_success` }, huge.errExpected,
       { status: "accepted", providerMessageId: huge.val }]);
 }

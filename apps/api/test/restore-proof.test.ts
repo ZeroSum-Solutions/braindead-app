@@ -11,7 +11,7 @@ import {
   archiveDumpMajor, checkRestoredDatabase, countCopyRows, countPolicies, referencedRoles, restoreProof, scrubOutput, type RunTool,
 } from "../src/restore-proof.js";
 import { resolvePgTool } from "../src/pg-tools.js";
-import { shaHex } from "./setup/t11-helpers.js";
+import { shaHex, sm } from "./setup/t11-helpers.js";
 
 const REF = "prodprodprodprodprod";
 const majorOf = (tool: "pg_dump" | "pg_restore") => {
@@ -36,38 +36,7 @@ const stubRestore = (version: string, dump: number | null): RunTool => async (_f
   throw new Error("the guards must refuse before pg_restore restores anything");
 };
 
-describe("archive parsing & backup extensions", () => {
-  it("parses COPY counts, referenced roles/policies, dump major, scrubs output, and lists migration extensions", async () => {
-    const copySql = ["SET statement_timeout = 0;", "COPY public.crm_contacts (tenant_id, id) FROM stdin;", "a\t1", "a\t2", "\\.",
-      "COPY zs_internal.schema_migrations (name, checksum) FROM stdin;", "\\.", 'COPY public."Odd" (x) FROM stdin;', "v", "\\."].join("\n");
-    expect(Object.fromEntries(countCopyRows(copySql)))
-      .toEqual({ "public.crm_contacts": 2, "zs_internal.schema_migrations": 0, "public.Odd": 1 });
-    expect(() => countCopyRows("COPY public.t (x) FROM stdin;\nrow")).toThrow(/ends inside/);
-    const roleSql = ["ALTER TABLE public.t OWNER TO zs_migrator;", "ALTER FUNCTION extensions.f() OWNER TO supabase_admin;",
-      "GRANT SELECT ON TABLE public.t TO authenticated;", "GRANT ALL ON SCHEMA public TO zs_migrator WITH GRANT OPTION;",
-      "REVOKE ALL ON TABLE public.t FROM PUBLIC;", "REVOKE ALL ON FUNCTION public.f() FROM anon;",
-      "ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA extensions GRANT ALL ON TABLES TO postgres;",
-      'CREATE POLICY p ON public.t FOR SELECT TO authenticated, "Odd Role" USING ((tenant_id = x));',
-      "CREATE POLICY q ON public.t TO zs_dispatcher", "    grant usage on schema graphql to secret_body_role;"].join("\n");
-    expect([referencedRoles(roleSql), countPolicies(roleSql)])
-      .toEqual([["Odd Role", "anon", "authenticated", "supabase_admin", "zs_dispatcher", "zs_migrator"].sort(), 2]);
-    expect([archiveDumpMajor("--\n-- Dumped from database version 17.11\n-- Dumped by pg_dump version 17.11 (Homebrew)\n"),
-      archiveDumpMajor("SET x = 1;")]).toEqual([17, null]);
-    const out = scrubOutput(['pg_restore: error: could not execute query: ERROR:  null value in column "x" violates not-null constraint',
-      "DETAIL:  Failing row contains (a1, jane@example.com).", 'CONTEXT:  COPY crm_contacts, line 3: "jane@example.com"',
-      "Command was: INSERT INTO public.t VALUES ('jane@example.com');",
-      "connect postgres://u:secret@db.example.com/postgres failed"].join("\n"));
-    expect([out.includes("violates not-null constraint"), /jane|secret|DETAIL|CONTEXT|Command was/.test(out)]).toEqual([true, false]);
-    const dir = new URL("../../../supabase/migrations/", import.meta.url);
-    const names = new Set<string>();
-    for (const f of await readdir(dir))
-      for (const m of (await readFile(new URL(f, dir), "utf8")).matchAll(/CREATE EXTENSION(?: IF NOT EXISTS)? "?([a-z0-9_-]+)"?/gi))
-        names.add(m[1]!);
-    expect([names.size > 0, [...names].filter((n) => !(BACKUP_EXTENSIONS as readonly string[]).includes(n))]).toEqual([true, []]);
-  });
-});
-
-describe("restore proof refusals & local cluster checks", () => {
+describe("restore proof & archive parsing", () => {
   let db: TestDatabase, dir: string;
   const [tenantA, tenantB] = [randomUUID(), randomUUID()];
   const q = (sql: string, p: unknown[] = []) => db.pool.query(sql, p);
@@ -76,7 +45,7 @@ describe("restore proof refusals & local cluster checks", () => {
     await q("INSERT INTO tenants (tenant_id, name) VALUES ($1, 'A'), ($2, 'B')", [tenantA, tenantB]);
     for (const [t, n] of [[tenantA, 3], [tenantB, 2]] as const)
       for (let i = 0; i < n; i += 1)
-        await q("INSERT INTO crm_contacts (tenant_id, id, display_name, created_at, updated_at) VALUES ($1, $2, $3, now(), now())",
+        await q("INSERT INTO crm_contacts (tenant_id, id, display_name, created_at, updated_at) VALUES ($1,$2,$3,now(),now())",
           [t, randomUUID(), `c${i}`]);
   });
   afterAll(async () => { await db?.close(); await rm(dir, { recursive: true, force: true }); });
@@ -86,10 +55,9 @@ describe("restore proof refusals & local cluster checks", () => {
     dumpMajor !== null && restoreMajor !== null && dumpMajor === await serverMajor(db) && restoreMajor <= dumpMajor;
   const backUp = async (out: string) => {
     const u = new URL(db.url);
-    await takeBackup({
-      pool: db.pool, rootCertFile: null, projectRef: REF, out, clock: { now: () => new Date() }, searchPath: process.env.PATH,
-      connection: { host: u.hostname, port: u.port, user: decodeURIComponent(u.username), password: "", database: u.pathname.slice(1) },
-    });
+    await takeBackup({ pool: db.pool, rootCertFile: null, projectRef: REF, out, clock: { now: () => new Date() },
+      searchPath: process.env.PATH,
+      connection: { host: u.hostname, port: u.port, user: decodeURIComponent(u.username), password: "", database: u.pathname.slice(1) } });
   };
   const archiveFacts = async () => {
     const rows = new Map<string, number>();
@@ -102,7 +70,32 @@ describe("restore proof refusals & local cluster checks", () => {
     return { ledger: await readLedger(db.pool), rows, policies };
   };
 
-  it("refuses shared cluster, bad versions/refs, tampered manifest, and non-loopback cluster", async () => {
+  it("parses COPY/roles/policies/dump major, scrubs output, checks extensions, and refuses bad archives/clusters", async () => {
+    const copySql = ["SET statement_timeout = 0;", "COPY public.crm_contacts (tenant_id, id) FROM stdin;", "a\t1", "a\t2", "\\.",
+      "COPY zs_internal.schema_migrations (name, checksum) FROM stdin;", "\\.", 'COPY public."Odd" (x) FROM stdin;', "v", "\\."].join("\n");
+    const roleSql = ["ALTER TABLE public.t OWNER TO zs_migrator;", "ALTER FUNCTION extensions.f() OWNER TO supabase_admin;",
+      "GRANT SELECT ON TABLE public.t TO authenticated;", "GRANT ALL ON SCHEMA public TO zs_migrator WITH GRANT OPTION;",
+      "REVOKE ALL ON TABLE public.t FROM PUBLIC;", "REVOKE ALL ON FUNCTION public.f() FROM anon;",
+      "ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA extensions GRANT ALL ON TABLES TO postgres;",
+      'CREATE POLICY p ON public.t FOR SELECT TO authenticated, "Odd Role" USING ((tenant_id = x));',
+      "CREATE POLICY q ON public.t TO zs_dispatcher", "    grant usage on schema graphql to secret_body_role;"].join("\n");
+    const out = scrubOutput(['pg_restore: error: could not execute query: ERROR:  null value in column "x" violates not-null constraint',
+      "DETAIL:  Failing row contains (a1, jane@example.com).", 'CONTEXT:  COPY crm_contacts, line 3: "jane@example.com"',
+      "Command was: INSERT INTO public.t VALUES ('jane@example.com');",
+      "connect postgres://u:secret@db.example.com/postgres failed"].join("\n"));
+    const [mDir, names] = [new URL("../../../supabase/migrations/", import.meta.url), new Set<string>()];
+    for (const f of await readdir(mDir))
+      for (const m of (await readFile(new URL(f, mDir), "utf8")).matchAll(/CREATE EXTENSION(?: IF NOT EXISTS)? "?([a-z0-9_-]+)"?/gi))
+        names.add(m[1]!);
+    expect([Object.fromEntries(countCopyRows(copySql)), referencedRoles(roleSql), countPolicies(roleSql),
+      archiveDumpMajor("--\n-- Dumped from database version 17.11\n-- Dumped by pg_dump version 17.11 (Homebrew)\n"),
+      archiveDumpMajor("SET x = 1;"), out.includes("violates not-null constraint"),
+      /jane|secret|DETAIL|CONTEXT|Command was/.test(out), names.size > 0,
+      [...names].filter((n) => !(BACKUP_EXTENSIONS as readonly string[]).includes(n))]).toEqual([
+      { "public.crm_contacts": 2, "zs_internal.schema_migrations": 0, "public.Odd": 1 },
+      ["Odd Role", "anon", "authenticated", "supabase_admin", "zs_dispatcher", "zs_migrator"].sort(), 2, 17, null, true, false, true, []]);
+    expect(() => countCopyRows("COPY public.t (x) FROM stdin;\nrow")).toThrow(/ends inside/);
+
     const s = await serverMajor(db);
     const [shared, client, dumped, other] = await Promise.all([fakeArchive(dir, "shared.dump"), fakeArchive(dir, "client.dump"),
       fakeArchive(dir, "dumped.dump"), fakeArchive(dir, "other.dump", "otherotherotherother")]);
@@ -127,23 +120,23 @@ describe("restore proof refusals & local cluster checks", () => {
       [{ ...proofOpts, archivePath: shared, adminUrl: "postgres://postgres@db.example.com:5432/postgres" }, /127\.0\.0\.1 or localhost/],
     ] as [Parameters<typeof restoreProof>[0], RegExp][]) await expect(restoreProof(opts)).rejects.toThrow(pat);
   });
-  it("backs up, restores into a throwaway database, passes every check and drops it", async (ctx) => {
+
+  it("backs up, restores into throwaway DB, passes checks/drops it, and reports undroppable DB", async (ctx) => {
     if (!(await roundTrip())) ctx.skip();
     const out = join(dir, "proof.dump");
     await backUp(out);
     const rep = await restoreProof({ ...proofOpts, archivePath: out });
-    const d = rep.checks.at(-1)!.detail as {
+    type Detail = {
       tenantA: { id: string }; tenantB: { id: string }; unproven: { tables: number; names: string[] }; foreignDeleteProbes: number;
     };
+    const d = rep.checks.at(-1)!.detail as Detail;
     expect([rep.checks.filter((c) => !c.ok), rep.ok, rep.dropped, rep.checks.length, d.tenantA.id, d.tenantB.id,
       d.unproven.tables > 0, d.unproven.names.includes("crm_contacts"), d.foreignDeleteProbes > 0,
       (await q("SELECT 1 FROM pg_database WHERE datname = $1", [rep.database])).rowCount])
       .toEqual([[], true, true, 6, tenantA, tenantB, true, false, true, 0]);
-  });
-  it("reports a throwaway database it cannot drop, with its name and reason, and fails", async (ctx) => {
-    if (!(await roundTrip())) ctx.skip();
-    const out = join(dir, "cleanup.dump");
-    await backUp(out);
+
+    const out2 = join(dir, "cleanup.dump");
+    await backUp(out2);
     let name = "";
     const run: RunTool = async (file, args, env) => {
       const done = await promisify(execFile)(file, args, { env, encoding: "utf8", maxBuffer: 512 << 20 })
@@ -154,22 +147,23 @@ describe("restore proof refusals & local cluster checks", () => {
       if (dbArg && done.code === 0) { name = dbArg.slice("--dbname=".length); await q(`ALTER DATABASE "${name}" IS_TEMPLATE true`); }
       return done;
     };
-    const rep = await restoreProof({ ...proofOpts, archivePath: out, run });
+    const rep2 = await restoreProof({ ...proofOpts, archivePath: out2, run });
     try {
-      expect([rep.dropped, rep.ok, rep.database, rep.checks.filter((c) => !c.ok)]).toEqual([false, false, name, []]);
-      expect(rep.cleanupError).toMatch(/template/i);
+      expect([rep2.dropped, rep2.ok, rep2.database, rep2.checks.filter((c) => !c.ok), rep2.cleanupError])
+        .toEqual([false, false, name, [], sm(/template/i)]);
     } finally { await q(`ALTER DATABASE "${name}" IS_TEMPLATE false`); await q(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`); }
-  });
+  }, 30_000);
+
   it("fails checks on unforced RLS, missing policy/rows, tenant leaks, and non-privilege errors", async () => {
     const facts = await archiveFacts();
     const checks = () => checkRestoredDatabase(db.pool, db.runtimePool, facts);
     const failing = async () => (await checks()).filter((c) => !c.ok).map((c) => c.name);
     expect(await failing()).toEqual([]);
     await q("ALTER TABLE crm_contacts NO FORCE ROW LEVEL SECURITY");
-    expect(await failing()).toEqual([expect.stringMatching(/forces RLS/)]);
+    expect(await failing()).toEqual([sm(/forces RLS/)]);
     await q("ALTER TABLE crm_contacts FORCE ROW LEVEL SECURITY");
     await q("DELETE FROM crm_contacts WHERE tenant_id = $1 AND display_name = 'c0'", [tenantB]);
-    expect(await failing()).toEqual([expect.stringMatching(/exactly the rows/)]);
+    expect(await failing()).toEqual([sm(/exactly the rows/)]);
     await q("CREATE POLICY restore_proof_leak ON crm_contacts FOR SELECT TO authenticated USING (true)");
     try {
       expect(await failing()).toEqual(expect.arrayContaining([
@@ -191,8 +185,7 @@ describe("restore proof refusals & local cluster checks", () => {
       try {
         expect(((await denial()).detail as { leaks: Record<string, [string, string][]> }).leaks.aUpdatesB)
           .toEqual([["crm_contacts", "error P0001"]]);
-      }
-      finally { await q("DROP TRIGGER restore_proof_boom ON crm_contacts"); await q("DROP FUNCTION restore_proof_boom()"); }
+      } finally { await q("DROP TRIGGER restore_proof_boom ON crm_contacts"); await q("DROP FUNCTION restore_proof_boom()"); }
     } finally {
       await q("DROP POLICY restore_proof_leak ON crm_contacts");
       await q("REVOKE UPDATE, DELETE ON crm_contacts FROM authenticated");

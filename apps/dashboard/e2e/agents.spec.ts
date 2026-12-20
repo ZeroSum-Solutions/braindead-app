@@ -1,10 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
-  actAs, btn, expectDisabled, expectGone, expectNoSample, expectTexts, expectTids, expectValues,
-  lnk, navTo, openPage, region, shot, statusText, tid, writes,
+  actAs, btn, clickAndStatus, clickBtn, clickLnk, expectAlert, expectDisabled, expectGone, expectInvalid, expectNoSample,
+  expectStatus, expectTexts, expectTids, expectValues, fillAndClick, fillLabels, lnk, navTo, openPage, region, shot, sw,
+  tid, writes,
 } from "./helpers";
 
-// agents.md G-2..G-11 on the demo adapter (clock may be in quiet hours unless pinned).
 const card = (p: Page) => region(p, "Inquiry follow-up");
 const settings = (p: Page) => region(p, "Follow-up settings");
 const runs = (p: Page) => p.getByRole("list", { name: "Runs" }).locator(":scope > li");
@@ -32,7 +32,7 @@ test("shows the agent's state, that drafts wait for approval, and its recent run
   await expect(tid(runs(page).nth(1), "run-stop")).toHaveText("Stopped because the team stopped the agent.");
 
   const newest = runs(page).nth(0);
-  await btn(newest, /^Show details/).click();
+  await clickBtn(newest, /^Show details/);
   await expect(btn(newest, /^Hide details/)).toHaveAttribute("aria-expanded", "true");
   await expectTexts(tid(newest, "run-detail"), [
     "Skipped Noor Haddad: someone on the team replied first.", "Skipped Marguerite Okafor: someone on the team replied first.",
@@ -40,10 +40,10 @@ test("shows the agent's state, that drafts wait for approval, and its recent run
   await shot(page, "24-agents", info.project.name);
 
   const oldest = runs(page).nth(2);
-  await btn(oldest, /^Show details/).click();
+  await clickBtn(oldest, /^Show details/);
   const drafted = oldest.locator("[data-outcome=drafted]");
   await expect(drafted).toContainText("Drafted a follow-up for Marguerite Okafor. It waits in the Inbox for an owner's approval.");
-  await lnk(drafted, "Marguerite Okafor").click();
+  await clickLnk(drafted, "Marguerite Okafor");
   await expect(page).toHaveURL(/\/inbox\/c_5e0c1a2b-7d3f-4c8a-9b1e-000000000001$/);
   await expect(page.getByRole("article").getByRole("heading", { level: 2, name: "Marguerite Okafor" })).toBeVisible();
 });
@@ -66,12 +66,10 @@ test("staff can stop the agent but not resume it, change its settings or run it"
   await expect(tid(settings(page), "settings-owner-only")).toHaveText("Only an owner can change these settings.");
   await expect(settings(page)).toContainText("Quiet hours");
   await expectGone(btn(settings(page), "Save settings"), btn(card(page), "Run now"));
-  await card(page).getByLabel("Note for the team (optional)").fill("A customer asked us to pause");
-  await btn(card(page), "Stop the agent").click();
-  await expect(statusText(page, "Agent stopped. It drafts nothing until an owner resumes it.")).toBeVisible();
+  await fillAndClick(card(page), { "Note for the team (optional)": "A customer asked us to pause" }, "Stop the agent");
+  await expectStatus(page, "Agent stopped. It drafts nothing until an owner resumes it.");
   await expectTids(card(page), {
-    "followup-state": "Stopped",
-    "followup-killed": /^Stopped by you on .+\. Note: A customer asked us to pause$/,
+    "followup-state": "Stopped", "followup-killed": /^Stopped by you on .+\. Note: A customer asked us to pause$/,
   });
   await expect(tid(card(page), "followup-blocked")).toContainText("It is stopped. Nothing is drafted until an owner resumes it.");
   await expectDisabled(card(page), ["Resume"], "Only an owner can resume the agent.");
@@ -82,8 +80,7 @@ test("staff can stop the agent but not resume it, change its settings or run it"
   await actAs(page, "owner");
   await expect(tid(card(page), "followup-killed")).toHaveText(/^Stopped by a team member on /);
   await expect(btn(card(page), "Resume")).toBeEnabled();
-  await btn(card(page), "Resume").click();
-  await expect(statusText(page, /^Agent resumed\./)).toBeVisible();
+  await clickAndStatus(page, card(page), "Resume", /^Agent resumed\./);
   await expect(tid(card(page), "followup-state")).toHaveText(/^On(, waiting)?$/);
   await expect(btn(card(page), "Stop the agent")).toBeVisible();
 });
@@ -93,21 +90,15 @@ test("an owner saves the settings with the revision they started from", async ({
   const form = settings(page);
   const perDay = form.getByLabel("Drafts per day, at most");
   await expect(perDay).toHaveValue("10");
-  await perDay.fill("0");
-  await btn(form, "Save settings").click();
-  await expect(form.getByRole("alert")).toHaveText("Some settings need another look.");
-  await expect(perDay).toHaveAttribute("aria-invalid", "true");
-  await expect(perDay).toBeFocused();
-  await expect(perDay).toHaveAccessibleDescription("A whole number from 1 to 200.");
+  await fillAndClick(form, { "Drafts per day, at most": "0" }, "Save settings");
+  await expectAlert(form, "Some settings need another look.");
+  await expectInvalid(perDay, "A whole number from 1 to 200.", true);
   expect(await writes(page, "agent.settings.update")).toEqual([]);
 
-  await perDay.fill("12");
-  await form.getByLabel("Wait before following up (hours)").fill("48");
-  await form.getByLabel("From").fill("22:00");
-  await form.getByRole("switch", { name: "Draft follow-ups" }).click();
-  await expect(form.getByRole("switch", { name: "Draft follow-ups" })).toHaveAttribute("aria-checked", "false");
-  await btn(form, "Save settings").click();
-  await expect(statusText(page, "Settings saved.")).toBeVisible();
+  await fillLabels(form, { "Drafts per day, at most": "12", "Wait before following up (hours)": "48", From: "22:00" });
+  await sw(form, "Draft follow-ups").click();
+  await expect(sw(form, "Draft follow-ups")).toHaveAttribute("aria-checked", "false");
+  await clickAndStatus(page, form, "Save settings", "Settings saved.");
   await expect(tid(card(page), "followup-state")).toHaveText("Off");
   await expect(card(page)).toContainText("nobody has answered after 48 hours");
   await expect(tid(card(page), "followup-blocked")).toContainText("It is turned off.");
@@ -127,14 +118,13 @@ test("a save after another owner's says so and reloads the latest settings", asy
   const form = settings(page);
   await form.getByLabel("Wait before following up (hours)").fill("36");
   await page.evaluate(() => window.__zsDemo!.editAgentSettingsElsewhere());
-  await btn(form, "Save settings").click();
+  await clickBtn(form, "Save settings");
   await expect(tid(form, "settings-stale")).toHaveText(
     "Someone else saved these settings while you were editing. The latest settings are loaded below. Check them and save again.",
   );
   await expectValues(form, { "Drafts per day, at most": "15", "Wait before following up (hours)": "24" });
-  await form.getByLabel("Wait before following up (hours)").fill("36");
-  await btn(form, "Save settings").click();
-  await expect(statusText(page, "Settings saved.")).toBeVisible();
+  await fillAndClick(form, { "Wait before following up (hours)": "36" }, "Save settings");
+  await expectStatus(page, "Settings saved.");
   await expectGone(tid(form, "settings-stale"));
   const saves = await writes(page, "agent.settings.update");
   expect(saves.map((w) => [w.outcome, (w.payload as { expectedRevision: number }).expectedRevision]))
@@ -148,8 +138,7 @@ test("Run now adds a run, and is off on a server without a model", async ({ page
   await expect(runs(page)).toHaveCount(3);
   const runNow = btn(card(page), "Run now");
   await expect(runNow).toHaveAccessibleDescription("Looks for unanswered requests once, now. Its drafts wait in the Inbox for approval.");
-  await runNow.click();
-  await expect(statusText(page, /^Run finished\./)).toBeVisible();
+  await clickAndStatus(page, card(page), "Run now", /^Run finished\./);
   await expect(runs(page)).toHaveCount(4);
   await expect(runs(page).nth(0)).toContainText("You started it");
   await page.evaluate(() => window.__zsDemo!.setFollowUpModel(false));
@@ -179,18 +168,18 @@ test("a double tap on Stop the agent stops it once, with one toast", async ({ pa
 test("turned off, Run now waits but Stop still latches, so turning it on needs a Resume", async ({ page }, info) => {
   await openAgents(page);
   const form = settings(page);
-  const enabled = form.getByRole("switch", { name: "Draft follow-ups" });
+  const enabled = sw(form, "Draft follow-ups");
   await enabled.click();
-  await btn(form, "Save settings").click();
+  await clickBtn(form, "Save settings");
   await expect(tid(card(page), "followup-state")).toHaveText("Off");
   await expect(btn(card(page), "Run now")).toBeDisabled();
-  await btn(card(page), "Go to the Draft follow-ups switch").click();
+  await clickBtn(card(page), "Go to the Draft follow-ups switch");
   await expect(enabled).toBeFocused();
   await shot(page, "25-agents-off", info.project.name);
-  await btn(card(page), "Stop the agent").click();
+  await clickBtn(card(page), "Stop the agent");
   await expect(btn(card(page), "Resume")).toBeVisible();
   await enabled.click();
-  await btn(form, "Save settings").click();
+  await clickBtn(form, "Save settings");
   await expect(tid(card(page), "followup-state")).toHaveText("Stopped");
   await expect(btn(card(page), "Resume")).toBeVisible();
 });
@@ -199,13 +188,12 @@ test("Run now drafts a follow-up that waits in the Inbox under the agent's name"
   await page.clock.setFixedTime(new Date("2026-10-21T19:00:00.000Z"));
   await openAgents(page);
   await expectTids(card(page), { "followup-state": "On", "followup-blocked": "It can draft now." });
-  await btn(card(page), "Run now").click();
-  await expect(statusText(page, "Run finished. Drafted 1 follow-up, skipped 0.")).toBeVisible();
+  await clickAndStatus(page, card(page), "Run now", "Run finished. Drafted 1 follow-up, skipped 0.");
   await expect(runs(page)).toHaveCount(4);
   const run = runs(page).nth(0);
   await expect(run).toContainText("Drafted 1 follow-up, skipped 0.");
-  await btn(run, /^Show details/).click();
-  await lnk(run.locator("[data-outcome=drafted]"), "Linnea Castellanos").click();
+  await clickBtn(run, /^Show details/);
+  await clickLnk(run.locator("[data-outcome=drafted]"), "Linnea Castellanos");
   await expect(page).toHaveURL(/\/inbox\/c_[0-9a-f-]{36}$/);
   const draft = page.locator("[data-entry=reply][data-status=draft]");
   await expectTids(draft, { "agent-draft": "Follow-up agent", "reply-status": "Draft" });
@@ -219,19 +207,18 @@ test("an owner saves last month's invoices, sees the steps and files, and stops 
   const tasks = region(page, "Website tasks");
   await expect(tid(tasks, "browser-state")).toHaveText("Ready");
   await expectTexts(tasks, ["It only reads", "No runs yet"]);
-  await btn(tasks, "Save invoices now").click();
-  await expect(statusText(page, "Run started. Watch its steps below.")).toBeVisible();
+  await clickAndStatus(page, tasks, "Save invoices now", "Run started. Watch its steps below.");
   const dl = tasks.getByRole("list", { name: "Website downloads" }).locator(":scope > li");
   await expect(dl).toHaveCount(1);
   await expect(dl.first()).toContainText("Done");
   await expect(tid(dl.first(), "browser-run-counts")).toContainText("5 steps, 2 files");
-  await btn(dl.first(), "Show the steps and files").click();
+  await clickBtn(dl.first(), "Show the steps and files");
   await expect(tid(tasks, "browser-step")).toHaveCount(5);
   await expect(tid(tasks, "browser-file")).toHaveCount(2);
   await expect(tid(tasks, "browser-usage")).toContainText("Today: 1 run of 5");
-  await btn(tasks, "Stop website tasks").click();
+  await clickBtn(tasks, "Stop website tasks");
   await expectTids(tasks, { "browser-state": "Stopped", "browser-blocked": "Website tasks are stopped. An owner can resume them." });
   await expect(btn(tasks, "Save invoices now")).toBeDisabled();
-  await btn(tasks, "Resume website tasks").click();
+  await clickBtn(tasks, "Resume website tasks");
   await expect(tid(tasks, "browser-state")).toHaveText("Ready");
 });

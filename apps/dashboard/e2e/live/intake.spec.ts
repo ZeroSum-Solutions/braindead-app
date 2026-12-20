@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { findWebsiteBooking, navTo, region, shot, statusText, tid, viewportShot } from "../helpers";
+import { clickAndStatus, expectGone, findWebsiteBooking, navTo, region, shot, tid, viewportShot } from "../helpers";
 import { LIVE } from "./env";
 import { expect, test } from "./fixtures";
 import { bookingKey, bookPublicSlot, LIVE_PREFIX } from "./helpers";
@@ -30,10 +30,7 @@ test("books through the widget on a client's site, then the owner links the poss
     await bookPublicSlot(widget, "M. Ashby", "maren.ashby@example.com", { updates: true });
     expect(await site.locator("iframe").evaluate((f) => f.getBoundingClientRect().height)).toBeGreaterThanOrEqual(320);
     await viewportShot(site, "19-widget-booked", info.project.name, LIVE_PREFIX);
-  } finally {
-    await site.close();
-    await clientSite.close();
-  }
+  } finally { await site.close(); await clientSite.close(); }
 
   await page.reload();
   await expect(tid(await findWebsiteBooking(page, "M. Ashby"), "website-badge")).toHaveText("Website · to review");
@@ -43,13 +40,11 @@ test("books through the widget on a client's site, then the owner links the poss
   const request = tid(region(page, "Website bookings to review"), "website-request").filter({ hasText: "M. Ashby" });
   await expect(request).toBeVisible();
   await shot(page, "21-website-requests", info.project.name, LIVE_PREFIX);
-  await request.getByRole("button", { name: "Same person as Maren Ashby" }).click();
-  await expect(statusText(page, "Linked the booking to Maren Ashby.")).toBeVisible();
-  await expect(request).toHaveCount(0);
+  await clickAndStatus(page, request, "Same person as Maren Ashby", "Linked the booking to Maren Ashby.");
+  await expectGone(request);
 
   await page.route("**/api/v1/booking/bookings**", async (route) => {
-    await new Promise((r) => setTimeout(r, 800));
-    await route.continue();
+    await new Promise((r) => setTimeout(r, 800)); await route.continue();
   });
   await navTo(page, "Calendar");
   await expect(tid(await findWebsiteBooking(page, "Maren Ashby"), "website-badge")).toHaveText("Website");

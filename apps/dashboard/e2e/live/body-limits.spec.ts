@@ -1,27 +1,18 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer as createHttpServer, type Server } from "node:http";
-import { connect, createServer } from "node:net";
+import { connect } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { childEnv } from "./child-env";
 import { createFakeGoTrue, memoryAuthStore, serveFakeGoTrue, type FakeGoTrue } from "./fake-gotrue";
+import { bindPort, stopChild } from "./helpers";
 import { redactJwts } from "./redact";
 
-// Raw-socket body-limit checks against .next-live (2 KiB /api/sign-in, 64 KiB /api/v1 proxy).
 const dashboardDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 interface Upload { sent: number; response: string; hungUp: boolean }
-
-const freePort = () => new Promise<number>((resolve, reject) => {
-  const s = createServer();
-  s.once("error", reject);
-  s.listen(0, "127.0.0.1", () => {
-    const addr = s.address();
-    s.close(() => (addr && typeof addr === "object" ? resolve(addr.port) : reject(new Error("no port"))));
-  });
-});
 
 function completeBody(res: string): boolean {
   const [head, ...rest] = res.split("\r\n\r\n");
@@ -94,7 +85,7 @@ test.describe("request body limits on a running server", () => {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ items: [] }));
     });
     await new Promise<void>((r) => api!.listen(0, "127.0.0.1", r));
-    port = await freePort();
+    port = await bindPort();
     origin = `http://127.0.0.1:${port}`;
     web = spawn("pnpm", ["exec", "next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
       cwd: dashboardDir, detached: true, stdio: ["ignore", "pipe", "pipe"],
@@ -121,11 +112,7 @@ test.describe("request body limits on a running server", () => {
   });
 
   test.afterAll(async () => {
-    if (web?.pid !== undefined && web.exitCode === null) {
-      const exited = new Promise((r) => web!.once("exit", r));
-      try { process.kill(-web.pid, "SIGTERM"); } catch { /* gone */ }
-      await exited;
-    }
+    await stopChild(web);
     await closeAuth?.();
     await new Promise((r) => (api ? api.close(r) : r(undefined)));
   });
@@ -151,8 +138,7 @@ test.describe("request body limits on a running server", () => {
   ]) {
     test(c.name, async () => {
       const otpBefore = gotrue.calls.filter((x) => x.path === "/auth/v1/otp").length;
-      const headers = c.check === "api" ? { Cookie: cookie, ...c.headers } : c.headers;
-      const res = await upload(port, head(c.path, headers), c.pieces);
+      const res = await upload(port, head(c.path, c.check === "api" ? { Cookie: cookie, ...c.headers } : c.headers), c.pieces);
       expect(statusOf(res), res.response).toBe(413);
       expect(res.response).toContain(c.body);
       if (c.sent[0] === 0 && c.sent[1] === 0) expect(res.sent).toBe(0);
@@ -165,8 +151,7 @@ test.describe("request body limits on a running server", () => {
   test("a client that hangs up mid-body does not hurt the server", async () => {
     const callsBefore = apiCalls;
     for (const [target, headers] of [
-      ["/api/sign-in", { "Content-Length": "1000" }],
-      ["/api/sign-in", { "Transfer-Encoding": "chunked" }],
+      ["/api/sign-in", { "Content-Length": "1000" }], ["/api/sign-in", { "Transfer-Encoding": "chunked" }],
       ["/api/v1/crm/contacts", { Cookie: cookie, "Content-Length": "20000" }],
       ["/api/v1/crm/contacts", { Cookie: cookie, "Transfer-Encoding": "chunked" }],
     ] as const) {

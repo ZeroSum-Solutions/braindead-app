@@ -2,8 +2,7 @@ import { describe, expect, it } from "vitest";
 import { addressesIn, classifyInbound, type ClassifyContext, type InboundMessage } from "../../src/outreach/classify.js";
 
 const ctx: ClassifyContext = {
-  mailboxAddress: "sam@sender.example",
-  ownMessageIds: new Set(["own-1"]),
+  mailboxAddress: "sam@sender.example", ownMessageIds: new Set(["own-1"]),
   prospectByThread: new Map([["t1", "p1"], ["t2", "p2"]]),
   prospectByAddress: new Map([["pat@acme.example", "p1"], ["lee@beta.example", "p2"], ["kim@gamma.example", "p3"]]),
 };
@@ -44,14 +43,13 @@ describe("classifyInbound (OS-19)", () => {
     ["owner new thread", m("o2", "new", { from: "sam@sender.example" }, ["SENT"]), { kind: "unmatched" }],
     ["unmatched", m("u1", "t9", { from: "newsletter@news.example" }), { kind: "unmatched" }],
     ["missing headers", m("u2", "t9", {}), { kind: "unmatched" }],
-  ])("%s", (_label, input, expected) => { expect(classifyInbound(input, ctx)).toEqual(expected); });
+  ])("%s", (_l, input, expected) => { expect(classifyInbound(input, ctx)).toEqual(expected); });
 
-  it.each<[string | undefined, string[]]>([
-    ['"A, B" <A@x.example>, c@y.example (note)', ["a@x.example", "c@y.example"]],
-    [undefined, []], ["Name<A@x.example>", ["a@x.example"]], ["<<a@x.example>>", []],
-  ])("addressesIn(%j)", (input, expected) => { expect(addressesIn(input)).toEqual(expected); });
-
-  it("stays linear on hostile header values", () => {
+  it("parses addresses and stays linear on hostile header values", () => {
+    for (const [inp, exp] of [
+      ['"A, B" <A@x.example>, c@y.example (note)', ["a@x.example", "c@y.example"]],
+      [undefined, []], ["Name<A@x.example>", ["a@x.example"]], ["<<a@x.example>>", []],
+    ] as Array<[string | undefined, string[]]>) expect(addressesIn(inp)).toEqual(exp);
     const started = performance.now();
     addressesIn("<!@".repeat(50_000) + "!".repeat(50_000));
     expect(performance.now() - started).toBeLessThan(500);

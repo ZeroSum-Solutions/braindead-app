@@ -1,7 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import {
-  actAs, dealCard, expectFetched, expectIdle, h1, mainNav, openAccountItem, openPage, seriousAxe, tid,
+  actAs, clickBtn, dealCard, expectFetched, expectGone, expectIdle, h1, mainNav, openAccountItem, openPage, seriousAxe, sw, tid,
 } from "./helpers";
 
 const PAGES = [
@@ -18,39 +18,34 @@ const pickTheme = (page: Page, theme: (typeof THEMES)[number]) =>
 
 async function open(page: Page, path: string, heading: string) {
   await openPage(page, path, heading);
-  // Check contrast against the brightest gradient stop (axe skips contrast over gradients).
   await page.addStyleTag({
     content: "html { --surface-lit: color-mix(in srgb, var(--surface), white 3.5%) !important; } "
       + "html[data-theme=light] { --surface-lit: #fbfbfc !important; }",
   });
 }
 
-const smallTargets = (page: Page) => page.evaluate(() => {
-  const sel = "a[href], button, select, input:not([type=hidden]), textarea, [role=switch], [role=menuitem]";
-  return [...document.querySelectorAll<HTMLElement>(sel)].flatMap((el) => {
+const domAudit = (page: Page) => page.evaluate(() => {
+  const smallTargets = [...document.querySelectorAll<HTMLElement>(
+    "a[href], button, select, input:not([type=hidden]), textarea, [role=switch], [role=menuitem]",
+  )].flatMap((el) => {
     const b = el.getBoundingClientRect();
-    if (b.width <= 1 || b.height <= 1 || getComputedStyle(el).visibility === "hidden") return [];
-    if (b.width >= 43 && b.height >= 43) return [];
+    if (b.width <= 1 || b.height <= 1 || getComputedStyle(el).visibility === "hidden" || (b.width >= 43 && b.height >= 43)) return [];
     const label = (el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 40);
     return [`${el.tagName.toLowerCase()} "${label}" ${Math.round(b.width)}x${Math.round(b.height)}`];
   });
-});
-
-const brokenLabels = (page: Page) => page.evaluate(() => [...document.querySelectorAll("label[for]")].flatMap((label) => {
-  const target = document.getElementById(label.getAttribute("for")!);
-  const ok = target !== null && ["INPUT", "SELECT", "TEXTAREA", "BUTTON", "METER", "OUTPUT", "PROGRESS"].includes(target.tagName);
-  return ok ? [] : [`label "${label.textContent?.trim()}" -> ${target?.tagName ?? "nothing"}`];
-}));
-
-const silentDisabled = (page: Page) => page.evaluate(() =>
-  [...document.querySelectorAll<HTMLButtonElement>("button:disabled, [role=switch][disabled]")].flatMap((btn) => {
-    if (btn.getBoundingClientRect().width <= 1 || btn.getAttribute("aria-busy") === "true") return [];
-    if (/^Pick /.test(btn.textContent ?? "")) return [];
-    const reasons = (btn.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean)
-      .map((id) => document.getElementById(id))
+  const brokenLabels = [...document.querySelectorAll("label[for]")].flatMap((label) => {
+    const t = document.getElementById(label.getAttribute("for")!);
+    const ok = t !== null && ["INPUT", "SELECT", "TEXTAREA", "BUTTON", "METER", "OUTPUT", "PROGRESS"].includes(t.tagName);
+    return ok ? [] : [`label "${label.textContent?.trim()}" -> ${t?.tagName ?? "nothing"}`];
+  });
+  const silentDisabled = [...document.querySelectorAll<HTMLButtonElement>("button:disabled, [role=switch][disabled]")].flatMap((b) => {
+    if (b.getBoundingClientRect().width <= 1 || b.getAttribute("aria-busy") === "true" || /^Pick /.test(b.textContent ?? "")) return [];
+    const reasons = (b.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean).map((id) => document.getElementById(id))
       .filter((n): n is HTMLElement => n !== null && n.getBoundingClientRect().height > 0 && (n.textContent ?? "").trim() !== "");
-    return reasons.length > 0 ? [] : [`"${(btn.getAttribute("aria-label") ?? btn.textContent ?? "").trim()}"`];
-  }));
+    return reasons.length > 0 ? [] : [`"${(b.getAttribute("aria-label") ?? b.textContent ?? "").trim()}"`];
+  });
+  return { smallTargets, brokenLabels, silentDisabled };
+});
 
 async function clippedFocusRings(page: Page, maxTabs = 45) {
   const problems = new Set<string>();
@@ -63,11 +58,9 @@ async function clippedFocusRings(page: Page, maxTabs = 45) {
       const s = getComputedStyle(el);
       const name = `${el.tagName.toLowerCase()} "${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 30)}"`;
       if (s.outlineStyle === "none" || parseFloat(s.outlineWidth) < 2) return `${name} has no visible focus outline`;
-      const r = parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth);
-      const b = el.getBoundingClientRect();
+      const [r, b] = [parseFloat(s.outlineOffset) + parseFloat(s.outlineWidth), el.getBoundingClientRect()];
       for (let n = el.parentElement; n && n !== document.body; n = n.parentElement) {
-        const c = getComputedStyle(n);
-        const a = n.getBoundingClientRect();
+        const [c, a] = [getComputedStyle(n), n.getBoundingClientRect()];
         const [il, it] = [a.left + n.clientLeft, a.top + n.clientTop];
         const cutX = c.overflowX !== "visible" && (b.left - r < il - 1 || b.right + r > il + n.clientWidth + 1);
         const cutY = c.overflowY !== "visible" && (b.top - r < it - 1 || b.bottom + r > it + n.clientHeight + 1);
@@ -83,23 +76,22 @@ async function clippedFocusRings(page: Page, maxTabs = 45) {
 async function checkClean(page: Page, label = "") {
   const p = label ? `${label}: ` : "";
   await expectIdle(page);
+  const { smallTargets, brokenLabels, silentDisabled } = await domAudit(page);
   expect(await seriousAxe(page, undefined, true), `${p}serious or critical axe violations`).toEqual([]);
-  expect(await smallTargets(page), `${p}targets under 44px`).toEqual([]);
-  expect(await brokenLabels(page), `${p}labels without a control`).toEqual([]);
-  expect(await silentDisabled(page), `${p}disabled buttons without a visible reason`).toEqual([]);
+  expect(smallTargets, `${p}targets under 44px`).toEqual([]);
+  expect(brokenLabels, `${p}labels without a control`).toEqual([]);
+  expect(silentDisabled, `${p}disabled buttons without a visible reason`).toEqual([]);
   expect(await clippedFocusRings(page), `${p}focus rings`).toEqual([]);
 }
 
 async function checkContrast(page: Page, label: string) {
   const axe = await new AxeBuilder({ page }).withRules(["color-contrast"]).analyze();
-  const failures = axe.violations.flatMap((v) => v.nodes.slice(0, 5).map((n) => n.target.join(" ")));
-  expect(failures, label).toEqual([]);
+  expect(axe.violations.flatMap((v) => v.nodes.slice(0, 5).map((n) => n.target.join(" "))), label).toEqual([]);
 }
 
 test.describe("accessibility", () => {
   for (const [path, heading] of PAGES) {
-    test(`${path} has no serious axe issues, small targets, broken labels, silent disabled buttons or clipped focus`,
-      async ({ page }) => {
+    test(`${path} has no serious axe issues, small targets, broken labels, silent disabled buttons or clipped focus`, async ({ page }) => {
       await pickTheme(page, "light");
       await open(page, path, heading);
       await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
@@ -109,20 +101,20 @@ test.describe("accessibility", () => {
 
   test("/setup's preview and applied views have no serious axe issues, small targets, broken labels, silent disabled buttons or clipped"
     + " focus", async ({ page }) => {
-      await pickTheme(page, "light");
-      await open(page, "/setup", "Setup");
-      await tid(page, "template-fitness").getByRole("button", { name: "See the full preview" }).click();
-      await expect(h1(page, "Gym or personal trainer")).toBeVisible();
-      await checkClean(page, "preview");
-      await page.getByRole("button", { name: "Set up with this template" }).click();
-      await expect(h1(page, "This week")).toBeVisible();
-      await openAccountItem(page, "Setup");
-      await expect(tid(page, "applied-page")).toBeVisible();
-      await checkClean(page, "applied");
-      await actAs(page, "staff");
-      await expect(page.getByRole("switch", { name: "Take the booking page live" })).toBeDisabled();
-      await checkClean(page, "applied, staff");
-    });
+    await pickTheme(page, "light");
+    await open(page, "/setup", "Setup");
+    await clickBtn(tid(page, "template-fitness"), "See the full preview");
+    await expect(h1(page, "Gym or personal trainer")).toBeVisible();
+    await checkClean(page, "preview");
+    await clickBtn(page, "Set up with this template");
+    await expect(h1(page, "This week")).toBeVisible();
+    await openAccountItem(page, "Setup");
+    await expect(tid(page, "applied-page")).toBeVisible();
+    await checkClean(page, "applied");
+    await actAs(page, "staff");
+    await expect(sw(page, "Take the booking page live")).toBeDisabled();
+    await checkClean(page, "applied, staff");
+  });
 
   for (const theme of THEMES) {
     for (const [path, heading] of PAGES) {
@@ -141,7 +133,6 @@ test.describe("accessibility", () => {
       await expectIdle(page);
       await checkContrast(page, `${theme}-theme thread contrast`);
     });
-    // WCAG 1.4.11: lit nav item needs 3:1 against the nav bar.
     test(`the lit nav item stands out from the bar in the ${theme} theme`, async ({ page }) => {
       await pickTheme(page, theme);
       await open(page, "/", "This week");
@@ -164,11 +155,10 @@ test.describe("accessibility", () => {
 
   test("the site editor's labels all point at controls, and its disabled buttons say why", async ({ page }) => {
     await open(page, "/site", "Site");
-    await page.getByRole("button", { name: "Edit site" }).click();
+    await clickBtn(page, "Edit site");
     await expect(page.getByRole("dialog")).toBeVisible();
-    expect(await brokenLabels(page)).toEqual([]);
-    expect(await silentDisabled(page)).toEqual([]);
-    expect(await seriousAxe(page, '[role="dialog"]')).toEqual([]);
+    const { brokenLabels, silentDisabled } = await domAudit(page);
+    expect([brokenLabels, silentDisabled, await seriousAxe(page, '[role="dialog"]')]).toEqual([[], [], []]);
   });
 
   test("an open conversation keeps one visible h1 and takes focus", async ({ page }) => {
@@ -185,7 +175,7 @@ test.describe("accessibility", () => {
   test("toasts can be dismissed from the keyboard and stay at least ten seconds", async ({ page }, info) => {
     await page.clock.install();
     await page.goto("/customers?view=pipeline");
-    if (info.project.name === "phone") await page.getByRole("button", { name: /^Design/ }).click();
+    if (info.project.name === "phone") await clickBtn(page, /^Design/);
     await expectFetched(page);
     await page.evaluate(() => {
       const log: { added?: number; removed?: number } = {};
@@ -202,13 +192,12 @@ test.describe("accessibility", () => {
     const toast = tid(page, "toast").filter({ hasText: "Moved to Deposit." });
     await expect(toast).toBeVisible();
     await page.clock.runFor(11_000);
-    await expect(toast).toHaveCount(0);
-    const shown = await page.evaluate(() => {
+    await expectGone(toast);
+    expect(await page.evaluate(() => {
       const log = (window as unknown as { __toastLog: { added: number; removed: number } }).__toastLog;
       return log.removed - log.added;
-    });
-    expect(shown, "ms the toast stayed").toBeGreaterThanOrEqual(10_000);
-    if (info.project.name === "phone") await page.getByRole("button", { name: /^Deposit/ }).click();
+    }), "ms the toast stayed").toBeGreaterThanOrEqual(10_000);
+    if (info.project.name === "phone") await clickBtn(page, /^Deposit/);
     await ring.getByRole("combobox").selectOption({ label: "Design" });
     const next = tid(page, "toast").filter({ hasText: "Moved to Design." });
     await expect(next).toBeVisible();
@@ -216,6 +205,6 @@ test.describe("accessibility", () => {
     await dismiss.focus();
     await expect(dismiss).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(next).toHaveCount(0);
+    await expectGone(next);
   });
 });

@@ -6,41 +6,37 @@ interface Seen { method: string; url: URL; headers: Record<string, string>; body
 function stub(respond: (seen: Seen) => Response | Promise<Response>) {
   const seen: Seen[] = [];
   const fetch = async (input: string, init: RequestInit) => {
-    const entry: Seen = {
+    const e: Seen = {
       method: String(init.method), url: new URL(input), headers: init.headers as Record<string, string>,
       body: typeof init.body === "string" ? JSON.parse(init.body) : undefined, redirect: init.redirect,
     };
-    seen.push(entry);
-    return respond(entry);
+    seen.push(e);
+    return respond(e);
   };
   return { seen, client: createGmailClient({ fetch, config: { baseUrl: "https://gmail.test" } }) };
 }
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-const TOKEN = "access-token-value";
-const fail = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e as GmailRequestFailed);
+const TOKEN = "access-token-value", fail = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e as GmailRequestFailed);
 
-describe("createGmailClient requests (OS-21)", () => {
-  it("sends raw/threadId via POST with bearer header only", async () => {
-    const { seen, client } = stub(() => json(200, { id: "m1", threadId: "t1", labelIds: ["SENT"] }));
-    expect(await client.send(TOKEN, { raw: "cmF3", threadId: "t0" })).toEqual({ id: "m1", threadId: "t1", labelIds: ["SENT"] });
-    await client.send(TOKEN, { raw: "cmF3" });
-    expect(seen[0]).toMatchObject({ method: "POST", redirect: "manual", body: { raw: "cmF3", threadId: "t0" } });
-    expect([seen[0]!.url.pathname, seen[0]!.headers.Authorization, seen[1]!.body])
+describe("createGmailClient requests, errors and fetch guard (OS-15, OS-21, OS-25)", () => {
+  it("sends raw/threadId with bearer header and reads message/thread/history/profile metadata", async () => {
+    const s = stub(() => json(200, { id: "m1", threadId: "t1", labelIds: ["SENT"] }));
+    expect(await s.client.send(TOKEN, { raw: "cmF3", threadId: "t0" })).toEqual({ id: "m1", threadId: "t1", labelIds: ["SENT"] });
+    await s.client.send(TOKEN, { raw: "cmF3" });
+    expect(s.seen[0]).toMatchObject({ method: "POST", redirect: "manual", body: { raw: "cmF3", threadId: "t0" } });
+    expect([s.seen[0]!.url.pathname, s.seen[0]!.headers.Authorization, s.seen[1]!.body])
       .toEqual(["/gmail/v1/users/me/messages/send", `Bearer ${TOKEN}`, { raw: "cmF3" }]);
-    for (const e of seen) expect(e.url.href).not.toContain(TOKEN);
-  });
+    for (const e of s.seen) expect(e.url.href).not.toContain(TOKEN);
 
-  it("reads message/thread metadata (null on 404), history (404 -> history_expired), and profile", async () => {
     const msgStub = stub((r) => r.url.pathname.endsWith("/gone") ? json(404, { error: { code: 404 } })
       : json(200, { id: "m1", threadId: "t1", labelIds: ["INBOX"], payload: { headers: [
         { name: "From", value: "a@b.c" }, { name: "X-Zs-Ref", value: "ref-1" }, { name: "Received", value: "ignored" }] } }));
     expect(await msgStub.client.getMessageHeaders(TOKEN, "m1", ["From", "X-Zs-Ref"]))
       .toEqual({ id: "m1", threadId: "t1", labelIds: ["INBOX"], headers: { from: "a@b.c", "x-zs-ref": "ref-1" } });
     expect([msgStub.seen[0]!.method, msgStub.seen[0]!.url.pathname, msgStub.seen[0]!.url.searchParams.get("format"),
-      msgStub.seen[0]!.url.searchParams.getAll("metadataHeaders")])
-      .toEqual(["GET", "/gmail/v1/users/me/messages/m1", "metadata", ["From", "X-Zs-Ref"]]);
-    expect(await msgStub.client.getMessageHeaders(TOKEN, "gone", ["From"])).toBeNull();
+      msgStub.seen[0]!.url.searchParams.getAll("metadataHeaders"), await msgStub.client.getMessageHeaders(TOKEN, "gone", ["From"])])
+      .toEqual(["GET", "/gmail/v1/users/me/messages/m1", "metadata", ["From", "X-Zs-Ref"], null]);
 
     const thrStub = stub((r) => r.url.pathname.endsWith("/gone") ? json(404, {}) : json(200, {
       messages: [{ id: "m1", threadId: "t1", labelIds: ["SENT"], payload: { headers: [{ name: "Message-ID", value: "<x@y>" }] } },
@@ -49,14 +45,12 @@ describe("createGmailClient requests (OS-21)", () => {
     expect(await thrStub.client.getThreadHeaders(TOKEN, "t1", ["Message-ID"])).toEqual([
       { id: "m1", threadId: "t1", labelIds: ["SENT"], headers: { "message-id": "<x@y>" } },
       { id: "m2", threadId: "t1", labelIds: [], headers: {} }]);
-    expect([thrStub.seen[0]!.url.pathname, thrStub.seen[0]!.url.searchParams.get("format")])
-      .toEqual(["/gmail/v1/users/me/threads/t1", "metadata"]);
-    expect(await thrStub.client.getThreadHeaders(TOKEN, "gone", ["Message-ID"])).toBeNull();
+    expect([thrStub.seen[0]!.url.pathname, thrStub.seen[0]!.url.searchParams.get("format"),
+      await thrStub.client.getThreadHeaders(TOKEN, "gone", ["Message-ID"])]).toEqual(["/gmail/v1/users/me/threads/t1", "metadata", null]);
 
     const histStub = stub(() => json(200, {
       history: [{ id: "5", messagesAdded: [{ message: { id: "m1", threadId: "t1", labelIds: ["INBOX"] } },
-        { message: { id: "m2", threadId: "t2" } }] }, { id: "6" }],
-      nextPageToken: "next", historyId: "77",
+        { message: { id: "m2", threadId: "t2" } }] }, { id: "6" }], nextPageToken: "next", historyId: "77",
     }));
     expect(await histStub.client.listHistory(TOKEN, { startHistoryId: "50", pageToken: "p1" })).toEqual({
       messages: [{ id: "m1", threadId: "t1", labelIds: ["INBOX"] }, { id: "m2", threadId: "t2", labelIds: [] }],
@@ -68,38 +62,25 @@ describe("createGmailClient requests (OS-21)", () => {
       .toMatchObject({ code: "history_expired", retry: false, status: 404 });
 
     const profStub = stub(() => json(200, { emailAddress: "me@example.com", historyId: "123", messagesTotal: 9 }));
-    expect(await profStub.client.getProfile(TOKEN)).toEqual({ emailAddress: "me@example.com", historyId: "123" });
-    expect(profStub.seen[0]!.url.pathname).toBe("/gmail/v1/users/me/profile");
+    expect([await profStub.client.getProfile(TOKEN), profStub.seen[0]!.url.pathname])
+      .toEqual([{ emailAddress: "me@example.com", historyId: "123" }, "/gmail/v1/users/me/profile"]);
   });
-});
 
-describe("createGmailClient error mapping (OS-15) and fetch guard (OS-25)", () => {
-  const errBody = (status: number, reason: string, message = "secret detail ya29.token-looking-text") =>
-    json(status, { error: { code: status, message, errors: [{ message, domain: "usageLimits", reason }] } });
-  const mapRow = (status: number, reason: string | null, retry: boolean, r: Response) => {
+  it.each<[number, string | null, boolean, unknown?]>([
+    [400, "invalidArgument", false], [401, "authError", false], [403, "insufficientPermissions", false],
+    [403, "rateLimitExceeded", true], [403, "userRateLimitExceeded", true], [403, "dailyLimitExceeded", false],
+    [429, "rateLimitExceeded", true], [500, null, true, {}], [503, null, true, "not an object"],
+  ])("maps %i %s without keeping response text", async (status, reason, retry, rawBody) => {
+    const msg = "secret detail ya29.token-looking-text";
+    const body = reason ? { error: { code: status, message: msg, errors: [{ message: msg, domain: "usageLimits", reason }] } } : rawBody;
+    const err = await fail(stub(() => json(status, body)).client.send(TOKEN, { raw: "x" }));
     const low = reason?.toLowerCase() ?? null;
-    const code = low ? `google_${status}_${low}` : `google_${status}`;
-    return [`${status} ${reason ?? ""}`.trim(), r, { code, retry, status, reason: low }] as
-      [string, Response, { code: string; retry: boolean; status: number; reason: string | null }];
-  };
-  it.each([
-    mapRow(400, "invalidArgument", false, errBody(400, "invalidArgument")),
-    mapRow(401, "authError", false, errBody(401, "authError")),
-    mapRow(403, "insufficientPermissions", false, errBody(403, "insufficientPermissions")),
-    mapRow(403, "rateLimitExceeded", true, errBody(403, "rateLimitExceeded")),
-    mapRow(403, "userRateLimitExceeded", true, errBody(403, "userRateLimitExceeded")),
-    mapRow(403, "dailyLimitExceeded", false, errBody(403, "dailyLimitExceeded")),
-    mapRow(429, "rateLimitExceeded", true, errBody(429, "rateLimitExceeded")),
-    mapRow(500, null, true, json(500, {})),
-    mapRow(503, null, true, json(503, "not an object")),
-  ])("maps %s without keeping response text", async (_label, response, expected) => {
-    const err = await fail(stub(() => response.clone()).client.send(TOKEN, { raw: "x" }));
     expect(err).toBeInstanceOf(GmailRequestFailed);
-    expect(err).toMatchObject(expected);
+    expect(err).toMatchObject({ code: low ? `google_${status}_${low}` : `google_${status}`, retry, status, reason: low });
     expect(JSON.stringify(err) + (err as Error).message).not.toMatch(/secret detail|ya29/);
   });
 
-  it("maps thrown fetch, abort, bad JSON, oversize body, and rejects non-https base URLs", async () => {
+  it("maps thrown fetch/abort/bad JSON/oversize, rejects non-https, and blocks real Google calls", async () => {
     const net = await fail(createGmailClient({ fetch: async () => { throw new Error(`closed ${TOKEN}`); } }).send(TOKEN, { raw: "x" }));
     expect(net).toMatchObject({ code: "gmail_network", retry: true, status: null });
     expect(String((net as Error).message) + JSON.stringify(net)).not.toContain(TOKEN);
@@ -121,9 +102,7 @@ describe("createGmailClient error mapping (OS-15) and fetch guard (OS-25)", () =
     expect(await fail(big.getProfile(TOKEN))).toMatchObject({ code: "gmail_response_too_large", retry: false });
     expect(() => createGmailClient({ config: { baseUrl: "http://gmail.example.com" } })).toThrow(/Invalid Gmail config/);
     expect(() => createGmailClient({ config: { baseUrl: "http://127.0.0.1:9999" } })).not.toThrow();
-  });
 
-  it("blocks real Google calls via fetch guard and allows loopback", async () => {
     const client = createGmailClient();
     for (const p of [
       client.getProfile(TOKEN), client.send(TOKEN, { raw: "x" }), fetch("https://oauth2.googleapis.com/token"),

@@ -6,8 +6,7 @@ import {
 } from "@zs/contracts";
 import { createDeal, createOrFindContact, moveDealStage } from "../../src/index.js";
 
-const load = (name: string) =>
-  JSON.parse(readFileSync(new URL(`../../fixtures/public/crm/${name}.json`, import.meta.url), "utf8"));
+const load = (name: string) => JSON.parse(readFileSync(new URL(`../../fixtures/public/crm/${name}.json`, import.meta.url), "utf8"));
 
 it.each<[string, any, any, (cmd: any, ctx: any) => Promise<any>, string?]>([
   ["contact-created", createOrFindContactCommandSchema, createOrFindContactOutputSchema, createOrFindContact, "email"],
@@ -17,8 +16,7 @@ it.each<[string, any, any, (cmd: any, ctx: any) => Promise<any>, string?]>([
   ["deal-stage-moved", moveDealStageCommandSchema, moveDealStageOutputSchema, moveDealStage, "moved"],
   ["deal-stage-stale", moveDealStageCommandSchema, null, moveDealStage, "conflict"],
 ])("fixture %s", async (name, cmdSchema, outSchema, call, mode) => {
-  const ex = load(name);
-  const cmd = cmdSchema.parse(ex.command);
+  const ex = load(name), cmd = cmdSchema.parse(ex.command);
   if (mode === "email") expect(cmd.payload.email).toBe("person@example.test");
   if (mode === "conflict") {
     const dispatch = vi.fn(async (_c: ActionCommand): Promise<never> => { throw new Conflict("Conflict", ex.expected.error.details); });
@@ -28,8 +26,7 @@ it.each<[string, any, any, (cmd: any, ctx: any) => Promise<any>, string?]>([
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(cmd);
     return;
   }
-  const expected = outSchema.parse(ex.expected);
-  const dispatch = vi.fn(async (_c: ActionCommand) => expected);
+  const expected = outSchema.parse(ex.expected), dispatch = vi.fn(async (_c: ActionCommand) => expected);
   const actual = await call(cmd, { dispatch });
   expect(actual).toEqual(expected);
   if (mode === "import") {

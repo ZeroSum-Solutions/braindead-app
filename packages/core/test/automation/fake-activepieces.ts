@@ -12,12 +12,10 @@ export async function startFakeActivepieces(clock: { now(): Date }) {
   const flows = new Map<string, { secrets: Secrets; script: FlowBehaviour[]; seen: Map<string, FlowEvent> }>();
   const [received, unsigned] = [[] as FlowReq[], [] as FlowReq[]];
   const http = await startHttpServer(async (req, res) => {
-    const match = /^\/api\/v1\/webhooks\/([A-Za-z0-9_-]+)$/.exec(req.url ?? "");
-    const raw = await readBody(req);
+    const match = /^\/api\/v1\/webhooks\/([A-Za-z0-9_-]+)$/.exec(req.url ?? ""), raw = await readBody(req);
     const flow = match ? flows.get(match[1]!) : undefined;
     if (!match || !flow || req.method !== "POST") return replyJson(res, 404, { message: "flow not found" });
-    const r: FlowReq = { flowId: match[1]!, headers: req.headers, raw };
-    received.push(r);
+    const r: FlowReq = { flowId: match[1]!, headers: req.headers, raw }; received.push(r);
     const b = flow.script.shift() ?? "accept";
     if (b === "drop") return void req.socket.destroy();
     if (typeof b === "object" && "respond" in b) return void res.writeHead(b.respond).end();
@@ -34,13 +32,11 @@ export async function startFakeActivepieces(clock: { now(): Date }) {
   return {
     baseUrl: http.url, received: received as readonly FlowReq[], unsigned: unsigned as readonly FlowReq[],
     flow: (id: string, secrets: Secrets) => {
-      flows.set(id, { secrets, script: [], seen: new Map() });
-      return `${http.url}/api/v1/webhooks/${id}`;
+      flows.set(id, { secrets, script: [], seen: new Map() }); return `${http.url}/api/v1/webhooks/${id}`;
     },
     setSecrets: (id: string, secrets: Secrets) => { flows.get(id)!.secrets = secrets; },
     queue: (id: string, ...items: FlowBehaviour[]) => { flows.get(id)!.script.push(...items); },
-    events: (id: string) => [...(flows.get(id)?.seen.values() ?? [])],
-    close: http.close,
+    events: (id: string) => [...(flows.get(id)?.seen.values() ?? [])], close: http.close,
   };
 }
 export type FakeActivepieces = Awaited<ReturnType<typeof startFakeActivepieces>>;

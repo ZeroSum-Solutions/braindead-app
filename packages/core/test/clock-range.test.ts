@@ -16,8 +16,7 @@ describe("clock range in CRM, intake and source writers", () => {
         now: new Date(ts), clock: () => new Date(ts), config: {}, generateId: () => "",
       }).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ValidationFailed);
-      expect((err as Error).message).toMatch(/outside UTC years 0001 through 9999/);
-      expect(queries).toEqual([]);
+      expect([(err as Error).message, queries]).toEqual([expect.stringMatching(/outside UTC years 0001 through 9999/), []]);
     }
   });
 });

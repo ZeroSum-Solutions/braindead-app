@@ -1,4 +1,3 @@
-// Test stand-in for Supabase Auth (GoTrue): serves last emailed link at GET /__test/last-link?email=.
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { jwtVerify, SignJWT } from "jose";
@@ -76,8 +75,7 @@ export function createFakeGoTrue(options: FakeGoTrueOptions): FakeGoTrue {
   }
   async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
-    const { method } = req;
-    const path = url.pathname;
+    const [method, path] = [req.method, url.pathname];
     calls.push({ method, path });
     if (path === "/__test/last-link" && method === "GET") {
       const link = lastLinks.get((url.searchParams.get("email") ?? "").toLowerCase());
@@ -90,8 +88,7 @@ export function createFakeGoTrue(options: FakeGoTrueOptions): FakeGoTrue {
       const user = await options.store.userByEmail(email);
       if (!user) {
         return body.create_user === false
-          ? err(422, "otp_disabled", "Signups not allowed for otp")
-          : err(400, "unsupported", "The fake never creates users");
+          ? err(422, "otp_disabled", "Signups not allowed for otp") : err(400, "unsupported", "The fake never creates users");
       }
       const tokenHash = randomBytes(28).toString("hex");
       links.set(tokenHash, { userId: user.id, expiresAt: now() + 3600 });
@@ -102,8 +99,9 @@ export function createFakeGoTrue(options: FakeGoTrueOptions): FakeGoTrue {
       return json(200, {});
     }
     if (path === "/auth/v1/verify" && method === "POST") {
-      const link = links.get(String(body.token_hash ?? ""));
-      links.delete(String(body.token_hash ?? ""));
+      const hash = String(body.token_hash ?? "");
+      const link = links.get(hash);
+      links.delete(hash);
       const user = link && link.expiresAt > now() ? await options.store.userById(link.userId) : null;
       if (!user || !["email", "magiclink"].includes(String(body.type))) {
         return err(403, "otp_expired", "Email link is invalid or has expired");
@@ -120,15 +118,11 @@ export function createFakeGoTrue(options: FakeGoTrueOptions): FakeGoTrue {
     }
     if (path === "/auth/v1/logout" && method === "POST") {
       const claims = await claimsOf(req);
-      if (!claims || !(await options.store.sessionIsLive(claims.session_id))) {
-        return err(404, "session_not_found", "Session not found");
-      }
+      if (!claims || !(await options.store.sessionIsLive(claims.session_id))) return err(404, "session_not_found", "Session not found");
       const scope = url.searchParams.get("scope") ?? "global";
       if (scope === "local") await options.store.endSession(claims.session_id);
       else await options.store.endUserSessions(claims.sub, scope === "others" ? claims.session_id : undefined);
-      for (const [tok, entry] of refreshTokens) {
-        if (!(await options.store.sessionIsLive(entry.sessionId))) refreshTokens.delete(tok);
-      }
+      for (const [tok, entry] of refreshTokens) if (!(await options.store.sessionIsLive(entry.sessionId))) refreshTokens.delete(tok);
       return new Response(null, { status: 204 });
     }
     if (path === "/auth/v1/user" && method === "GET") {
@@ -139,8 +133,7 @@ export function createFakeGoTrue(options: FakeGoTrueOptions): FakeGoTrue {
     return err(404, "not_found", "Not found");
   }
   return {
-    handle, calls,
-    fetch: (input, init) => handle(new Request(input, init)),
+    handle, calls, fetch: (input, init) => handle(new Request(input, init)),
     lastLink: (email) => lastLinks.get(email.toLowerCase()) ?? null,
     async signIn(user) {
       const sessionId = await options.store.startSession(user.id);
@@ -158,10 +151,9 @@ export async function serveFakeGoTrue(fake: FakeGoTrue): Promise<{ url: string; 
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
       const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
-      const init: RequestInit = { method: req.method ?? "GET", headers, ...(body ? { body } : {}) };
-      fake.handle(new Request(`http://${req.headers.host}${req.url}`, init)).then(async (r) => {
-        res.writeHead(r.status, Object.fromEntries(r.headers)).end(Buffer.from(await r.arrayBuffer()));
-      }, () => res.writeHead(500).end());
+      fake.handle(new Request(`http://${req.headers.host}${req.url}`, { method: req.method ?? "GET", headers, ...(body ? { body } : {}) }))
+        .then(async (r) => { res.writeHead(r.status, Object.fromEntries(r.headers)).end(Buffer.from(await r.arrayBuffer())); },
+          () => res.writeHead(500).end());
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

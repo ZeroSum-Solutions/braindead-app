@@ -10,8 +10,8 @@ import {
 describe("sms, consent and keywords", () => {
   it.each([
     ["", 1], ["a".repeat(160), 1], ["a".repeat(161), 2], ["a".repeat(306), 2], ["a".repeat(307), 3],
-    ["€".repeat(80), 1], ["€".repeat(81), 2], ["é".repeat(160), 1],
-    ["ł".repeat(70), 1], ["ł".repeat(71), 2], ["ł".repeat(134), 2], ["ł".repeat(135), 3], ["🙂".repeat(35), 1], ["🙂".repeat(36), 2],
+    ["€".repeat(80), 1], ["€".repeat(81), 2], ["é".repeat(160), 1], ["ł".repeat(70), 1], ["ł".repeat(71), 2],
+    ["ł".repeat(134), 2], ["ł".repeat(135), 3], ["🙂".repeat(35), 1], ["🙂".repeat(36), 2],
   ])("smsSegments(%j) = %d", (t, exp) => expect(smsSegments(t)).toBe(exp));
 
   it.each([
@@ -24,25 +24,22 @@ describe("sms, consent and keywords", () => {
     ["sms", "transactional", "granted", false, "twilio-voice:CA0", null],
     ["sms", "marketing", "granted", false, "twilio-voice:CA0", "consent_missing"],
     ["sms", "marketing", "granted", false, "web-form", null],
-  ] as const)("consentBlock(%s,%s,%s,sup=%s,src=%s) = %s", (channel, purpose, consent, suppressed, source, exp) => {
-    expect(consentBlock({ channel, purpose, consent, suppressed, ...(source ? { source } : {}) })).toBe(exp);
-  });
+  ] as const)("consentBlock(%s,%s,%s,sup=%s,src=%s) = %s", (channel, purpose, consent, suppressed, source, exp) =>
+    expect(consentBlock({ channel, purpose, consent, suppressed, ...(source ? { source } : {}) })).toBe(exp));
 
   it.each([
-    ["STOP", "stop"], [" stop ", "stop"], ["Stop.", "stop"], ["STOPALL", "stop"], ["Unsubscribe", "stop"],
-    ["cancel", "stop"], ["end", "stop"], ["QUIT", "stop"], ["revoke", "stop"], ["opt out", "stop"], ["opt-out", "stop"],
-    ["START", "start"], ["unstop", "start"], ["Yes!", "start"], ["HELP", "help"], ["info", "help"],
-    ["please stop texting me", null], ["stopping by later", null], ["", null], [" ".repeat(65) + "STOP", "stop"],
-    ["\n".repeat(200) + "start!!!" + " ".repeat(200), "start"], [".".repeat(100) + "HELP?", "help"],
-    [" ".repeat(65) + "x".repeat(65), null], ["stop " + "x".repeat(70), null],
+    ["STOP", "stop"], [" stop ", "stop"], ["Stop.", "stop"], ["STOPALL", "stop"], ["Unsubscribe", "stop"], ["cancel", "stop"],
+    ["end", "stop"], ["QUIT", "stop"], ["revoke", "stop"], ["opt out", "stop"], ["opt-out", "stop"], ["START", "start"],
+    ["unstop", "start"], ["Yes!", "start"], ["HELP", "help"], ["info", "help"], ["please stop texting me", null],
+    ["stopping by later", null], ["", null], [" ".repeat(65) + "STOP", "stop"], ["\n".repeat(200) + "start!!!" + " ".repeat(200), "start"],
+    [".".repeat(100) + "HELP?", "help"], [" ".repeat(65) + "x".repeat(65), null], ["stop " + "x".repeat(70), null],
   ])("smsKeyword(%j) = %s", (b, exp) => expect(smsKeyword(b)).toBe(exp));
 });
 
 it("unsubscribe token, content digest, destination, payload schema, worker config and approvalsFromRecords", async () => {
   const [secret, ref] = ["unsubscribe-secret-unsubscribe-secret", { tenantId: randomUUID(), deliveryId: randomUUID() }];
   const tok = signUnsubscribeToken(secret, ref);
-  expect(tok).toMatch(/^zsu1_[A-Za-z0-9_-]{64}$/);
-  expect(verifyUnsubscribeToken({ current: secret }, tok)).toEqual(ref);
+  expect([tok, verifyUnsubscribeToken({ current: secret }, tok)]).toEqual([expect.stringMatching(/^zsu1_[A-Za-z0-9_-]{64}$/), ref]);
   const flip = tok.slice(0, 10) + (tok[10] === "A" ? "B" : "A") + tok.slice(11);
   for (const [sec, t] of [[secret, flip], ["other-secret-other-secret-other", tok],
     [secret, tok.replace("zsu1_", "zsb1_")], [secret, `${tok}=`]] as const)
@@ -63,15 +60,14 @@ it("unsubscribe token, content digest, destination, payload schema, worker confi
     channelDestination("sms", { ...c, e164_phone: null })]).toEqual(["ana@example.com", "+15555550123", null, null]);
 
   const okEmail = { ...ids, channel: "email", purpose: "transactional", subject: "Hi", body: "x" };
-  expect(messageSendRequestedSchema.safeParse(okEmail).success).toBe(true);
-  expect(messageSendRequestedSchema.parse({ ...ids, channel: "sms", purpose: "marketing", body: "x" }).subject).toBeNull();
-  for (const bad of [{ ...ids, channel: "email", purpose: "transactional", body: "x" },
-    { ...okEmail, subject: "a\nBcc: x" }, { ...ids, channel: "sms", purpose: "marketing", subject: "Hi", body: "x" },
+  expect([messageSendRequestedSchema.safeParse(okEmail).success,
+    messageSendRequestedSchema.parse({ ...ids, channel: "sms", purpose: "marketing", body: "x" }).subject]).toEqual([true, null]);
+  for (const bad of [{ ...ids, channel: "email", purpose: "transactional", body: "x" }, { ...okEmail, subject: "a\nBcc: x" },
+    { ...ids, channel: "sms", purpose: "marketing", subject: "Hi", body: "x" },
     { ...ids, channel: "sms", purpose: "marketing", body: "x", to: "+15555550100" }])
     expect(messageSendRequestedSchema.safeParse(bad).success).toBe(false);
 
-  const clock = { now: () => new Date("2026-10-20T09:00:00.000Z") };
-  const prov = createFakeProvider({ clock });
+  const clock = { now: () => new Date("2026-10-20T09:00:00.000Z") }, prov = createFakeProvider({ clock });
   const deps = { service: async () => { throw new Error("unused"); }, providers: { email: prov, sms: prov },
     approvals: { check: async () => "approved" as const }, clock, generateId: randomUUID };
   const cfg = { workerId: "w", pricing: { email: 1, smsSegment: 1 },
@@ -87,7 +83,7 @@ it("unsubscribe token, content digest, destination, payload schema, worker confi
     [{ kind: "stored", standing: "expired" }, "revoked"], [{ kind: "stored", standing: "rejected" }, "revoked"]] as const) {
     const seen: unknown[] = [];
     const port = approvalsFromRecords(async (_tx, t, a, now) => { seen.push([t, a, now.toISOString()]); return found; }, clock);
-    expect(await port.check({} as never, { tenantId: "t", actionId: "a", messageId: "m", contentDigest: "d" })).toBe(exp);
-    expect(seen).toEqual([["t", "a", "2026-10-20T09:00:00.000Z"]]);
+    expect([await port.check({} as never, { tenantId: "t", actionId: "a", messageId: "m", contentDigest: "d" }), seen])
+      .toEqual([exp, [["t", "a", "2026-10-20T09:00:00.000Z"]]]);
   }
 });

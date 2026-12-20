@@ -1,19 +1,16 @@
-import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import {
-  createLocalJWKSet, createRemoteJWKSet, customFetch, exportJWK, generateKeyPair,
-  SignJWT, type CryptoKey, type JWK,
-} from "jose";
+import { createLocalJWKSet, createRemoteJWKSet, customFetch, exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   AuthUnavailable, createJwksVerifier, createVerifierFromConfig, mapError,
   parseJwtEnv, PLACEHOLDER_JWT_SECRET, Unauthenticated, type JwtConfig,
 } from "../src/index.js";
+import { expectAll, rejected, uid } from "./edge-helpers.js";
 
 const NOW = Date.parse("2026-10-19T08:00:00.000Z"), clock = { now: () => new Date(NOW) };
 const SECRET = ["core", "auth", "secret", "x".repeat(32)].join("-");
-const principal = { tenantId: randomUUID(), actorId: randomUUID(), sessionId: randomUUID() };
+const principal = { tenantId: uid(), actorId: uid(), sessionId: uid() };
 type Signing = { alg: "HS256"; key: Uint8Array } | { alg: "ES256"; key: CryptoKey; kid: string };
 
 const sign = (s: Signing, ttl = 600) => new SignJWT({
@@ -23,9 +20,7 @@ const sign = (s: Signing, ttl = 600) => new SignJWT({
   .setIssuedAt(Math.floor(NOW / 1000)).setExpirationTime(Math.floor(NOW / 1000) + ttl).sign(s.key);
 
 const hs256: Signing = { alg: "HS256", key: new TextEncoder().encode(SECRET) };
-const refused = (p: Promise<unknown>) => expect(p).rejects.toBeInstanceOf(Unauthenticated);
-let issuer: Signing & { alg: "ES256" }, impostor: Signing & { alg: "ES256" };
-let publicJwk: JWK, srv: Server, jwksUrl: string, reqs = 0;
+let issuer: Signing & { alg: "ES256" }, impostor: Signing & { alg: "ES256" }, publicJwk: JWK, srv: Server, jwksUrl: string, reqs = 0;
 
 beforeAll(async () => {
   const pair = await generateKeyPair("ES256");
@@ -67,10 +62,10 @@ describe("parseJwtEnv", () => {
       .toEqual({ method: "hs256", secret: SECRET, issuer: undefined, maxLifetimeSeconds: 3600, clockSkewSeconds: 60 });
     expect(parseJwtEnv({ JWT_VERIFIER: "hs256", JWT_SECRET: SECRET, JWT_MAX_TTL_SECONDS: "604800", JWT_CLOCK_SKEW_SECONDS: "0" }))
       .toMatchObject({ maxLifetimeSeconds: 604800, clockSkewSeconds: 0 });
-    for (const jwksUrl of ["https://abcd.supabase.co/auth/v1/.well-known/jwks.json",
-      "http://127.0.0.1:54321/jwks", "http://localhost/jwks", "http://[::1]:9000/jwks"]) {
-      expect(parseJwtEnv({ JWT_VERIFIER: "jwks", JWT_JWKS_URL: jwksUrl, JWT_ISSUER: "https://abcd.supabase.co/auth/v1" }))
-        .toEqual({ method: "jwks", jwksUrl, issuer: "https://abcd.supabase.co/auth/v1", maxLifetimeSeconds: 3600, clockSkewSeconds: 60 });
+    const iss = "https://abcd.supabase.co/auth/v1";
+    for (const url of [`${iss}/.well-known/jwks.json`, "http://127.0.0.1:54321/jwks", "http://localhost/jwks", "http://[::1]:9000/jwks"]) {
+      expect(parseJwtEnv({ JWT_VERIFIER: "jwks", JWT_JWKS_URL: url, JWT_ISSUER: iss }))
+        .toEqual({ method: "jwks", jwksUrl: url, issuer: iss, maxLifetimeSeconds: 3600, clockSkewSeconds: 60 });
     }
   });
 });
@@ -83,34 +78,31 @@ describe("verifiers and Unauthenticated", () => {
     return { v: createJwksVerifier(createRemoteJWKSet(url, { [customFetch]: fn, timeoutDuration }), { clock }), n: () => fetches };
   };
   const expect503 = async (p: Promise<unknown>) => {
-    const e = await p.then(() => null, (x: unknown) => x);
+    const e = await rejected(p);
     expect(e).toBeInstanceOf(AuthUnavailable);
     expect(mapError(e)).toEqual({ status: 503, body: { error: { code: "Unavailable", message: "Service unavailable", details: {} } } });
   };
 
   it("verifies hs256, loopback jwks, local JWKS, enforces issuer/expiry/alg", async () => {
     const ok = { ...principal, expiresAt: expect.any(Number) };
-    const h = createVerifierFromConfig(parseJwtEnv({ JWT_VERIFIER: "hs256", JWT_SECRET: SECRET }), clock);
-    await expect(h.verify(await sign(hs256))).resolves.toEqual(ok);
-    await refused(h.verify(await sign(issuer)));
-    await refused(h.verify(await sign({ alg: "HS256", key: new TextEncoder().encode(`${SECRET}-other`) })));
-    const j = createVerifierFromConfig(parseJwtEnv({ JWT_VERIFIER: "jwks", JWT_JWKS_URL: jwksUrl }), clock), n0 = reqs;
-    await expect(j.verify(await sign(issuer))).resolves.toEqual(ok);
-    expect(reqs).toBeGreaterThan(n0);
-    for (const bad of [impostor, { ...impostor, kid: "unknown-key" }, hs256]) await refused(j.verify(await sign(bad)));
-    const late = createVerifierFromConfig(parseJwtEnv({ JWT_VERIFIER: "jwks", JWT_JWKS_URL: jwksUrl }),
-      { now: () => new Date(NOW + 601_000) });
-    await refused(late.verify(await sign(issuer)));
-    const iss = createVerifierFromConfig(
-      parseJwtEnv({ JWT_VERIFIER: "jwks", JWT_JWKS_URL: jwksUrl, JWT_ISSUER: "https://abcd.supabase.co/auth/v1" }), clock);
-    await refused(iss.verify(await sign(issuer)));
+    const cfg = (e: Record<string, string>, clk = clock) => createVerifierFromConfig(parseJwtEnv(e), clk);
+    const h = cfg({ JWT_VERIFIER: "hs256", JWT_SECRET: SECRET });
+    const j = cfg({ JWT_VERIFIER: "jwks", JWT_JWKS_URL: jwksUrl }), n0 = reqs;
+    const late = cfg({ JWT_VERIFIER: "jwks", JWT_JWKS_URL: jwksUrl }, { now: () => new Date(NOW + 601_000) });
+    const iss = cfg({ JWT_VERIFIER: "jwks", JWT_JWKS_URL: jwksUrl, JWT_ISSUER: "https://abcd.supabase.co/auth/v1" });
+    const loc = createJwksVerifier(createLocalJWKSet({ keys: [publicJwk] }), { clock });
+    expect([await h.verify(await sign(hs256)), await j.verify(await sign(issuer)), await loc.verify(await sign(issuer)), reqs > n0])
+      .toEqual([ok, ok, ok, true]);
+    await expectAll([
+      () => sign(issuer).then((t) => h.verify(t)),
+      () => sign({ alg: "HS256", key: new TextEncoder().encode(`${SECRET}-other`) }).then((t) => h.verify(t)),
+      ...[impostor, { ...impostor, kid: "unknown-key" }, hs256].map((s) => () => sign(s).then((t) => j.verify(t))),
+      () => sign(issuer).then((t) => late.verify(t)), () => sign(issuer).then((t) => iss.verify(t)),
+      () => sign(impostor).then((t) => loc.verify(t)), () => sign(hs256).then((t) => loc.verify(t)),
+    ], Unauthenticated);
     const badCfg: JwtConfig = { method: "jwks", jwksUrl: "http://abcd.supabase.co/jwks",
       issuer: undefined, maxLifetimeSeconds: 3600, clockSkewSeconds: 60 };
     expect(() => createVerifierFromConfig(badCfg, clock)).toThrow(/https/);
-    const loc = createJwksVerifier(createLocalJWKSet({ keys: [publicJwk] }), { clock });
-    await expect(loc.verify(await sign(issuer))).resolves.toEqual(ok);
-    await refused(loc.verify(await sign(impostor)));
-    await refused(loc.verify(await sign(hs256)));
   });
 
   it("maps JWKS failures to 503, bad tokens to 401 and formats Unauthenticated", async () => {
@@ -124,9 +116,10 @@ describe("verifiers and Unauthenticated", () => {
     ]) await expect503(remote(ans).v.verify(await sign(issuer)));
     const ok = remote(async () => Response.json({ keys: [publicJwk] })).v;
     await expect(ok.verify(await sign(issuer))).resolves.toEqual({ ...principal, expiresAt: expect.any(Number) });
-    for (const tok of [await sign(impostor), await sign({ ...impostor, kid: "unknown-key" }), await sign(hs256), "not.a.jwt"]) {
-      await refused(ok.verify(tok));
-    }
+    await expectAll([
+      ...[impostor, { ...impostor, kid: "unknown-key" }, hs256].map((s) => () => sign(s).then((t) => ok.verify(t))),
+      () => ok.verify("not.a.jwt"),
+    ], Unauthenticated);
     expect(mapError(new Unauthenticated())).toEqual({
       status: 401, body: { error: { code: "Unauthorized", message: "Invalid or missing access token", details: {} } },
     });

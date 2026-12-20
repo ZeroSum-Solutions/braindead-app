@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { btn, clickBtn } from "./helpers";
 
 const bg = (page: Page) => page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
 const bar = (page: Page) => page.locator('meta[name="theme-color"]').first();
@@ -18,11 +19,11 @@ test.describe("theme", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     expect(await bg(page)).toBe("rgb(255, 255, 255)");
     const theme = page.getByRole("group", { name: "Theme" });
-    await theme.getByRole("button", { name: "Dark" }).click();
+    await clickBtn(theme, "Dark");
     await expectDark(page);
     expect(await bg(page)).toBe("rgb(14, 14, 17)");
     await page.reload();
-    await expect(theme.getByRole("button", { name: "Dark" })).toHaveAttribute("aria-pressed", "true");
+    await expect(btn(theme, "Dark")).toHaveAttribute("aria-pressed", "true");
     await expect(bar(page)).toHaveAttribute("content", "#0e0e11");
     expect(errors).toEqual([]);
   });
@@ -39,7 +40,7 @@ test.describe("theme", () => {
     await page.goto("/");
     const other = await context.newPage();
     await other.goto("/account/settings");
-    await other.getByRole("group", { name: "Theme" }).getByRole("button", { name: "Dark" }).click();
+    await clickBtn(other.getByRole("group", { name: "Theme" }), "Dark");
     await expectDark(page);
   });
 

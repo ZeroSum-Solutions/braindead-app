@@ -1,7 +1,6 @@
 import { expect, test, type Frame, type Page } from "@playwright/test";
-import { BOOKER_ORIGIN, jsonResp, makeBookerKey, serveBookerStatic, slotsAfter } from "./booker-helper";
+import { BOOKER_ORIGIN, expectHeading, jsonResp, makeBookerKey, routeBooker, slotsAfter } from "./booker-helper";
 
-// public-intake.md P-16: host --zs-booking-* theming under real CSP, auto-resize, contrast, focus.
 const SITE = "https://site.test";
 const KEY = makeBookerKey("Th3m_");
 const RESOURCE_ID = "2b7c9d1e-4f5a-4b6c-8d7e-9f0a1b2c3d4e";
@@ -17,43 +16,34 @@ body{margin:0;padding:16px;background:#000}.dark{--zs-booking-bg:#111113;--zs-bo
 
 async function serve(page: Page) {
   await page.route(`${SITE}/**`, (r) => r.fulfill({ contentType: "text/html; charset=utf-8", body: HOST }));
-  await page.route(`${BOOKER_ORIGIN}/**`, (r) => {
-    const p = new URL(r.request().url()).pathname;
-    const hit = serveBookerStatic(r, KEY, p);
-    if (hit) return hit;
-    if (p === `/public/v1/pages/${KEY}`) {
-      return r.fulfill(jsonResp(200, {
-        businessName: "Northside Studio", title: "Book a consult", description: "A short call to plan your first visit.",
-        resources: [{ id: RESOURCE_ID, name: "Consult", timeZone: "America/Chicago", slotLengthMinutes: 30 }],
-        disclosure: { version: "v1", text: "We may send updates about this booking." },
-      }));
-    }
-    if (p === `/public/v1/pages/${KEY}/slots`) {
-      return r.fulfill(jsonResp(200, { resourceId: RESOURCE_ID, slots: slotsAfter(NOW, [15, 16, 17, 18], [1, 2, 3], 1_800_000) }));
-    }
-    return r.fulfill({ status: 404, body: "" });
+  await routeBooker(page, KEY, {
+    page: (r) => r.fulfill(jsonResp(200, {
+      businessName: "Northside Studio", title: "Book a consult", description: "A short call to plan your first visit.",
+      resources: [{ id: RESOURCE_ID, name: "Consult", timeZone: "America/Chicago", slotLengthMinutes: 30 }],
+      disclosure: { version: "v1", text: "We may send updates about this booking." },
+    })),
+    slots: (r) => r.fulfill(jsonResp(200, { resourceId: RESOURCE_ID, slots: slotsAfter(NOW, [15, 16, 17, 18], [1, 2, 3], 1_800_000) })),
   });
 }
 
+const openBooker = async (p: Page, q = "") => { await p.goto(`${BOOKER_ORIGIN}/book/${KEY}${q}`); await expectHeading(p, "Pick a day"); };
 const frameById = async (p: Page, id: string): Promise<Frame> => {
-  const f = await (await p.locator(`#${id} iframe`).elementHandle())!.contentFrame();
-  await expect(f!.getByRole("heading", { name: "Pick a day" })).toBeVisible();
-  return f!;
+  const f = (await (await p.locator(`#${id} iframe`).elementHandle())!.contentFrame())!;
+  await expectHeading(f, "Pick a day"); return f;
 };
 const frames = async (p: Page) => ({ plain: await frameById(p, "plain"), dark: await frameById(p, "dark") });
-const styleOf = (f: Frame, sel: string, prop: string) =>
+const styleOf = (f: Frame | Page, sel: string, prop: string) =>
   f.locator(sel).first().evaluate((el, pr) => getComputedStyle(el).getPropertyValue(pr), prop);
+const rootStyle = (f: Frame | Page) => f.evaluate(() => document.documentElement.getAttribute("style"));
 const frameH = (p: Page, id: string) => p.locator(`#${id} iframe`).evaluate((el) => el.getBoundingClientRect().height);
-const expectStyles = async (f: Frame, checks: [string, string, string][]) => {
+const expectStyles = async (f: Frame | Page, checks: [string, string, string][]) => {
   for (const [sel, prop, exp] of checks) expect(await styleOf(f, sel, prop), `${sel} ${prop}`).toBe(exp);
 };
-const mountDiv = (p: Page, id: string, attrs: Record<string, string>) =>
-  p.evaluate(([i, a]) => {
-    const el = document.createElement("div");
-    el.id = i;
-    for (const [k, v] of Object.entries(a)) el.setAttribute(k, v);
-    document.body.append(el);
-  }, [id, attrs] as const);
+const mountDiv = (p: Page, id: string, attrs: Record<string, string>) => p.evaluate(([i, a]) => {
+  const el = Object.assign(document.createElement("div"), { id: i });
+  for (const [k, v] of Object.entries(a)) el.setAttribute(k, v);
+  document.body.append(el);
+}, [id, attrs] as const);
 
 async function expectNoInnerScroll(p: Page, id: string, f: Frame) {
   await expect.poll(async () => (await f.evaluate(() => document.documentElement.scrollHeight)) <= Math.ceil(await frameH(p, id)) + 1)
@@ -75,8 +65,7 @@ const unreadable = (target: Frame | Page) => target.evaluate(() => {
   const behind = (el: Element | null): C => {
     const layers: C[] = [];
     for (let n = el; n; n = n.parentElement) {
-      const c = parse(getComputedStyle(n).backgroundColor);
-      if (c && c.a > 0) { layers.push(c); if (c.a >= 1) break; }
+      const c = parse(getComputedStyle(n).backgroundColor); if (c && c.a > 0) { layers.push(c); if (c.a >= 1) break; }
     }
     return layers.reverse().reduce((acc, l) => over(l, acc), { r: 255, g: 255, b: 255, a: 1 });
   };
@@ -88,23 +77,20 @@ const unreadable = (target: Frame | Page) => target.evaluate(() => {
   const label = (el: Element) => `${el.tagName.toLowerCase()}.${el.className || el.id}:${(el.textContent || el.id).trim().slice(0, 30)}`;
   const texts = [...document.querySelectorAll<HTMLElement>(
     "h1, h2, p, small, label, legend, span, button, input:not([type=checkbox]), textarea, .booker-sub",
-  )].filter((el) => el.getClientRects().length > 0 && el.getBoundingClientRect().width > 1
-    && !el.closest(".booker-trap") && !(el as HTMLButtonElement).disabled
+  )].filter((el) => el.getClientRects().length > 0 && el.getBoundingClientRect().width > 1 && !el.closest(".booker-trap")
+    && !(el as HTMLButtonElement).disabled
     && (el.matches("input, textarea") || [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim())));
   const problems = texts.length ? [] : [{ what: "nothing", detail: "no visible text found" }];
   for (const el of texts) {
-    const color = getComputedStyle(el).color;
-    const fg = parse(color);
+    const color = getComputedStyle(el).color; const fg = parse(color);
     if (!fg) { problems.push({ what: label(el), detail: `unparsed ${color}` }); continue; }
     if (fg.a < 1) problems.push({ what: label(el), detail: `alpha ${fg.a}` });
-    const bg = behind(el);
-    const r = ratio(over(fg, bg), bg);
+    const bg = behind(el); const r = ratio(over(fg, bg), bg);
     if (r < 4.5) problems.push({ what: label(el), detail: `${r.toFixed(2)}:1 ${color} on rgb(${bg.r},${bg.g},${bg.b})` });
   }
   const f = document.activeElement as HTMLElement | null;
   if (f && f !== document.body && f.matches(":focus-visible")) {
-    const s = getComputedStyle(f);
-    const ring = parse(s.outlineColor);
+    const s = getComputedStyle(f); const ring = parse(s.outlineColor);
     if (s.outlineStyle === "none" || !ring) problems.push({ what: `focus ${label(f)}`, detail: "no outline" });
     else if (ratio(ring, behind(f.parentElement)) < 3) problems.push({ what: `focus ${label(f)}`, detail: "ring too faint" });
   }
@@ -112,22 +98,16 @@ const unreadable = (target: Frame | Page) => target.evaluate(() => {
 });
 
 async function walkReadable(page: Page, params: Record<string, string>) {
-  await page.goto(`${BOOKER_ORIGIN}/book/${KEY}?${new URLSearchParams(params)}`);
-  await expect(page.getByRole("heading", { name: "Pick a day" })).toBeVisible();
+  await openBooker(page, `?${new URLSearchParams(params)}`);
   const day = page.locator(".booker-grid button").first();
-  await day.focus();
-  await day.press("Tab");
+  await day.focus(); await day.press("Tab");
   expect(await unreadable(page), "date step").toEqual([]);
-  await day.click();
-  await expect(page.locator(".booker-link").first()).toBeVisible();
+  await day.click(); await expect(page.locator(".booker-link").first()).toBeVisible();
   expect(await unreadable(page), "time step").toEqual([]);
-  await page.locator(".booker-grid button").first().click();
-  await expect(page.getByRole("heading", { name: "Your details" })).toBeVisible();
-  await page.locator("#booker-name").fill("Typed name");
-  await page.locator("#booker-name").press("Tab");
+  await page.locator(".booker-grid button").first().click(); await expectHeading(page, "Your details");
+  await page.locator("#booker-name").fill("Typed name"); await page.locator("#booker-name").press("Tab");
   expect(await unreadable(page), "details step").toEqual([]);
-  await page.locator("#booker-name").fill("");
-  await page.locator(".booker-primary").click();
+  await page.locator("#booker-name").fill(""); await page.locator(".booker-primary").click();
   await expect(page.locator(".booker-error").first()).toBeVisible();
   expect(await unreadable(page), "details with errors").toEqual([]);
 }
@@ -138,27 +118,25 @@ test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(NOW); await 
 test("an embed that sets nothing keeps today's look", async ({ page }) => {
   const { plain } = await frames(page);
   await expectStyles(plain, [
-    ["body", "background-color", "rgb(255, 255, 255)"], ["body", "color", "rgb(29, 35, 42)"],
-    ["body", "font-family", DEFAULT_FONT], [".booker-choice", "border-color", "rgb(216, 221, 227)"],
-    [".booker-choice", "border-radius", "8px"],
+    ["body", "background-color", "rgb(255, 255, 255)"], ["body", "color", "rgb(29, 35, 42)"], ["body", "font-family", DEFAULT_FONT],
+    [".booker-choice", "border-color", "rgb(216, 221, 227)"], [".booker-choice", "border-radius", "8px"],
   ]);
   expect(await styleOf(plain, "h1", "position")).not.toBe("absolute");
-  expect(await plain.evaluate(() => document.documentElement.getAttribute("style"))).toBeNull();
+  expect(await rootStyle(plain)).toBeNull();
 });
 
 test("the host's --zs-booking-* properties theme the frame under its CSP", async ({ page }) => {
   const { dark } = await frames(page);
   await expectStyles(dark, [
     ["body", "background-color", "rgb(17, 17, 19)"], ["body", "color", "rgb(255, 255, 255)"],
-    ["body", "font-family", `Geist, -apple-system, "Segoe UI", sans-serif`],
-    [".booker-choice", "background-color", "rgb(0, 0, 0)"], [".booker-choice", "border-color", "rgb(42, 42, 48)"],
-    [".booker-choice", "border-radius", "12px"], [".booker-choice small", "color", "rgb(138, 138, 147)"],
-    [":root", "color-scheme", "dark"], ["h1", "position", "absolute"], [".booker-desc", "position", "absolute"],
+    ["body", "font-family", `Geist, -apple-system, "Segoe UI", sans-serif`], [".booker-choice", "background-color", "rgb(0, 0, 0)"],
+    [".booker-choice", "border-color", "rgb(42, 42, 48)"], [".booker-choice", "border-radius", "12px"],
+    [".booker-choice small", "color", "rgb(138, 138, 147)"], [":root", "color-scheme", "dark"],
+    ["h1", "position", "absolute"], [".booker-desc", "position", "absolute"],
   ]);
   await expect(dark.getByRole("heading", { name: "Book a consult" })).toBeAttached();
   await expect(dark.getByText("Northside Studio", { exact: true })).toBeVisible();
-  await dark.locator(".booker-grid button").first().click();
-  await expect(dark.locator(".booker-link")).toBeVisible();
+  await dark.locator(".booker-grid button").first().click(); await expect(dark.locator(".booker-link")).toBeVisible();
   expect(await styleOf(dark, ".booker-link", "color")).toBe("rgb(169, 159, 255)");
   await dark.locator(".booker-grid button").first().click();
   await expectStyles(dark, [
@@ -173,11 +151,8 @@ test("a hostile value in the page URL is dropped", async ({ page }) => {
   const q = new URLSearchParams({
     bg: "red;}body{background:url(https://evil.test/x)}", font: `x";}*{color:red}`, accent: "url(https://evil.test/a)",
   });
-  await page.goto(`${BOOKER_ORIGIN}/book/${KEY}?${q}`);
-  await expect(page.getByRole("heading", { name: "Pick a day" })).toBeVisible();
-  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(255, 255, 255)");
-  expect(await page.evaluate(() => document.documentElement.getAttribute("style"))).toBeNull();
-  expect(evil).toEqual([]);
+  await openBooker(page, `?${q}`);
+  expect([await styleOf(page, "body", "background-color"), await rootStyle(page), evil]).toEqual(["rgb(255, 255, 255)", null, []]);
 });
 
 test("each step fits its content, with 44 px targets and visible focus", async ({ page }) => {
@@ -186,23 +161,18 @@ test("each step fits its content, with 44 px targets and visible focus", async (
     await expectNoInnerScroll(page, id, frame);
     const dateH = await frameH(page, id);
     const day = frame.locator(".booker-grid button").first();
-    await day.focus();
-    await day.press("Tab");
+    await day.focus(); await day.press("Tab");
     expect(await frame.evaluate(() => {
-      const a = document.activeElement as HTMLElement;
-      return [a.tagName, getComputedStyle(a).outlineStyle];
+      const a = document.activeElement as HTMLElement; return [a.tagName, getComputedStyle(a).outlineStyle];
     })).toEqual(["BUTTON", "solid"]);
-    await day.click();
+    await day.click(); await expectNoInnerScroll(page, id, frame);
+    await frame.locator(".booker-grid button").first().click(); await expectHeading(frame, "Your details");
     await expectNoInnerScroll(page, id, frame);
-    await frame.locator(".booker-grid button").first().click();
-    await expect(frame.getByRole("heading", { name: "Your details" })).toBeVisible();
-    await expectNoInnerScroll(page, id, frame);
-    const small = await frame.evaluate(() => [
+    expect(await frame.evaluate(() => [
       ...document.querySelectorAll<HTMLElement>("button, input:not([type=checkbox]), textarea, .booker-check"),
     ].filter((el) => el.offsetParent !== null && !el.closest(".booker-trap"))
       .filter((el) => { const r = el.getBoundingClientRect(); return r.height < 44 || r.width < 44; })
-      .map((el) => el.textContent?.trim() || el.id));
-    expect(small).toEqual([]);
+      .map((el) => el.textContent?.trim() || el.id))).toEqual([]);
     await frame.getByRole("button", { name: "Choose another time" }).click();
     await frame.getByRole("button", { name: "Back to days" }).click();
     await expect.poll(() => frameH(page, id)).toBeLessThanOrEqual(dateH + 1);
@@ -211,14 +181,12 @@ test("each step fits its content, with 44 px targets and visible focus", async (
 });
 
 test("an element added after embed.js loaded is mounted too (single-page sites)", async ({ page }) => {
-  await frames(page);
-  await mountDiv(page, "late", { "data-zs-booking": KEY });
+  await frames(page); await mountDiv(page, "late", { "data-zs-booking": KEY });
   await expect(page.locator("#late iframe")).toHaveCount(1);
 });
 
 test("the readability check itself catches faint, see-through and white-on-white text", async ({ page }) => {
-  await page.goto(`${BOOKER_ORIGIN}/book/${KEY}`);
-  await expect(page.getByRole("heading", { name: "Pick a day" })).toBeVisible();
+  await openBooker(page);
   expect(await unreadable(page)).toEqual([]);
   await page.evaluate(() => document.documentElement.style.setProperty("--zs-muted", "#ffffff"));
   expect((await unreadable(page)).some((p) => /^p\.booker-sub/.test(p.what))).toBe(true);
@@ -236,49 +204,40 @@ for (const val of ["transparent", "inherit", "currentcolor", "none", "notacolour
     const posts: string[] = [];
     page.on("request", (req) => { if (req.method() === "POST") posts.push(req.url()); });
     await walkReadable(page, every(val));
-    expect(await page.evaluate(() => document.documentElement.getAttribute("style"))).toBeNull();
-    expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(255, 255, 255)");
-    expect(posts).toEqual([]);
+    expect([await rootStyle(page), await styleOf(page, "body", "background-color"), posts]).toEqual([null, "rgb(255, 255, 255)", []]);
   });
 }
 for (const [label, params] of [
   ["all tokens white", every("#ffffff")], ["bg=#000 alone", { bg: "#000" }], ["surface=#000000 alone", { surface: "#000000" }],
   ["muted white on white", { muted: "#ffffff" }],
   ["the documented plain-iframe example", { bg: "#111113", text: "#ffffff", accent: "#5b4cff" }],
-] as const) {
-  test(`a partial theme keeps every text readable: ${label}`, async ({ page }) => { await walkReadable(page, params); });
-}
+] as const) test(`a partial theme keeps every text readable: ${label}`, async ({ page }) => { await walkReadable(page, params); });
+
 test("a dark page set alone gets light ink, not the default dark text", async ({ page }) => {
-  await page.goto(`${BOOKER_ORIGIN}/book/${KEY}?bg=%23000`);
-  await expect(page.getByRole("heading", { name: "Pick a day" })).toBeVisible();
-  expect(await page.evaluate(() => getComputedStyle(document.body).color)).toBe("rgb(255, 255, 255)");
-  expect(await page.locator(".booker-choice").first().evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgb(0, 0, 0)");
+  await openBooker(page, "?bg=%23000");
+  await expectStyles(page, [["body", "color", "rgb(255, 255, 255)"], [".booker-choice", "background-color", "rgb(0, 0, 0)"]]);
 });
 for (const font of ["inherit", "caption", "initial"]) {
   test(`font=${font} is dropped`, async ({ page }) => {
-    await page.goto(`${BOOKER_ORIGIN}/book/${KEY}?font=${font}`);
-    await expect(page.getByRole("heading", { name: "Pick a day" })).toBeVisible();
-    expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toBe(DEFAULT_FONT);
-    expect(await page.evaluate(() => document.documentElement.getAttribute("style"))).toBeNull();
+    await openBooker(page, `?font=${font}`);
+    expect([await styleOf(page, "body", "font-family"), await rootStyle(page)]).toEqual([DEFAULT_FONT, null]);
   });
 }
 test("header=0 is ignored on a page opened on its own", async ({ page }) => {
-  await page.goto(`${BOOKER_ORIGIN}/book/${KEY}?embed=1&header=0`);
-  await expect(page.getByRole("heading", { name: "Pick a day" })).toBeVisible();
+  await openBooker(page, "?embed=1&header=0");
   expect(await page.evaluate(() => document.documentElement.getAttribute("data-header"))).toBeNull();
-  expect(await page.locator("h1").evaluate((el) => getComputedStyle(el).position)).not.toBe("absolute");
-  await expect(page.getByRole("heading", { name: "Book a consult" })).toBeVisible();
+  expect(await styleOf(page, "h1", "position")).not.toBe("absolute");
+  await expectHeading(page, "Book a consult");
 });
 test("the first paint and a slot refresh never move focus; a click-only step change does", async ({ page }) => {
   let slotFetches = 0;
   page.on("request", (req) => { if (req.url().includes("/slots")) slotFetches += 1; });
   const { plain } = await frames(page);
-  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
-  expect(await plain.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
+  expect([await page.evaluate(() => document.activeElement?.tagName), await plain.evaluate(() => document.activeElement?.tagName)])
+    .toEqual(["BODY", "BODY"]);
   const third = plain.locator(".booker-grid button").nth(2);
   await third.focus();
-  const label = await third.textContent();
-  const before = slotFetches;
+  const [label, before] = [await third.textContent(), slotFetches];
   await plain.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect.poll(() => slotFetches).toBeGreaterThan(before);
   await plain.waitForTimeout(200);
@@ -288,18 +247,15 @@ test("the first paint and a slot refresh never move focus; a click-only step cha
     .toEqual(["H2", true]);
 });
 test("the widget mounts again after the host replaces the element's children", async ({ page }) => {
-  await frames(page);
-  await page.evaluate(() => document.getElementById("plain")!.replaceChildren());
-  await expect(page.locator("#plain iframe")).toHaveCount(1);
-  await frameById(page, "plain");
+  await frames(page); await page.evaluate(() => document.getElementById("plain")!.replaceChildren());
+  await expect(page.locator("#plain iframe")).toHaveCount(1); await frameById(page, "plain");
 });
 test("an unthemed embed keeps the 480 px floor; a smaller floor is opt-in", async ({ page }) => {
   const { plain } = await frames(page);
-  await expect.poll(() => frameH(page, "plain")).toBeGreaterThanOrEqual(480);
-  await expectNoInnerScroll(page, "plain", plain);
+  await expect.poll(() => frameH(page, "plain")).toBeGreaterThanOrEqual(480); await expectNoInnerScroll(page, "plain", plain);
   await mountDiv(page, "small", { "data-zs-booking": KEY, "data-zs-min-height": "200" });
   await expect(page.locator("#small iframe")).toHaveCount(1);
-  expect(await page.locator("#small iframe").evaluate((el) => getComputedStyle(el).minHeight)).toBe("200px");
+  expect(await styleOf(page, "#small iframe", "min-height")).toBe("200px");
   const frame = await frameById(page, "small");
   await expect.poll(async () => {
     const inner = await frame.evaluate(() => Math.ceil(document.body.getBoundingClientRect().height));

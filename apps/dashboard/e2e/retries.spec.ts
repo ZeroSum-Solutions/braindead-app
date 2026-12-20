@@ -1,7 +1,8 @@
 import { expect, test, type Locator } from "@playwright/test";
 import {
-  dealCard, dlg, expectFetched, expectIdle, expectWriteOutcomes, h1, OFFLINE_MSG, openAddCustomer,
-  openBookingOnFirstOpenDay, openPipeline, region, statusText, tid, writes,
+  btn, clickBtn, dealCard, dlg, expectAlert, expectFetched, expectGone, expectHidden, expectIdle, expectStatus, expectValues,
+  expectVisible, expectWriteOutcomes, h1, lnk, OFFLINE_MSG, openAddCustomer, openBookingOnFirstOpenDay, openPipeline, region,
+  statusText, tid, writes,
 } from "./helpers";
 
 const slotStarts = (dialog: Locator) =>
@@ -16,23 +17,20 @@ test.describe("idempotent retries", () => {
     await expect(region(page, "Pipeline").getByText(OFFLINE_MSG).first()).toBeVisible();
     await expectFetched(page);
     await expect(ring.locator("option:checked")).toHaveText("Design");
-
     await page.evaluate(() => window.__zsDemo!.setOffline(false));
     await ring.getByRole("combobox").selectOption({ label: "Deposit" });
-    await expect(statusText(page, "Moved to Deposit.")).toBeVisible();
-    await expect(region(page, "Pipeline").getByRole("alert")).toHaveCount(0);
-
+    await expectStatus(page, "Moved to Deposit.");
+    await expectGone(region(page, "Pipeline").getByRole("alert"));
     await expectWriteOutcomes(page, "crm.deal.move-stage", ["applied", "replayed"], true);
   });
 
   test("books another calendar at the same instant with a new key after a lost response", async ({ page }) => {
     await page.goto("/calendar");
-    const calendar = (name: string) => page.getByRole("button", { name, exact: true });
     const dialog = dlg(page, "Book an appointment");
     const dayBtns = dialog.getByRole("group").first().getByRole("button");
     const startsOn = async (name: string, index: number) => {
-      await calendar(name).click();
-      await page.getByRole("button", { name: "Book appointment" }).click();
+      await clickBtn(page, name, true);
+      await clickBtn(page, "Book appointment");
       await expect(dialog).toBeVisible();
       await dayBtns.nth(index).click();
       await expectIdle(dialog);
@@ -42,29 +40,26 @@ test.describe("idempotent retries", () => {
     let startsAt: string | undefined;
     for (let i = 0; i < 7 && !startsAt; i += 1) {
       const showroom = await startsOn("Showroom", i);
-      await dialog.getByRole("button", { name: "Close" }).first().click();
-      if (showroom.length === 0) continue;
+      await btn(dialog, "Close").first().click();
+      if (!showroom.length) continue;
       startsAt = (await startsOn("Repair intake", i)).find((s) => showroom.includes(s));
-      if (!startsAt) await dialog.getByRole("button", { name: "Close" }).first().click();
+      if (!startsAt) await btn(dialog, "Close").first().click();
       else day = i;
     }
     expect(startsAt, "a start both calendars offer").toBeTruthy();
-
     await page.evaluate(() => window.__zsDemo!.loseNextResponse());
     await dialog.locator(`[data-starts-at="${startsAt}"]`).click();
-    await dialog.getByRole("button", { name: /^Book / }).click();
+    await clickBtn(dialog, /^Book /);
     await expect(dialog.getByText(OFFLINE_MSG)).toBeVisible();
-    await dialog.getByRole("button", { name: "Close" }).first().click();
-
-    await calendar("Showroom").click();
-    await page.getByRole("button", { name: "Book appointment" }).click();
+    await btn(dialog, "Close").first().click();
+    await clickBtn(page, "Showroom", true);
+    await clickBtn(page, "Book appointment");
     await dayBtns.nth(day).click();
     await expectIdle(dialog);
-    await expect(dialog.getByText(OFFLINE_MSG)).toHaveCount(0);
+    await expectGone(dialog.getByText(OFFLINE_MSG));
     await dialog.locator(`[data-starts-at="${startsAt}"]`).click();
-    await dialog.getByRole("button", { name: /^Book / }).click();
-    await expect(statusText(page, /^Booked /)).toBeVisible();
-
+    await clickBtn(dialog, /^Book /);
+    await expectStatus(page, /^Booked /);
     await expectWriteOutcomes(page, "booking.create", ["applied", "applied"], false);
   });
 
@@ -73,10 +68,10 @@ test.describe("idempotent retries", () => {
     const { dialog, slots } = await openBookingOnFirstOpenDay(page);
     await slots.first().click();
     await page.evaluate(() => window.__zsDemo!.loseNextResponse());
-    await dialog.getByRole("button", { name: /^Book / }).click();
+    await clickBtn(dialog, /^Book /);
     await expect(dialog.getByText(OFFLINE_MSG)).toBeVisible();
-    await dialog.getByRole("button", { name: /^Book / }).click();
-    await expect(statusText(page, /^Booked /)).toBeVisible();
+    await clickBtn(dialog, /^Book /);
+    await expectStatus(page, /^Booked /);
     await expectWriteOutcomes(page, "booking.create", ["applied", "replayed"], true);
   });
 
@@ -85,25 +80,24 @@ test.describe("idempotent retries", () => {
     const { dialog, slots } = await openBookingOnFirstOpenDay(page);
     await slots.first().click();
     await page.evaluate(() => window.__zsDemo!.delayNextWrite(1_500));
-    await dialog.getByRole("button", { name: /^Book / }).click();
+    await clickBtn(dialog, /^Book /);
     await page.keyboard.press("Escape");
-    await expect(dialog).toBeHidden();
-    await page.getByRole("button", { name: "Book appointment" }).click();
+    await expectHidden(dialog);
+    await clickBtn(page, "Book appointment");
     await expect(dialog).toBeVisible();
     await expect.poll(async () => (await writes(page, "booking.create")).length, { timeout: 5_000 }).toBe(1);
     await page.waitForTimeout(300);
     await expect(dialog).toBeVisible();
-    await expect(statusText(page, /^Booked /)).toHaveCount(0);
-    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await expectGone(statusText(page, /^Booked /), dialog.getByRole("alert"));
   });
 
   test("retries a new customer after a lost response without a second record", async ({ page }) => {
     await page.goto("/customers");
     const dialog = await openAddCustomer(page, "Ines Vautrin", "ines.vautrin@example.com");
     await page.evaluate(() => window.__zsDemo!.loseNextResponse());
-    await dialog.getByRole("button", { name: "Save customer" }).click();
+    await clickBtn(dialog, "Save customer");
     await expect(dialog.getByText(OFFLINE_MSG)).toBeVisible();
-    await dialog.getByRole("button", { name: "Save customer" }).click();
+    await clickBtn(dialog, "Save customer");
     await expect(page).toHaveURL(/\/customers\/[0-9a-f-]{36}$/);
     await expect(h1(page, "Ines Vautrin")).toBeVisible();
     await expectWriteOutcomes(page, "crm.contact.create-or-find", ["applied", "replayed"], true);
@@ -113,34 +107,33 @@ test.describe("idempotent retries", () => {
     await page.goto("/customers");
     const dialog = await openAddCustomer(page, "Rosalind Achterberg", "rosalind.achterberg@example.com");
     await page.evaluate(() => window.__zsDemo!.delayNextWrite(1_500));
-    await dialog.getByRole("button", { name: "Save customer" }).click();
+    await clickBtn(dialog, "Save customer");
     await page.keyboard.press("Escape");
-    await expect(dialog).toBeHidden();
+    await expectHidden(dialog);
     await openAddCustomer(page, "Second draft", "second.draft@example.com");
     await expect.poll(async () => (await writes(page, "crm.contact.create-or-find")).length, { timeout: 5_000 }).toBe(1);
     await page.waitForTimeout(300);
-    await expect(dialog).toBeVisible();
-    await expect(dialog.getByLabel("Name")).toHaveValue("Second draft");
-    await expect(dialog.getByLabel("Email")).toHaveValue("second.draft@example.com");
-    await expect(dialog.getByRole("button", { name: "Save customer" })).toBeEnabled();
+    await expectVisible(dialog);
+    await expectValues(dialog, { Name: "Second draft", Email: "second.draft@example.com" });
+    await expect(btn(dialog, "Save customer")).toBeEnabled();
     await expect(page).toHaveURL(/\/customers$/);
-    await expect(statusText(page, /^Added /)).toHaveCount(0);
+    await expectGone(statusText(page, /^Added /));
     await page.keyboard.press("Escape");
     await page.getByLabel("Search customers").fill("Achterberg");
-    await expect(page.getByRole("link", { name: /Rosalind Achterberg/ })).toBeVisible();
+    await expect(lnk(page, /Rosalind Achterberg/)).toBeVisible();
   });
 
   test("a late customer save into a closed dialog confirms itself without navigating", async ({ page }) => {
     await page.goto("/customers");
     const dialog = await openAddCustomer(page, "Teodor Lindqvist", "teodor.lindqvist@example.com");
     await page.evaluate(() => window.__zsDemo!.delayNextWrite(1_000));
-    await dialog.getByRole("button", { name: "Save customer" }).click();
+    await clickBtn(dialog, "Save customer");
     await page.keyboard.press("Escape");
-    await expect(dialog).toBeHidden();
-    await expect(statusText(page, "Added Teodor Lindqvist.")).toBeVisible();
+    await expectHidden(dialog);
+    await expectStatus(page, "Added Teodor Lindqvist.");
     await page.waitForTimeout(300);
     await expect(page).toHaveURL(/\/customers$/);
-    await expect(dialog).toBeHidden();
+    await expectHidden(dialog);
   });
 
   test("a failed reload after a deal conflict says so and keeps the move off until a reload works", async ({ page }, info) => {
@@ -149,27 +142,22 @@ test.describe("idempotent retries", () => {
     const ring = dealCard(page, title);
     const board = region(page, "Pipeline");
     const dealId = await ring.getAttribute("data-deal-id");
-    await page.evaluate((id) => {
-      window.__zsDemo!.editDealElsewhere(id!);
-      window.__zsDemo!.failDealReads(true);
-    }, dealId);
+    await page.evaluate((id) => { window.__zsDemo!.editDealElsewhere(id!); window.__zsDemo!.failDealReads(true); }, dealId);
     await ring.getByRole("combobox").selectOption({ label: "Deposit" });
     const note = page.locator("#deal-reload-needed");
     await expect(note).toContainText("the board could not reload", { timeout: 10_000 });
-    await expect(note.getByRole("alert")).toContainText(OFFLINE_MSG);
-    await expect(board.getByText(/^Someone changed .+\. Reloaded\.$/)).toHaveCount(0);
-    await expect(statusText(page, /^Someone changed .+\. Reloaded\.$/)).toHaveCount(0);
+    await expectAlert(note, OFFLINE_MSG, true);
+    await expectGone(board.getByText(/^Someone changed .+\. Reloaded\.$/), statusText(page, /^Someone changed .+\. Reloaded\.$/));
     await expect(ring.getByRole("combobox")).toBeDisabled();
     await expect(ring.getByRole("combobox")).toHaveAccessibleDescription(/could not reload/);
     await expect(ring.locator("option:checked")).toHaveText("Design");
-
     await page.evaluate(() => window.__zsDemo!.failDealReads(false));
-    await note.getByRole("button", { name: "Try again" }).click();
-    await expect(board.getByRole("alert")).toHaveText(`Someone changed ${title}. Reloaded.`);
-    await expect(note).toHaveCount(0);
+    await clickBtn(note, "Try again");
+    await expectAlert(board, `Someone changed ${title}. Reloaded.`);
+    await expectGone(note);
     await expect(ring.getByRole("combobox")).toBeEnabled();
     await expectFetched(page);
     await ring.getByRole("combobox").selectOption({ label: "Deposit" });
-    await expect(statusText(page, "Moved to Deposit.")).toBeVisible();
+    await expectStatus(page, "Moved to Deposit.");
   });
 });

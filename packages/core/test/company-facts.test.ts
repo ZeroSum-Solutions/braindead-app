@@ -1,12 +1,10 @@
-// Company facts (BP-16..BP-21): provenance, sole read for prompt builders, and static guard.
-import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { companyFactsForPrompt, NOT_KNOWN, type BusinessHours } from "@zs/contracts";
 import { readCompanyFacts } from "../src/index.js";
-import { expectErr, openTwoTenant, rejection } from "./edge-helpers.js";
+import { expectErr, match, openTwoTenant, rejection, uid } from "./edge-helpers.js";
 
 const START = Date.parse("2026-11-22T09:00:00.000Z");
 let env: Awaited<ReturnType<typeof openTwoTenant>>;
@@ -15,7 +13,7 @@ let owner: Mem, secondOwner: Mem, staff: Mem, ownerB: Mem;
 const facts = (t = env.a) => env.database.db.tenant(t, (tx) => readCompanyFacts(tx, t));
 const biz = (a = owner, t = env.a) => env.session(a.userId, t).getBusiness();
 const save = async (a: Mem, changes: Record<string, unknown>, t = env.a) =>
-  env.session(a.userId, t).updateBusiness({ expectedRevision: (await biz(a, t)).revision, changes } as never, randomUUID());
+  env.session(a.userId, t).updateBusiness({ expectedRevision: (await biz(a, t)).revision, changes } as never, uid());
 const HOURS: BusinessHours = {
   mon: { open: "09:00", close: "17:30" }, tue: { open: "09:00", close: "17:30" }, wed: { open: "09:00", close: "17:30" },
   thu: { open: "09:00", close: "20:00" }, fri: { open: "09:00", close: "17:30" }, sat: { open: "10:00", close: "14:00" }, sun: null,
@@ -23,8 +21,8 @@ const HOURS: BusinessHours = {
 
 beforeAll(async () => {
   env = await openTwoTenant(START);
-  owner = await env.addMember(env.a, "owner"); secondOwner = await env.addMember(env.a, "owner");
-  staff = await env.addMember(env.a, "staff"); ownerB = await env.addMember(env.b, "owner");
+  const m = await env.members(); owner = m.owner; staff = m.staff; ownerB = m.ownerB;
+  secondOwner = await env.addMember(env.a, "owner");
 });
 afterAll(() => env?.close());
 
@@ -37,7 +35,6 @@ describe("company facts provenance & writer guards (BP-16..BP-21)", () => {
     }
     expect(companyFactsForPrompt(r0)).toEqual({ name: "Tenant A", description: NOT_KNOWN, services: NOT_KNOWN,
       timeZone: NOT_KNOWN, hours: NOT_KNOWN, tone: NOT_KNOWN, policies: NOT_KNOWN });
-
     env.clk.now = START + 1_000;
     const pols = [{ title: "Cancellation", text: "Cancel or move up to 24 hours before at no cost." },
       { title: "Deposits", text: "A 20% deposit holds a custom order." }];
@@ -46,31 +43,24 @@ describe("company facts provenance & writer guards (BP-16..BP-21)", () => {
     const m1 = { setBy: owner.memberId, setAt: new Date(env.clk.now).toISOString(), revision: s1.result.revision };
     expect(s1.result).toMatchObject({ hours: HOURS, tone: "Warm and plain. First names, no jargon.",
       factMarks: { hours: m1, tone: m1, timeZone: m1 }, policies: pols.map((p) => ({ ...p, ...m1 })) });
-    expect(await biz(staff)).toEqual(s1.result);
     const r1 = await facts();
-    expect([r1.hours, r1.tone, r1.policies]).toEqual([
+    expect([await biz(staff), r1.hours, r1.tone, r1.policies]).toEqual([s1.result,
       { status: "known", value: HOURS, setBy: owner.memberId, setAt: m1.setAt },
       { status: "known", value: "Warm and plain. First names, no jargon.", setBy: owner.memberId, setAt: m1.setAt },
-      { status: "known", value: s1.result.policies },
-    ]);
+      { status: "known", value: s1.result.policies }]);
     expect(companyFactsForPrompt(r1)).toMatchObject({ timeZone: "Europe/London", tone: "Warm and plain. First names, no jargon.",
       hours: { mon: "09:00-17:30", thu: "09:00-20:00", sat: "10:00-14:00", sun: "closed" }, policies: pols });
-
     env.clk.now = START + 2_000;
     const s2 = await save(secondOwner, { tone: "Warm and plain.",
       policies: [pols[0]!, { title: "Refunds", text: "Refunds go back to the card within 10 days." }] });
     const m2 = { setBy: secondOwner.memberId, setAt: new Date(env.clk.now).toISOString(), revision: s2.result.revision };
-    expect(s2.result.factMarks).toEqual({ ...s1.result.factMarks, tone: m2, policies: m2 });
-    expect(s2.result.policies).toEqual([s1.result.policies[0],
-      { title: "Refunds", text: "Refunds go back to the card within 10 days.", ...m2 }]);
-
+    expect([s2.result.factMarks, s2.result.policies]).toEqual([{ ...s1.result.factMarks, tone: m2, policies: m2 },
+      [s1.result.policies[0], { title: "Refunds", text: "Refunds go back to the card within 10 days.", ...m2 }]]);
     const s3 = await save(owner, { tone: null, policies: [] });
     const m3 = { setBy: owner.memberId, setAt: new Date(env.clk.now).toISOString(), revision: s3.result.revision };
     expect(s3.result).toMatchObject({ tone: null, policies: [], factMarks: { tone: m3, policies: m3 } });
-    expect(await facts()).toMatchObject({ tone: { status: "not_known" }, policies: { status: "not_known" }, hours: { status: "known" } });
-
-    const before = await biz(), key = randomUUID();
-    const body = { expectedRevision: before.revision, changes: { legalName: "Halden Rowe Ltd" } };
+    await match(facts(), { tone: { status: "not_known" }, policies: { status: "not_known" }, hours: { status: "known" } });
+    const before = await biz(), key = uid(), body = { expectedRevision: before.revision, changes: { legalName: "Halden Rowe Ltd" } };
     const first = await env.session(owner.userId).updateBusiness(body, key);
     await env.service((tx) => tx.query(
       "UPDATE actions SET result=result-'hours'-'tone'-'policies'-'factMarks' WHERE tenant_id=$1 AND idempotency_key=$2", [env.a, key]));
@@ -91,8 +81,7 @@ describe("company facts provenance & writer guards (BP-16..BP-21)", () => {
     ["client mark", { policies: [{ title: "Refunds", text: "A", setBy: "x" }] }, undefined],
   ])("refuses %s and writes nothing", async (_l, changes, path) => {
     const before = await biz();
-    const err = await rejection(env.session(owner.userId)
-      .updateBusiness({ expectedRevision: before.revision, changes } as never, randomUUID()));
+    const err = await rejection(env.session(owner.userId).updateBusiness({ expectedRevision: before.revision, changes } as never, uid()));
     expect(err).toMatchObject(path ? { code: "ValidationFailed", details: { issues: [{ path }] } } : { code: "ValidationFailed" });
     expect(await biz()).toEqual(before);
   });
@@ -100,36 +89,30 @@ describe("company facts provenance & writer guards (BP-16..BP-21)", () => {
   it("refuses staff/non-owner/unmarked writes, drops mark on service edit and isolates tenants", async () => {
     await expectErr(save(staff, { tone: "Pushy." }), "TenantDenied");
     const ts = new Date(env.clk.now).toISOString();
-    const mkMark = (setBy: string) => ({ tone: { setBy, setAt: ts, revision: 99 } });
     const wr = (m: Record<string, unknown>) => env.runA(
       "UPDATE business_profiles SET tone='Pushy.',fact_marks=fact_marks||$2::jsonb WHERE tenant_id=$1", [env.a, JSON.stringify(m)]);
-    for (const id of [staff.memberId, randomUUID(), ownerB.memberId]) {
-      await expect(wr(mkMark(id))).rejects.toMatchObject({
-        code: "23514", constraint: "business_profiles_fact_owner", message: expect.stringMatching(/Only an owner/),
-      });
+    const ownErr = { code: "23514", constraint: "business_profiles_fact_owner", message: expect.stringMatching(/Only an owner/) };
+    for (const id of [staff.memberId, uid(), ownerB.memberId]) {
+      await expect(wr({ tone: { setBy: id, setAt: ts, revision: 99 } })).rejects.toMatchObject(ownErr);
     }
     const pol = [{ title: "Refunds", text: "None.", setBy: staff.memberId, setAt: ts, revision: 99 }];
-    const lm = { policies: { setBy: owner.memberId, setAt: ts, revision: 99 } };
     await expect(env.runA("UPDATE business_profiles SET policies=$2::jsonb,fact_marks=fact_marks||$3::jsonb WHERE tenant_id=$1",
-      [env.a, JSON.stringify(pol), JSON.stringify(lm)])).rejects.toMatchObject({
-      code: "23514", constraint: "business_profiles_fact_owner", message: expect.stringMatching(/Only an owner/),
-    });
+      [env.a, JSON.stringify(pol), JSON.stringify({ policies: { setBy: owner.memberId, setAt: ts, revision: 99 } })]))
+      .rejects.toMatchObject(ownErr);
     const ownPol = JSON.stringify([{ ...pol[0], setBy: owner.memberId }]);
     for (const set of ["tone='Pushy.'", `policies='${ownPol}'::jsonb`, "hours=NULL"]) {
       await expect(env.runA(`UPDATE business_profiles SET ${set} WHERE tenant_id=$1`, [env.a]))
         .rejects.toThrow(/changes only with the mark/);
     }
     expect((await facts()).tone).toEqual({ status: "not_known" });
-
     const pre = await biz(); expect(pre.factMarks.timeZone).toBeDefined();
     await env.service((tx) => tx.query(
       "UPDATE business_profiles SET time_zone='Europe/Paris',revision=revision+1 WHERE tenant_id=$1", [env.a]));
     const post = await biz();
-    expect([post.factMarks.timeZone, post.factMarks.hours]).toEqual([undefined, pre.factMarks.hours]);
-    expect((await facts()).timeZone).toEqual({ status: "known", value: "Europe/Paris", setBy: null, setAt: null });
-
+    expect([post.factMarks.timeZone, post.factMarks.hours, (await facts()).timeZone])
+      .toEqual([undefined, pre.factMarks.hours, { status: "known", value: "Europe/Paris", setBy: null, setAt: null }]);
     const snap = await facts();
-    expect(await facts(env.b)).toMatchObject({ hours: { status: "not_known" }, tone: { status: "not_known" } });
+    await match(facts(env.b), { hours: { status: "not_known" }, tone: { status: "not_known" } });
     await save(ownerB, { tone: "Tenant B only." }, env.b);
     expect((await facts(env.b)).tone).toMatchObject({ status: "known", value: "Tenant B only.", setBy: ownerB.memberId });
     await expectErr(save(owner, { tone: "From A" }, env.b), "TenantDenied");
@@ -152,49 +135,39 @@ function stripComments(source: string): string {
   }
   return out;
 }
-function isPromptBuilder(source: string): boolean {
-  const code = stripComments(source);
-  return /\bTextModelRequest\b/.test(code) || /\b[A-Z]\w*Prompt\b/.test(code)
-    || /\bsystem\s*[:,}]/.test(code) || /\.complete\s*\(/.test(code);
-}
+const isPromptBuilder = (src: string) =>
+  /\bTextModelRequest\b|\b[A-Z]\w*Prompt\b|\bsystem\s*[:,}]|\.complete\s*\(/.test(stripComments(src));
 const TENANTS = String.raw`(?:ONLY\s+)?(?:"?public"?\s*\.\s*)?"?tenants"?\b`;
 function otherProfileReads(source: string, inBuilder = true): string[] {
-  const code = stripComments(source);
-  const patterns: [RegExp, string][] = [
-    [/\bbusiness_profiles\b/, "reads business_profiles"],
-    [/\bgetBusinessProfile\b/, "calls getBusinessProfile"],
-    [/\.getBusiness\s*\(/, "calls a getBusiness read"],
-    [/\bmemberProfile\s*\(/, "reads the business name through memberProfile"],
+  const code = stripComments(source), patterns: [RegExp, string][] = [
+    [/\bbusiness_profiles\b/, "reads business_profiles"], [/\bgetBusinessProfile\b/, "calls getBusinessProfile"],
+    [/\.getBusiness\s*\(/, "calls a getBusiness read"], [/\bmemberProfile\s*\(/, "reads the business name through memberProfile"],
     [new RegExp(String.raw`\bSELECT\b[^;]*?(?:\bname\b|\*)[^;]*?\b(?:FROM\s+(?:[^;]*?,\s*)?|JOIN\s+)${TENANTS}`, "is"),
       "reads the tenant's name"],
   ];
   if (inBuilder) patterns.push([new RegExp(String.raw`\b(?:FROM|JOIN)\s+(?:[^;()]*?,\s*)?${TENANTS}`, "i"), "reads tenants"]);
-  return patterns.filter(([pattern]) => pattern.test(code)).map(([, label]) => label);
+  return patterns.filter(([p]) => p.test(code)).map(([, l]) => l);
 }
 function importsOf(file: string, source: string, known: Set<string>): string[] {
-  const code = stripComments(source), found: string[] = [];
-  for (const match of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']+)["']/g)) {
-    const base = join(dirname(file), match[1]!).replace(/\.js$/, "");
+  const found: string[] = [];
+  for (const m of stripComments(source).matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']+)["']/g)) {
+    const base = join(dirname(file), m[1]!).replace(/\.js$/, "");
     const target = [`${base}.ts`, join(base, "index.ts")].find((c) => known.has(c));
     if (target) found.push(target);
   }
   return found;
 }
-async function coreSources(): Promise<Map<string, string>> {
-  const files = new Map<string, string>();
-  async function visit(path: string): Promise<void> {
-    for (const item of await readdir(path, { withFileTypes: true })) {
-      const file = join(path, item.name);
-      if (item.isDirectory()) await visit(file);
-      else if (/\.ts$/.test(file)) files.set(file, await readFile(file, "utf8"));
-    }
+async function coreSources(path = SOURCE, files = new Map<string, string>()): Promise<Map<string, string>> {
+  for (const item of await readdir(path, { withFileTypes: true })) {
+    const file = join(path, item.name);
+    if (item.isDirectory()) await coreSources(file, files);
+    else if (/\.ts$/.test(file)) files.set(file, await readFile(file, "utf8"));
   }
-  await visit(SOURCE);
   return files;
 }
 function builderViolations(builder: string, files: Map<string, string>, root = SOURCE): string[] {
-  const known = new Set(files.keys()), business = join(root, "business") + "/";
-  const feature = join(root, relative(root, builder).split("/")[0]!) + "/";
+  const known = new Set(files.keys()), business = `${join(root, "business")}/`;
+  const feature = `${join(root, relative(root, builder).split("/")[0]!)}/`;
   const seen = new Set<string>([builder]), queue = [builder], violations: string[] = [];
   let usesFacts = false, carriesRule = false;
   while (queue.length > 0) {
@@ -206,8 +179,7 @@ function builderViolations(builder: string, files: Map<string, string>, root = S
       violations.push(`${relative(root, file)}: renders company facts it did not read with readCompanyFacts`);
     }
     for (const next of importsOf(file, source, known)) {
-      if (seen.has(next) || next.startsWith(business) || !next.startsWith(feature)) continue;
-      seen.add(next); queue.push(next);
+      if (!seen.has(next) && !next.startsWith(business) && next.startsWith(feature)) { seen.add(next); queue.push(next); }
     }
   }
   if (usesFacts && !carriesRule) {
@@ -228,10 +200,7 @@ describe("one read for every prompt builder (BP-21)", () => {
     ["memberProfile", "const p = await memberProfile(tx, tenantId, memberId); let r: TextModelRequest;"],
     ["profile handler", "const p = await getBusinessProfile(tx, id); const req: TextModelRequest = { system: S, input: p };"],
     ["after URL", "const u = 'https://a.test'; const q = 'SELECT tone FROM business_profiles'; model.complete({ system, input: q });"],
-  ])("flags %s", (_label, src) => {
-    expect(isPromptBuilder(src)).toBe(true);
-    expect(otherProfileReads(src).length).toBeGreaterThan(0);
-  });
+  ])("flags %s", (_label, src) => expect([isPromptBuilder(src), otherProfileReads(src).length > 0]).toEqual([true, true]));
 
   it("ignores comments/one-read, follows helpers, enforces COMPANY_FACTS_RULE and scans core", async () => {
     const clean = "// business_profiles\nconst c = companyFactsForPrompt(await readCompanyFacts(tx, id)); let r: TextModelRequest;";
@@ -246,17 +215,16 @@ describe("one read for every prompt builder (BP-21)", () => {
       [`${root}/agents/clean.ts`, "import { killed } from './kill.js'; const c = companyFactsForPrompt(await readCompanyFacts(tx, id));"
         + " model.complete({ system, input: c });"],
     ]);
-    expect(builderViolations(`${root}/agents/builder.ts`, synth, root)).toEqual(["agents/helper.ts: reads business_profiles"]);
-    expect(builderViolations(`${root}/agents/both.ts`, synth, root))
-      .toEqual(["agents/joined.ts: reads the tenant's name", "agents/star.ts: reads the tenant's name"]);
-    expect(builderViolations(`${root}/agents/clean.ts`, synth, root))
-      .toEqual(["agents/clean.ts: puts company facts in a prompt without COMPANY_FACTS_RULE"]);
-
+    expect([builderViolations(`${root}/agents/builder.ts`, synth, root), builderViolations(`${root}/agents/both.ts`, synth, root),
+      builderViolations(`${root}/agents/clean.ts`, synth, root)]).toEqual([
+      ["agents/helper.ts: reads business_profiles"],
+      ["agents/joined.ts: reads the tenant's name", "agents/star.ts: reads the tenant's name"],
+      ["agents/clean.ts: puts company facts in a prompt without COMPANY_FACTS_RULE"],
+    ]);
     const files = await coreSources(), builders: string[] = [], violations: string[] = [];
     for (const [file, src] of files) {
       if (!isPromptBuilder(src)) continue;
-      builders.push(relative(SOURCE, file));
-      violations.push(...builderViolations(file, files));
+      builders.push(relative(SOURCE, file)); violations.push(...builderViolations(file, files));
     }
     expect(builders).toEqual(expect.arrayContaining(["agents/candidates.ts", "templates/suggest.ts", "browser/fake-runner.ts"]));
     expect([...new Set(violations)]).toEqual([]);

@@ -1,11 +1,10 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import {
-  actAs, btn, dlg, expectDisabled, expectGone, expectIdle, expectNoSample, expectTexts, expectTids,
-  openPage, region, shot, tid, viewportShot, writes,
+  actAs, btn, clickBtn, dlg, expectAlert, expectDisabled, expectGone, expectHidden, expectIdle, expectNoSample, expectTexts,
+  expectTids, openPage, region, shot, submitDlg, tid, viewportShot, writes,
 } from "./helpers";
 
-// google-calendar.md G-1, G-2, G-5 on the demo adapter.
 const SHOWROOM = "Showroom appointments";
 const REPAIR = "Repair intake";
 const ACCOUNT = "mara@haldenrowe.example";
@@ -15,7 +14,7 @@ const row = (p: Page, name: string) => card(p).getByRole("listitem", { name });
 const openConnections = (p: Page, search = "") => openPage(p, `/account/connections${search}`, "Connections");
 
 async function startConnect(p: Page, name: string, label = `Connect ${name}`) {
-  await btn(row(p, name), label).click();
+  await clickBtn(row(p, name), label);
   const panel = region(card(p), "Confirm Google account");
   await expect(panel.getByRole("heading", { level: 3 })).toHaveText(`Connect ${ACCOUNT} to ${name}?`);
   await expect(p).toHaveURL(/\/account\/connections$/);
@@ -23,8 +22,8 @@ async function startConnect(p: Page, name: string, label = `Connect ${name}`) {
 }
 async function connect(p: Page, name: string, label?: string) {
   const panel = await startConnect(p, name, label);
-  await btn(panel, "Connect calendar").click();
-  await expect(panel).toBeHidden();
+  await clickBtn(panel, "Connect calendar");
+  await expectHidden(panel);
   await expect(tid(card(p), "gcal-return")).toHaveText(CONNECTED);
   await expect(tid(row(p, name), "gcal-status")).toHaveText("Connected");
 }
@@ -37,8 +36,7 @@ test("lists each booking calendar as live data, and no sample accounts", async (
     await expect(btn(row(page, name), `Connect ${name}`)).toBeEnabled();
   }
   await expectGone(
-    page.getByRole("heading", { level: 2, name: "Other accounts" }),
-    page.getByRole("main").getByText("Instagram", { exact: true }),
+    page.getByRole("heading", { level: 2, name: "Other accounts" }), page.getByRole("main").getByText("Instagram", { exact: true }),
   );
   await expect(page.getByRole("main").getByRole("heading", { name: "Google Calendar" })).toHaveCount(1);
 });
@@ -50,14 +48,13 @@ test("an owner confirms the Google account, then sees it and its first sync", as
   await expect(panel).toHaveAccessibleDescription(
     "Check that this is your Google account. If you did not just connect a calendar, choose Cancel.",
   );
-  // UI audit V-10: no second Connect while awaiting confirmation.
   await expect(tid(row(page, SHOWROOM), "gcal-status")).toHaveText("Waiting for confirmation");
   await expectGone(btn(row(page, SHOWROOM), `Connect ${SHOWROOM}`), tid(card(page), "gcal-return"));
   expect((await new AxeBuilder({ page }).include('[data-testid="gcal-confirm"]').analyze()).violations.map((v) => v.id)).toEqual([]);
   if (info.project.name === "phone") await viewportShot(page, "33-calendar-confirm", info.project.name);
 
-  await btn(panel, "Connect calendar").click();
-  await expect(panel).toBeHidden();
+  await clickBtn(panel, "Connect calendar");
+  await expectHidden(panel);
   const showroom = row(page, SHOWROOM);
   await expect(card(page).getByRole("status")).toHaveText(CONNECTED);
   await expect(tid(card(page), "gcal-return")).toBeFocused();
@@ -72,8 +69,8 @@ test("an owner confirms the Google account, then sees it and its first sync", as
 test("Cancel connects nothing and says so", async ({ page }) => {
   await openConnections(page);
   const panel = await startConnect(page, REPAIR);
-  await btn(panel, "Cancel").click();
-  await expect(panel).toBeHidden();
+  await clickBtn(panel, "Cancel");
+  await expectHidden(panel);
   await expect(card(page).getByRole("status")).toHaveText("Nothing was connected.");
   await expect(tid(card(page), "gcal-return")).toBeFocused();
   await expect(tid(row(page, REPAIR), "gcal-status")).toHaveText("Not connected");
@@ -88,9 +85,9 @@ test("a confirm after the request expired says so and connects nothing", async (
   await openConnections(page);
   const panel = await startConnect(page, SHOWROOM);
   await page.evaluate(() => window.__zsDemo!.expirePendingGrant());
-  await btn(panel, "Connect calendar").click();
-  await expect(panel).toBeHidden();
-  await expect(card(page).getByRole("alert")).toHaveText("That connection request expired. Connect again.");
+  await clickBtn(panel, "Connect calendar");
+  await expectHidden(panel);
+  await expectAlert(card(page), "That connection request expired. Connect again.");
   await expect(tid(row(page, SHOWROOM), "gcal-status")).toHaveText("Not connected");
 });
 
@@ -98,12 +95,11 @@ test("a later connection never opens with the disconnect dialog up", async ({ pa
   await openConnections(page);
   await connect(page, REPAIR);
   const repair = row(page, REPAIR);
-  await btn(repair, `Disconnect ${REPAIR}`).click();
+  await clickBtn(repair, `Disconnect ${REPAIR}`);
   const dialog = dlg(page, "Disconnect Google Calendar?");
   await page.evaluate(() => window.__zsDemo!.loseNextResponse());
-  await btn(dialog, "Disconnect", true).click();
+  await submitDlg(page, dialog, "Disconnect", undefined, true);
   await expect(tid(repair, "gcal-status")).toHaveText("Disconnecting");
-  await expect(dialog).toBeHidden();
   await expect(tid(repair, "gcal-status")).toHaveText("Not connected", { timeout: 15_000 });
   await connect(page, REPAIR);
   await expectGone(page.getByRole("dialog"));
@@ -117,8 +113,7 @@ test("disconnecting asks first, then shows Disconnecting until the worker finish
   const opener = btn(repair, `Disconnect ${REPAIR}`);
   await opener.click();
   const dialog = dlg(page, "Disconnect Google Calendar?");
-  await btn(dialog, "Keep connected").click();
-  await expect(dialog).toBeHidden();
+  await submitDlg(page, dialog, "Keep connected");
   await expect(opener).toBeFocused();
   await expect(tid(repair, "gcal-status")).toHaveText("Connected");
 
@@ -127,11 +122,10 @@ test("disconnecting asks first, then shows Disconnecting until the worker finish
     "Busy times from Google stop blocking this calendar's open slots.", "Events already added to Google stay in Google.",
   ]);
   if (info.project.name === "phone") await viewportShot(page, "31-calendar-disconnect", info.project.name);
-  await btn(dialog, "Disconnect", true).click();
-  await expect(dialog).toBeHidden();
+  await submitDlg(page, dialog, "Disconnect", undefined, true);
   await expect(tid(repair, "gcal-status")).toHaveText("Disconnecting");
-  await expect(repair.getByRole("heading", { name: REPAIR })).toBeFocused(); // U2-5
-  await expectGone(tid(card(page), "gcal-return"), repair.getByRole("button")); // V-3
+  await expect(repair.getByRole("heading", { name: REPAIR })).toBeFocused();
+  await expectGone(tid(card(page), "gcal-return"), repair.getByRole("button"));
   await expect(tid(page, "toast").filter({ hasText: `Disconnecting ${REPAIR}.` })).toBeVisible();
   await expect(tid(repair, "gcal-status")).toHaveText("Not connected", { timeout: 15_000 });
   await expect(btn(repair, `Connect ${REPAIR}`)).toBeEnabled();
@@ -164,8 +158,8 @@ test("staff see the status, but connecting and disconnecting are for owners", as
 test("says so when the server has no Google settings", async ({ page }) => {
   await openConnections(page);
   await page.evaluate(() => window.__zsDemo!.setGoogleCalendarConfigured(false));
-  await btn(row(page, SHOWROOM), `Connect ${SHOWROOM}`).click();
-  await expect(row(page, SHOWROOM).getByRole("alert")).toHaveText("Google Calendar is not set up on this server yet.");
+  await clickBtn(row(page, SHOWROOM), `Connect ${SHOWROOM}`);
+  await expectAlert(row(page, SHOWROOM), "Google Calendar is not set up on this server yet.");
   await expect(btn(row(page, SHOWROOM), `Connect ${SHOWROOM}`))
     .toHaveAccessibleDescription("Google Calendar is not set up on this server yet.");
   await expect(page).toHaveURL(/\/account\/connections$/);
@@ -176,7 +170,7 @@ test("a notice from Google's return can be dismissed", async ({ page }) => {
   await openConnections(page, "?calendar=error&reason=invalid_state");
   const notice = tid(card(page), "gcal-return");
   await expect(notice).toBeVisible();
-  await btn(notice, "Dismiss").click();
+  await clickBtn(notice, "Dismiss");
   await expectGone(notice);
   await expect(card(page).getByRole("heading", { name: "Google Calendar" })).toBeFocused();
 });
@@ -189,7 +183,7 @@ test("explains an error from Google's return and takes the query off the address
   await expect(notice).toBeVisible();
   if (info.project.name === "phone") await shot(page, "32-calendar-return-error", info.project.name);
   await openConnections(page, "?calendar=error&reason=denied");
-  await expect(card(page).getByRole("alert")).toHaveText("Google access was not allowed. Nothing changed.");
+  await expectAlert(card(page), "Google access was not allowed. Nothing changed.");
   await expect(page).toHaveURL(/\/account\/connections$/);
 });
 

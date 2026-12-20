@@ -1,67 +1,50 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { idempotencyKeySchema } from "@zs/contracts";
-import { signTwilioRequest, smsStatusEvidence } from "@zs/core";
+import { smsStatusEvidence } from "@zs/core";
+import { PREVIOUS_TWILIO_AUTH_TOKEN, TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_WEBHOOK_BASE_URL } from "./helpers.js";
 import {
-  call, createApiHarness, NOW, PREVIOUS_TWILIO_AUTH_TOKEN, TWILIO_ACCOUNT_SID,
-  TWILIO_AUTH_TOKEN, TWILIO_WEBHOOK_BASE_URL, type ApiHarness, type TenantSetup,
-} from "./helpers.js";
-import {
-  countActions, injectFailTrigger, listSuppressions, newSid, phoneSeq,
-  rows, seedDelivery, seedSmsNumbers, svc, twilioPost, type TwilioPostOpts,
+  call, countActions, formParams, injectFailTrigger, newSid, oc, phoneSeq, rows, seedDelivery,
+  seedSmsNumbers, seedSuppression, sm, supOf, svc, twilioPost, UNAUTH_WEBHOOK, useHarness,
+  withHarness, type TenantSetup, type TwilioPostOpts,
 } from "./setup/t11-helpers.js";
 
-const UNAUTH = { error: { code: "Unauthorized", message: "Invalid webhook signature", details: {} } };
 const EMPTY = '<?xml version="1.0" encoding="UTF-8"?><Response/>';
 const xmlMsg = (t: string) => `<?xml version="1.0" encoding="UTF-8"?><Response><Message>${t}</Message></Response>`;
 const [OTHER_TOKEN, OTHER_SID, NUMBER_A, NUMBER_B] = ["c0ffee00".repeat(4), `AC${"b2".repeat(16)}`, "+15555550100", "+15555550101"];
-const phone = phoneSeq("+155555501", 2);
-const OK = { status: 200, body: { handled: true } };
-const xmlOk = (body: string) => ({ status: 200, contentType: expect.stringMatching(/^text\/xml/), body });
-let h: ApiHarness;
-beforeAll(async () => {
-  h = await createApiHarness({ twilioWebhook: { tokens: { current: TWILIO_AUTH_TOKEN, previous: PREVIOUS_TWILIO_AUTH_TOKEN } } });
-  await seedSmsNumbers(h, NUMBER_A, NUMBER_B);
-});
-afterAll(async () => h.close());
+const [phone, OK, xmlOk] = [phoneSeq("+155555501", 2), { status: 200, body: { handled: true } },
+  (body: string) => ({ status: 200, contentType: sm(/^text\/xml/), body })];
+const getH = useHarness({ twilioWebhook: { tokens: { current: TWILIO_AUTH_TOKEN, previous: PREVIOUS_TWILIO_AUTH_TOKEN } } },
+  async (h) => { await seedSmsNumbers(h, NUMBER_A, NUMBER_B); });
 
 interface Delivery { tenantId: string; deliveryId: string; to: string; messageSid: string }
-const sent = async (
-  t: TenantSetup, o: { to?: string; channel?: "sms" | "email"; provider?: string; recorded?: boolean } = {},
-): Promise<Delivery> => {
+const sent = async (t: TenantSetup, o: { to?: string; channel?: "sms" | "email"; provider?: string; recorded?: boolean } = {}) => {
   const ch = o.channel ?? "sms";
-  const d = await seedDelivery(h, t, { channel: ch, address: o.to ?? (ch === "sms" ? phone() : undefined),
+  const d = await seedDelivery(getH(), t, { channel: ch, address: o.to ?? (ch === "sms" ? phone() : undefined),
     provider: o.provider ?? "twilio", recorded: o.recorded ?? true, reuseContact: true, keyPrefix: "zsd",
     body: "Halden & Rowe: see you Monday at 9. Reply STOP to opt out." });
-  return { tenantId: d.tenantId, deliveryId: d.deliveryId, to: d.address!, messageSid: d.messageId };
+  return { tenantId: d.tenantId, deliveryId: d.deliveryId, to: d.address!, messageSid: d.messageId } as Delivery;
 };
 const stPath = (tid: string, did: string) => `/webhooks/twilio/status/${tid}/${did}`;
 const inPath = (tid: string) => `/webhooks/twilio/inbound/${tid}`;
-const form = (f: Record<string, string | undefined>) =>
-  new URLSearchParams(Object.entries(f).filter((e): e is [string, string] => e[1] !== undefined));
-const stForm = (d: Delivery, over: Record<string, string | undefined> = {}) => form({
-  AccountSid: TWILIO_ACCOUNT_SID, ApiVersion: "2010-04-01", From: NUMBER_A,
-  MessageSid: d.messageSid, MessageStatus: "sent", SmsSid: d.messageSid, SmsStatus: "sent", To: d.to, ...over,
-});
-const inForm = (to: string, from: string, body: string, sid = newSid(), over: Record<string, string | undefined> = {}) => form({
+const stForm = (d: Delivery, over: Record<string, string | undefined> = {}) => formParams({
+  AccountSid: TWILIO_ACCOUNT_SID, ApiVersion: "2010-04-01", From: NUMBER_A, MessageSid: d.messageSid,
+  MessageStatus: "sent", SmsSid: d.messageSid, SmsStatus: "sent", To: d.to, ...over });
+const inForm = (to: string, from: string, body: string, sid = newSid(), over: Record<string, string | undefined> = {}) => formParams({
   AccountSid: TWILIO_ACCOUNT_SID, ApiVersion: "2010-04-01", Body: body, From: from, MessageSid: sid,
   NumMedia: "0", NumSegments: "1", SmsMessageSid: sid, SmsSid: sid, To: to, ...over });
-const pSt = async (d: Delivery, params = stForm(d), opts: TwilioPostOpts = {}, x = h) => {
+const pSt = async (d: Delivery, params = stForm(d), opts: TwilioPostOpts = {}, x = getH()) => {
   const r = await twilioPost(x, stPath(d.tenantId, d.deliveryId), params, opts);
   return { status: r.status, body: r.text ? (JSON.parse(r.text) as unknown) : null };
 };
-const pIn = async (tid: string, params: URLSearchParams, opts: TwilioPostOpts = {}, x = h) => {
+const pIn = async (tid: string, params: URLSearchParams, opts: TwilioPostOpts = {}, x = getH()) => {
   const r = await twilioPost(x, inPath(tid), params, opts);
   return { status: r.status, contentType: r.contentType, body: r.text };
 };
-const evs = (tid: string, did: string) => rows<{ provider_message_id: string; status: string; error_code: string | null }>(h,
+const evs = (tid: string, did: string) => rows<{ provider_message_id: string; status: string; error_code: string | null }>(getH(),
   `SELECT provider_message_id, status, error_code FROM sms_status_events
    WHERE tenant_id=$1 AND delivery_id=$2 ORDER BY received_at, status`, [tid, did]);
-const supOf = async (tid: string, addr: string, x = h) => (await listSuppressions(x, tid)).filter((r) => r.address === addr);
-const seedSup = (tid: string, addr: string, reason: string, x = h) =>
-  svc(x, "INSERT INTO suppressions (tenant_id,channel,address,reason,source,created_at) VALUES ($1,'sms',$2,$3,'test:seed',$4)",
-    [tid, addr, reason, NOW]);
-const snap = (x = h) => x.fixture.service(async (tx) => {
+const snap = (x = getH()) => x.fixture.service(async (tx) => {
   const n = async (s: string, tid: string) => Number((await tx.query<{ n: string }>(s, [tid])).rows[0]!.n);
   const of = async (tid: string) => ({
     events: await n("SELECT count(*) AS n FROM sms_status_events WHERE tenant_id=$1", tid),
@@ -75,31 +58,30 @@ const snap = (x = h) => x.fixture.service(async (tx) => {
 
 describe("Twilio status & signature checks (T-5..T-7)", () => {
   it("records status once, replays case-insensitively, handles uncertain evidence, 21610 vs 30003, non-matching/unread", async () => {
+    const h = getH();
     const [d, u, s, o] = [await sent(h.a), await sent(h.b, { recorded: false }), await sent(h.a), await sent(h.a)];
-    expect([await pSt(d), await pSt(d), await pSt(d, stForm(d, { MessageStatus: "SENT" }))]).toEqual([OK, OK, OK]);
-    expect([await evs(h.a.tenantId, d.deliveryId), await countActions(h, h.a.tenantId, { key: `sms-status:${d.messageSid}:sent` })])
-      .toEqual([[{ provider_message_id: d.messageSid, status: "sent", error_code: null }], 1]);
-    expect(await pSt(d, stForm(d, { MessageStatus: "delivered", SmsStatus: "delivered" }))).toEqual(OK);
-    expect([(await evs(h.a.tenantId, d.deliveryId)).map((r) => r.status).sort(),
-      await countActions(h, h.a.tenantId, { key: `sms-status:${d.messageSid}:delivered` })]).toEqual([["delivered", "sent"], 1]);
-    expect(await h.fixture.service((tx) => smsStatusEvidence(tx, u))).toBeNull();
-    expect(await pSt(u, stForm(u, { MessageStatus: "queued" }))).toEqual(OK);
-    expect([await h.fixture.service((tx) => smsStatusEvidence(tx, u)),
+    expect([await pSt(d), await pSt(d), await pSt(d, stForm(d, { MessageStatus: "SENT" })),
+      await evs(h.a.tenantId, d.deliveryId), await countActions(h, h.a.tenantId, { key: `sms-status:${d.messageSid}:sent` })])
+      .toEqual([OK, OK, OK, [{ provider_message_id: d.messageSid, status: "sent", error_code: null }], 1]);
+    expect([await pSt(d, stForm(d, { MessageStatus: "delivered", SmsStatus: "delivered" })),
+      (await evs(h.a.tenantId, d.deliveryId)).map((r) => r.status).sort(),
+      await countActions(h, h.a.tenantId, { key: `sms-status:${d.messageSid}:delivered` })]).toEqual([OK, ["delivered", "sent"], 1]);
+    expect([await h.fixture.service((tx) => smsStatusEvidence(tx, u)), await pSt(u, stForm(u, { MessageStatus: "queued" })),
+      await h.fixture.service((tx) => smsStatusEvidence(tx, u)),
       (await rows(h, "SELECT status, provider_message_id FROM message_deliveries WHERE tenant_id=$1 AND id=$2",
         [u.tenantId, u.deliveryId]))[0]])
-      .toEqual([{ messageSid: u.messageSid }, { status: "uncertain", provider_message_id: null }]);
+      .toEqual([null, OK, { messageSid: u.messageSid }, { status: "uncertain", provider_message_id: null }]);
     const b0 = await snap();
     expect([await pSt({ ...u, messageSid: newSid() }), await snap()])
       .toEqual([{ status: 200, body: { handled: false, reason: "message_mismatch" } }, b0]);
     const optOut = stForm(s, { MessageStatus: "failed", SmsStatus: "failed", ErrorCode: "21610" });
-    expect([await pSt(s, optOut), await pSt(s, optOut)]).toEqual([OK, OK]);
-    expect([await evs(h.a.tenantId, s.deliveryId), await supOf(h.a.tenantId, s.to),
+    expect([await pSt(s, optOut), await pSt(s, optOut), await evs(h.a.tenantId, s.deliveryId), await supOf(h, h.a.tenantId, s.to),
       await countActions(h, h.a.tenantId, { key: `sms-status:${s.messageSid}:stop` }),
-      await countActions(h, h.a.tenantId, { key: `sms-status:${s.messageSid}:failed` }), (await supOf(h.b.tenantId, s.to)).length])
-      .toEqual([[{ provider_message_id: s.messageSid, status: "failed", error_code: "21610" }],
+      await countActions(h, h.a.tenantId, { key: `sms-status:${s.messageSid}:failed` }), (await supOf(h, h.b.tenantId, s.to)).length])
+      .toEqual([OK, OK, [{ provider_message_id: s.messageSid, status: "failed", error_code: "21610" }],
         [{ channel: "sms", address: s.to, reason: "stop", source: `twilio:${s.messageSid}` }], 1, 1, 0]);
     expect([await pSt(o, stForm(o, { MessageStatus: "undelivered", ErrorCode: "30003" })), await evs(h.a.tenantId, o.deliveryId),
-      await supOf(h.a.tenantId, o.to)])
+      await supOf(h, h.a.tenantId, o.to)])
       .toEqual([OK, [{ provider_message_id: o.messageSid, status: "undelivered", error_code: "30003" }], []]);
 
     const [email, resend, b1] = [await sent(h.a, { channel: "email" }), await sent(h.a, { provider: "resend" }), await snap()];
@@ -121,42 +103,36 @@ describe("Twilio status & signature checks (T-5..T-7)", () => {
     expect(await snap()).toEqual(b1);
   });
 
-  it.each<[string, (d: Delivery, p: URLSearchParams) => TwilioPostOpts]>([
-    ["no signature", () => ({ unsigned: true })], ["empty signature", () => ({ unsigned: true, headers: { "X-Twilio-Signature": "" } })],
-    ["not base64", () => ({ unsigned: true, headers: { "X-Twilio-Signature": "not a signature!" } })],
-    ["wrong token", () => ({ token: OTHER_TOKEN })],
-    ["other tenant path", (d) => ({ signedUrl: TWILIO_WEBHOOK_BASE_URL + stPath(h.b.tenantId, d.deliveryId) })],
-    ["other delivery path", (d) => ({ signedUrl: TWILIO_WEBHOOK_BASE_URL + stPath(d.tenantId, randomUUID()) })],
-    ["extra query", (d) => ({ signedUrl: `${TWILIO_WEBHOOK_BASE_URL}${stPath(d.tenantId, d.deliveryId)}?retry=1` })],
-    ["http scheme", (d) => ({ signedUrl: `http://api.example.test${stPath(d.tenantId, d.deliveryId)}` })],
-    ["To changed", (d) => ({ signedParams: stForm(d, { To: phone() }) })],
-    ["status changed", (d) => ({ signedParams: stForm(d, { MessageStatus: "failed" }) })],
-    ["field added", (d, p) => ({ signedParams: stForm(d, { ErrorCode: undefined }), body: `${p}&ErrorCode=21610` })],
-  ])("answers 401 for %s and writes nothing", async (_name, mk) => {
-    const [d, before] = [await sent(h.a), await snap()];
-    const p = stForm(d);
-    expect([await pSt(d, p, mk(d, p)), await snap()]).toEqual([{ status: 401, body: UNAUTH }, before]);
-  });
-
-  it("ignores spoofed Host, signs query, rotates token, checks AccountSid/64KiB/inbound sig, isolates tenants/RLS/keys", async () => {
+  it("401s bad sigs, ignores spoofed Host, rotates token, checks AccountSid/64KiB/inbound sig, isolates tenants/RLS", async () => {
+    const h = getH();
     const [d, before] = [await sent(h.a), await snap()];
     const [p, evil] = [stForm(d), `https://evil.example${stPath(d.tenantId, d.deliveryId)}`];
-    for (const opts of [{ signedUrl: evil, headers: { Host: "evil.example" } }, { signedUrl: evil, requestUrl: evil },
-      { signedUrl: evil, requestUrl: evil, headers: { Host: "evil.example" } }] satisfies TwilioPostOpts[])
-      expect(await pSt(d, p, opts)).toEqual({ status: 401, body: UNAUTH });
+    for (const [name, opts] of [
+      ["no signature", { unsigned: true }], ["empty signature", { unsigned: true, headers: { "X-Twilio-Signature": "" } }],
+      ["not base64", { unsigned: true, headers: { "X-Twilio-Signature": "not a signature!" } }], ["wrong token", { token: OTHER_TOKEN }],
+      ["other tenant path", { signedUrl: TWILIO_WEBHOOK_BASE_URL + stPath(h.b.tenantId, d.deliveryId) }],
+      ["other delivery path", { signedUrl: TWILIO_WEBHOOK_BASE_URL + stPath(d.tenantId, randomUUID()) }],
+      ["extra query", { signedUrl: `${TWILIO_WEBHOOK_BASE_URL}${stPath(d.tenantId, d.deliveryId)}?retry=1` }],
+      ["http scheme", { signedUrl: `http://api.example.test${stPath(d.tenantId, d.deliveryId)}` }],
+      ["To changed", { signedParams: stForm(d, { To: phone() }) }],
+      ["status changed", { signedParams: stForm(d, { MessageStatus: "failed" }) }],
+      ["field added", { signedParams: stForm(d, { ErrorCode: undefined }), body: `${p}&ErrorCode=21610` }],
+      ["evil host hdr", { signedUrl: evil, headers: { Host: "evil.example" } }], ["evil req url", { signedUrl: evil, requestUrl: evil }],
+      ["evil both", { signedUrl: evil, requestUrl: evil, headers: { Host: "evil.example" } }],
+    ] as [string, TwilioPostOpts][]) expect(await pSt(d, p, opts), name).toEqual({ status: 401, body: UNAUTH_WEBHOOK });
     expect([await pSt(d, stForm(d, { AccountSid: OTHER_SID })), await pSt(d, stForm(d, { AccountSid: undefined })),
       (await pIn(h.a.tenantId, inForm(NUMBER_A, phone(), "STOP", newSid(), { AccountSid: OTHER_SID }))).status,
       (await pIn(h.a.tenantId, inForm(NUMBER_A, phone(), "STOP"), { unsigned: true })).status,
       (await pIn(h.a.tenantId, inForm(NUMBER_A, phone(), "STOP"), { signedParams: inForm(NUMBER_A, phone(), "HELLO") })).status,
       (await pSt(d, stForm(d, { Padding: "x".repeat(64 * 1024) }))).status,
       (await pIn(h.a.tenantId, inForm(NUMBER_A, phone(), "STOP", newSid(), { Padding: "x".repeat(64 * 1024) }))).status, await snap()])
-      .toEqual([{ status: 401, body: UNAUTH }, { status: 401, body: UNAUTH }, 401, 401, 401, 413, 413, before]);
+      .toEqual([{ status: 401, body: UNAUTH_WEBHOOK }, { status: 401, body: UNAUTH_WEBHOOK }, 401, 401, 401, 413, 413, before]);
     const [d2, d3] = [await sent(h.a), await sent(h.a)];
     expect([await pSt(d, p, { headers: { Host: "evil.example" } }), await pSt(d, p, { requestUrl: evil }),
       (await twilioPost(h, `${stPath(d2.tenantId, d2.deliveryId)}?attempt=2`, stForm(d2))).status,
       await pSt(d3, stForm(d3), { token: PREVIOUS_TWILIO_AUTH_TOKEN }),
       await pSt(d3, stForm(d3, { MessageStatus: "delivered" }), { token: OTHER_TOKEN })])
-      .toEqual([OK, OK, 200, OK, { status: 401, body: UNAUTH }]);
+      .toEqual([OK, OK, 200, OK, { status: 401, body: UNAUTH_WEBHOOK }]);
 
     const shared = phone();
     const [dA, dB, snap2] = [await sent(h.a, { to: shared }), await sent(h.b, { to: shared }), await snap()];
@@ -164,7 +140,7 @@ describe("Twilio status & signature checks (T-5..T-7)", () => {
       expect(await pSt(tgt, stForm(tgt, { MessageStatus: "failed", ErrorCode: "21610" })))
         .toEqual({ status: 200, body: { handled: false, reason: "unknown_delivery" } });
     expect([await snap(), await pSt(dA), await evs(h.a.tenantId, dA.deliveryId), await evs(h.b.tenantId, dB.deliveryId)])
-      .toEqual([snap2, OK, [expect.objectContaining({ status: "sent" })], []]);
+      .toEqual([snap2, OK, [oc({ status: "sent" })], []]);
     const evOf = (sc: string, owner: string) => h.database.db.tenant(sc, async (tx) =>
       (await tx.query<{ delivery_id: string }>("SELECT delivery_id FROM sms_status_events WHERE tenant_id=$1", [owner]))
         .rows.map((r) => r.delivery_id));
@@ -185,19 +161,21 @@ describe("Twilio status & signature checks (T-5..T-7)", () => {
 
 describe("inbound keywords (provider & app modes) and DB retries (T-6, T-8)", () => {
   it("provider mode handles STOP/replay/START/HELP and ignores unrelated texts", async () => {
+    const h = getH();
     for (const body of ["STOP", " stop! ", "Unsubscribe"]) {
       const [from, sid] = [phone(), newSid()];
-      expect([await pIn(h.a.tenantId, inForm(NUMBER_A, from, body, sid)), await supOf(h.a.tenantId, from), await supOf(h.b.tenantId, from)])
+      expect([await pIn(h.a.tenantId, inForm(NUMBER_A, from, body, sid)),
+        await supOf(h, h.a.tenantId, from), await supOf(h, h.b.tenantId, from)])
         .toEqual([xmlOk(EMPTY), [{ channel: "sms", address: from, reason: "stop", source: `sms:${sid}` }], []]);
     }
     const [rFrom, rSid] = [phone(), newSid()];
     for (let i = 0; i < 3; i += 1) expect((await pIn(h.a.tenantId, inForm(NUMBER_A, rFrom, "STOP", rSid))).body).toBe(EMPTY);
-    expect([await countActions(h, h.a.tenantId, { key: `sms-inbound:${rSid}` }), (await supOf(h.a.tenantId, rFrom)).length,
-      await pIn(h.a.tenantId, inForm(NUMBER_A, rFrom, "start")), await supOf(h.a.tenantId, rFrom)]).toEqual([1, 1, xmlOk(EMPTY), []]);
+    expect([await countActions(h, h.a.tenantId, { key: `sms-inbound:${rSid}` }), (await supOf(h, h.a.tenantId, rFrom)).length,
+      await pIn(h.a.tenantId, inForm(NUMBER_A, rFrom, "start")), await supOf(h, h.a.tenantId, rFrom)]).toEqual([1, 1, xmlOk(EMPTY), []]);
     for (const reason of ["bounce", "manual"]) {
       const addr = phone();
-      await seedSup(h.a.tenantId, addr, reason);
-      expect([(await pIn(h.a.tenantId, inForm(NUMBER_A, addr, "START"))).body, await supOf(h.a.tenantId, addr)])
+      await seedSuppression(h, h.a.tenantId, addr, reason);
+      expect([(await pIn(h.a.tenantId, inForm(NUMBER_A, addr, "START"))).body, await supOf(h, h.a.tenantId, addr)])
         .toEqual([EMPTY, [{ channel: "sms", address: addr, reason, source: "test:seed" }]]);
     }
     const tenantC = randomUUID();
@@ -219,8 +197,7 @@ describe("inbound keywords (provider & app modes) and DB retries (T-6, T-8)", ()
 
   it("app mode returns XML-escaped replies, replays after rename, preserves lasting reasons, ignores others", async () => {
     const [reports, HELP_A] = [[] as unknown[], "Halden & Rowe <fittings>: call +15555550199 or reply STOP to opt out."];
-    const appH = await createApiHarness({ twilioWebhook: { keywordReplies: "app", report: (e) => reports.push(e) } });
-    try {
+    await withHarness({ twilioWebhook: { keywordReplies: "app", report: (e) => reports.push(e) } }, async (appH) => {
       await seedSmsNumbers(appH, NUMBER_A, NUMBER_B, HELP_A);
       await svc(appH, "UPDATE tenants SET name='Halden & Rowe' WHERE tenant_id=$1", [appH.a.tenantId]);
       const inApp = (tid: string, p: URLSearchParams) => pIn(tid, p, {}, appH);
@@ -233,7 +210,7 @@ describe("inbound keywords (provider & app modes) and DB retries (T-6, T-8)", ()
       expect(await inApp(appH.a.tenantId, inForm(NUMBER_A, from, "Stop", stopSid))).toEqual(xmlOk(wStop));
       expect(reports).toContainEqual({ kind: "inbound", messageSid: stopSid,
         outcome: { handled: true, keyword: "stop", reply: expect.any(String) } });
-      expect([(await inApp(appH.a.tenantId, inForm(NUMBER_A, from, "UNSTOP", startSid))).body, await supOf(appH.a.tenantId, from, appH)])
+      expect([(await inApp(appH.a.tenantId, inForm(NUMBER_A, from, "UNSTOP", startSid))).body, await supOf(appH, appH.a.tenantId, from)])
         .toEqual([wStart, []]);
       const b0 = await snap(appH);
       expect([(await inApp(appH.a.tenantId, inForm(NUMBER_A, phone(), "help", helpSid))).body,
@@ -252,8 +229,8 @@ describe("inbound keywords (provider & app modes) and DB retries (T-6, T-8)", ()
       } finally { await setInfo("Halden & Rowe", HELP_A); }
       for (const reason of ["bounce", "manual"]) {
         const addr = phone();
-        await seedSup(appH.b.tenantId, addr, reason, appH);
-        expect([(await inApp(appH.b.tenantId, inForm(NUMBER_B, addr, "START"))).body, await supOf(appH.b.tenantId, addr, appH)])
+        await seedSuppression(appH, appH.b.tenantId, addr, reason);
+        expect([(await inApp(appH.b.tenantId, inForm(NUMBER_B, addr, "START"))).body, await supOf(appH, appH.b.tenantId, addr)])
           .toEqual([EMPTY, [{ channel: "sms", address: addr, reason, source: "test:seed" }]]);
       }
       const b1 = await snap(appH);
@@ -261,10 +238,11 @@ describe("inbound keywords (provider & app modes) and DB retries (T-6, T-8)", ()
         [appH.b.tenantId, inForm(NUMBER_A, phone(), "STOP")], [appH.a.tenantId, inForm(NUMBER_A, "12345", "HELP")]] as const)
         expect((await inApp(tid, p)).body).toBe(EMPTY);
       expect(await snap(appH)).toEqual(b1);
-    } finally { await appH.close(); }
-  });
+    });
+  }, 30_000);
 
   it.each(["55P03", "40001", "40P01"])("status callback hitting %s -> 503, retry records once", async (sqlstate) => {
+    const h = getH();
     const d = await sent(h.a);
     const restore = await injectFailTrigger(h.database.pool, "sms_status_events", "provider_message_id", d.messageSid, sqlstate);
     const res = await twilioPost(h, stPath(d.tenantId, d.deliveryId), stForm(d));
@@ -274,23 +252,18 @@ describe("inbound keywords (provider & app modes) and DB retries (T-6, T-8)", ()
   });
 
   it("STOP lock wait -> 503 Retry-After, retry suppresses once; unconfigured app -> 404", async () => {
-    const [from, sid] = [phone(), newSid()];
+    const [h, from, sid] = [getH(), phone(), newSid()];
     const restore = await injectFailTrigger(h.database.pool, "suppressions", "address", from, "55P03");
     const params = inForm(NUMBER_A, from, "STOP", sid);
-    const first = await h.app.request(inPath(h.a.tenantId), { method: "POST", body: params.toString(), headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      "X-Twilio-Signature": signTwilioRequest(TWILIO_AUTH_TOKEN, TWILIO_WEBHOOK_BASE_URL + inPath(h.a.tenantId), params),
-    } });
+    const first = await twilioPost(h, inPath(h.a.tenantId), params);
     await restore();
-    expect([first.status, first.headers.get("retry-after"), await supOf(h.a.tenantId, from)]).toEqual([503, "1", []]);
-    expect([await pIn(h.a.tenantId, params), await supOf(h.a.tenantId, from)])
-      .toEqual([expect.objectContaining({ status: 200, body: EMPTY }),
-        [{ channel: "sms", address: from, reason: "stop", source: `sms:${sid}` }]]);
-    const off = await createApiHarness();
-    try {
+    expect([first.status, first.headers.get("retry-after"), await supOf(h, h.a.tenantId, from), await pIn(h.a.tenantId, params),
+      await supOf(h, h.a.tenantId, from)]).toEqual([503, "1", [], oc({ status: 200, body: EMPTY }),
+      [{ channel: "sms", address: from, reason: "stop", source: `sms:${sid}` }]]);
+    await withHarness(undefined, async (off) => {
       const d = { tenantId: off.a.tenantId, deliveryId: randomUUID(), to: phone(), messageSid: newSid() };
       expect([await pSt(d, stForm(d), {}, off), (await pIn(off.a.tenantId, inForm(NUMBER_A, phone(), "STOP"), {}, off)).status])
-        .toEqual([expect.objectContaining({ status: 404, body: { error: expect.objectContaining({ code: "NotFound" }) } }), 404]);
-    } finally { await off.close(); }
-  });
+        .toEqual([oc({ status: 404, body: { error: oc({ code: "NotFound" }) } }), 404]);
+    });
+  }, 30_000);
 });

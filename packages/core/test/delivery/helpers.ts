@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect } from "vitest";
 import {
   MESSAGE_SEND_REQUESTED, messageSendRequestedSchema, type ActionCommand,
   type DeliveryChannel, type DeliveryPurpose, type JsonValue,
@@ -9,9 +9,10 @@ import { createTestDatabase, createTwoTenantFixture } from "@zs/db/testing";
 import {
   createDeliveryWorker, createDispatcher, createFakeProvider, creditWallet, deliveryContentDigest,
   type ActionHandler, type ApprovalStanding, type DeliveryApprovals, type DeliveryProvider,
-  type DeliveryReport, type DeliveryWorkerConfig, type DispatchContext,
+  type DeliveryReport, type DeliveryWorkerConfig, type DispatchContext, type EdgeDependencies,
 } from "../../src/index.js";
 
+export const has = (o: Record<string, unknown>) => expect.objectContaining(o);
 export const [START, UNSUBSCRIBE_SECRET] = [Date.parse("2026-10-20T09:00:00.000Z"), "unsubscribe-test-secret-0123456789abcdef"];
 export const PRICES = { currency: "usd", email: 2, smsSegment: 3 } as const;
 export function manualClock(start = START) {
@@ -29,15 +30,17 @@ export function fakeApprovals() {
       const aid = (await tx.query<{ id: string }>(
         "SELECT approval_reference->>'id' AS id FROM actions WHERE tenant_id=$1 AND id=$2", [input.tenantId, input.actionId])).rows[0]?.id;
       const rec = records.get(`${input.tenantId}:${aid}`);
-      if (!rec || rec.messageId !== input.messageId || rec.digest !== input.contentDigest) return "missing";
-      return rec.revoked ? "revoked" : "approved";
+      return !rec || rec.messageId !== input.messageId || rec.digest !== input.contentDigest
+        ? "missing" : rec.revoked ? "revoked" : "approved";
     },
   };
-  return { port,
+  return {
+    port,
     approve(tid: string, aid: string, mid: string, d: string) {
       records.set(`${tid}:${aid}`, { messageId: mid, digest: d, revoked: false });
     },
-    revoke(tid: string, aid: string) { const rec = records.get(`${tid}:${aid}`); if (rec) rec.revoked = true; } };
+    revoke(tid: string, aid: string) { const rec = records.get(`${tid}:${aid}`); if (rec) rec.revoked = true; },
+  };
 }
 
 const TEST_SEND_ACTION = "test.message.send";
@@ -49,6 +52,7 @@ const dispatch = createDispatcher({ [TEST_SEND_ACTION]: {
 
 type Enq = { contactId: string; channel?: DeliveryChannel; purpose?: DeliveryPurpose; body?: string;
   subject?: string; messageId?: string; destination?: string; approve?: boolean; raw?: Record<string, unknown> };
+type ContactIn = { email?: string | null; phone?: string | null; consent?: Partial<Record<DeliveryChannel, "granted" | "denied">> };
 type Extras = { email?: DeliveryProvider; sms?: DeliveryProvider; report?: (e: DeliveryReport) => void;
   service?: <T>(w: (tx: Transaction) => Promise<T>) => Promise<T>; onSettled?: Parameters<typeof createDeliveryWorker>[0]["onSettled"] };
 
@@ -68,9 +72,7 @@ export async function createDeliveryHarness() {
     ...(ex.report ? { report: ex.report } : {}), ...(ex.onSettled ? { onSettled: ex.onSettled } : {}),
   });
   const worker = (over: Partial<DeliveryWorkerConfig> = {}, ch: DeliveryProvider = provider) => workerWith(over, { email: ch, sms: ch });
-  const contact = async (tid: string, inp: {
-    email?: string | null; phone?: string | null; consent?: Partial<Record<DeliveryChannel, "granted" | "denied">>;
-  } = {}) => {
+  const contact = async (tid: string, inp: ContactIn = {}) => {
     const [id, email] = [randomUUID(), inp.email === undefined ? `guest-${randomUUID().slice(0, 8)}@haldenrowe.example` : inp.email];
     await service(async (tx) => {
       await tx.query("INSERT INTO crm_contacts (tenant_id,id,display_name,normalized_email,e164_phone,created_at,updated_at) "
@@ -103,8 +105,9 @@ export async function createDeliveryHarness() {
     const r = (await rows<{ balance: string; reserved: string }>("SELECT balance, reserved FROM wallets WHERE tenant_id=$1", [tid]))[0];
     return { balance: Number(r?.balance ?? 0), reserved: Number(r?.reserved ?? 0) };
   };
+  const edge: EdgeDependencies = { db: database.db, clock, generateId: randomUUID };
   return {
-    database, fixture, clock, approvals, service, worker, workerWith, contact, enqueue, delivery, wallet, rows, exec,
+    database, fixture, clock, approvals, service, worker, workerWith, contact, enqueue, delivery, wallet, rows, exec, edge,
     get provider() { return provider; },
     credit: async (tid: string, amount: number) => {
       await service((tx) => creditWallet(tx, { tenantId: tid, ledgerId: randomUUID(), amount,
@@ -148,3 +151,39 @@ export async function createDeliveryHarness() {
   };
 }
 export type DeliveryHarness = Awaited<ReturnType<typeof createDeliveryHarness>>;
+
+export function useDeliverySuite(opts: {
+  credit?: number; setup?: (h: DeliveryHarness) => Promise<void>;
+  each?: (h: DeliveryHarness, tid: string) => Promise<void>; after?: () => Promise<void>;
+} = {}) {
+  let h!: DeliveryHarness, tenant = "", seq = 0;
+  beforeAll(async () => { h = await createDeliveryHarness(); await opts.setup?.(h); });
+  beforeEach(async () => {
+    tenant = await h.tenant(); if (opts.credit) await h.credit(tenant, opts.credit); await opts.each?.(h, tenant);
+  });
+  afterEach(async () => { await opts.after?.(); await h.reset(); });
+  afterAll(async () => { await h?.close(); });
+  return {
+    get h() { return h; }, get tenant() { return tenant; },
+    wal: (tid = tenant) => h.wallet(tid), del: (mid: string, tid = tenant) => h.delivery(tid, mid),
+    cap: (tid = tenant) => h.captures(tid), resv: (did: string, tid = tenant) => h.reservations(tid, did),
+    att: (did: string, tid = tenant) => h.attempts(tid, did), enq: (inp: Enq, tid = tenant) => h.enqueue(tid, inp),
+    rows: <T = Record<string, any>>(sql: string, p?: unknown[]) => h.rows<T>(sql, p),
+    exec: (sql: string, p?: unknown[]) => h.exec(sql, p), svc: <T>(w: (tx: Transaction) => Promise<T>) => h.service(w),
+    w: (over?: Partial<DeliveryWorkerConfig>, ch?: DeliveryProvider) => h.worker(over, ch),
+    run: (over?: Partial<DeliveryWorkerConfig>, ch?: DeliveryProvider) => h.worker(over, ch).runOnce(),
+    adv: (ms: number) => h.clock.advance(ms), set: (ms: number) => h.clock.set(ms),
+    delIs: (mid: string, m: Record<string, unknown>, tid = tenant) => h.delIs(tid, mid, m),
+    walIs: (b: { balance: number; reserved: number }, dBal = 0, dRes = 0, tid = tenant) => h.walIs(tid, b, dBal, dRes),
+    step: async (w: ReturnType<DeliveryHarness["worker"]>, ms: number) => { h.clock.advance(ms); return w.runOnce(); },
+    send: async (inOpts: Partial<Enq> & ContactIn = {}, tid = tenant) => {
+      const contactId = inOpts.contactId ?? await h.contact(tid, inOpts);
+      return { contactId, ...(await h.enqueue(tid, { ...inOpts, contactId })) };
+    },
+    smsSend: async (body = "Your table is ready at 7.", tid = tenant) => {
+      const phone = `+1555556${String(1000 + ++seq)}`;
+      const contactId = await h.contact(tid, { phone, consent: { sms: "granted" } });
+      return { ...(await h.enqueue(tid, { contactId, channel: "sms", body })), phone, contactId };
+    },
+  };
+}

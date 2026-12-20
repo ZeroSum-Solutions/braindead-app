@@ -11,58 +11,49 @@ const base: RawMessageInput = {
 const text = (raw: string) => Buffer.from(raw, "base64url").toString("utf8");
 
 describe("buildRawMessage (OS-17)", () => {
-  it("writes CRLF step 1 headers in order and round-trips body", () => {
-    const raw = buildRawMessage(base);
+  it("writes CRLF headers, threads/folds long References, and encodes UTF-8/QP/Q-words", () => {
+    const raw = buildRawMessage(base), whole = text(raw), split = whole.indexOf("\r\n\r\n");
     expect(raw).not.toMatch(/[=+/]/);
-    const whole = text(raw);
-    const [head, body] = [whole.slice(0, whole.indexOf("\r\n\r\n")), whole.slice(whole.indexOf("\r\n\r\n") + 4)];
-    expect(head.split("\r\n")).toEqual([
+    expect(whole.slice(0, split).split("\r\n")).toEqual([
       'From: "Sam Sender" <sam@sender.example>', "To: pat@acme.example", "Subject: Quick idea for Acme",
       "Date: Mon, 09 Nov 2026 16:05:00 +0000", "MIME-Version: 1.0", 'Content-Type: text/plain; charset="UTF-8"',
       "Content-Transfer-Encoding: quoted-printable", "List-Unsubscribe: <https://hub.example/u/tok>",
       "List-Unsubscribe-Post: List-Unsubscribe=One-Click", "X-Zs-Ref: 0b5f6f7e-1d6b-4a52-9b8a-0a7d5a1c9e11",
     ]);
-    expect(body).toContain("Hi Pat,\r\n\r\nA short note.");
+    expect(whole.slice(split + 4)).toContain("Hi Pat,\r\n\r\nA short note.");
     expect(whole).not.toMatch(/[^\r]\n/);
     const parsed = parseRawMessage(raw);
     expect([parsed.body, parsed.headers["in-reply-to"]]).toEqual([base.body, undefined]);
-  });
 
-  it("threads replies with ordered References and folds long headers under 78/998", () => {
-    const raw = buildRawMessage({
+    const rep = buildRawMessage({
       ...base, subject: "Re: Quick idea for Acme", body: "Third note.\n",
       inReplyTo: "<m2@mail.example>", references: ["<m1@mail.example>", "m2@mail.example"],
     });
-    const [head] = text(raw).split("\r\n\r\n");
-    expect(head).toContain("\r\nIn-Reply-To: <m2@mail.example>\r\nReferences: <m1@mail.example> <m2@mail.example>");
-    expect(head!.split("\r\n").at(-1)).toBe("References: <m1@mail.example> <m2@mail.example>");
+    const repHead = text(rep).split("\r\n\r\n")[0]!;
+    expect(repHead).toContain("\r\nIn-Reply-To: <m2@mail.example>\r\nReferences: <m1@mail.example> <m2@mail.example>");
+    expect(repHead.split("\r\n").at(-1)).toBe("References: <m1@mail.example> <m2@mail.example>");
 
     const ids = Array.from({ length: 12 }, (_, n) => `<message-number-${n}-with-a-long-id@mail.example>`);
     const folded = buildRawMessage({ ...base, inReplyTo: ids.at(-1)!, references: ids });
-    for (const line of text(folded).split("\r\n")) expect(line.length).toBeLessThanOrEqual(998);
-    expect(text(folded).split("\r\n\r\n")[0]!.split("\r\n").every((l) => l.length <= 78)).toBe(true);
-    expect(parseRawMessage(folded).headers.references).toBe(ids.join(" "));
-  });
+    expect([text(folded).split("\r\n").every((l) => l.length <= 998),
+      text(folded).split("\r\n\r\n")[0]!.split("\r\n").every((l) => l.length <= 78),
+      parseRawMessage(folded).headers.references]).toEqual([true, true, ids.join(" ")]);
 
-  it("encodes non-ASCII, encoded-word look-alikes, quoted-printable, and Q-encoded headers", () => {
     const subject = "Idée rapide pour Café Müller — 日本語のご案内 and a rather long tail to force more than one encoded word";
-    const raw = buildRawMessage({ ...base, subject, fromName: "Zoë Müller" });
-    const head = text(raw).split("\r\n\r\n")[0]!;
-    expect(head).toMatch(/Subject: =\?UTF-8\?B\?/);
-    expect(head.split("\r\n").every((l) => l.length <= 78)).toBe(true);
-    expect(parseRawMessage(raw).headers).toMatchObject({ subject, from: "Zoë Müller <sam@sender.example>" });
+    const uni = buildRawMessage({ ...base, subject, fromName: "Zoë Müller" }), uHead = text(uni).split("\r\n\r\n")[0]!;
+    expect(uHead).toMatch(/Subject: =\?UTF-8\?B\?/);
+    expect(uHead.split("\r\n").every((l) => l.length <= 78)).toBe(true);
+    expect(parseRawMessage(uni).headers).toMatchObject({ subject, from: "Zoë Müller <sam@sender.example>" });
 
-    const lookalike = "=?UTF-8?B?SGVsbG8=?= from Acme";
-    const lit = buildRawMessage({ ...base, subject: lookalike });
-    expect(text(lit).split("\r\n\r\n")[0]).not.toContain(`Subject: ${lookalike}`);
-    expect(parseRawMessage(lit).headers.subject).toBe(lookalike);
+    const lookalike = "=?UTF-8?B?SGVsbG8=?= from Acme", lit = buildRawMessage({ ...base, subject: lookalike });
+    expect([text(lit).split("\r\n\r\n")[0]!.includes(`Subject: ${lookalike}`), parseRawMessage(lit).headers.subject])
+      .toEqual([false, lookalike]);
 
     const body = `Café ${"é".repeat(60)} = sign\nline with trailing space \nlast ${"word ".repeat(40)}\n`;
     const enc = encodeQuotedPrintable(body);
-    for (const l of enc.split("\r\n")) expect(l.length).toBeLessThanOrEqual(76);
-    expect(enc).not.toMatch(/[^\x20-\x7e\r\n]/);
-    expect(decodeQuotedPrintable(enc).replace(/\r\n/g, "\n")).toBe(body);
-    expect(parseRawMessage(buildRawMessage({ ...base, body })).body).toBe(body);
+    expect([enc.split("\r\n").every((l) => l.length <= 76), /[^\x20-\x7e\r\n]/.test(enc),
+      decodeQuotedPrintable(enc).replace(/\r\n/g, "\n"), parseRawMessage(buildRawMessage({ ...base, body })).body])
+      .toEqual([true, false, body, body]);
 
     const q = Buffer.from(
       "Subject: =?UTF-8?Q?Caf=C3=A9_au_lait?=\r\n =?UTF-8?B?4pyT?=\r\nX-Other: plain\r\n\r\nbody").toString("base64url");

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { DEMO_TENANT_ID } from "../src/lib/api/demo/seed";
-import { actAs, expectIdle, h1, mainNav, openAccountMenu, openPage, tid } from "./helpers";
+import { actAs, btn, clickLnk, expectGone, expectIdle, h1, lnk, mainNav, openAccountMenu, openPage, tid } from "./helpers";
 
 const allKeys = (page: Page) => page.evaluate(() => window.__zsQueryClient!.getQueryCache().getAll().map((q) => q.queryKey));
 const cachedKeys = (page: Page) => page.evaluate(() => window.__zsQueryClient!.getQueryCache().getAll()
@@ -35,7 +35,7 @@ test.describe("signed-in identity", () => {
 test.describe("session and cache", () => {
   test("scopes every cached query to the signed-in tenant", async ({ page }) => {
     await page.goto("/customers");
-    await expect(page.getByRole("link", { name: /Marguerite Okafor/ })).toBeVisible();
+    await expect(lnk(page, /Marguerite Okafor/)).toBeVisible();
     await page.goto("/customers?view=pipeline");
     await expect(page.locator("[data-deal-id]").first()).toBeVisible();
     const keys = await allKeys(page);
@@ -45,35 +45,34 @@ test.describe("session and cache", () => {
 
   test("signing out empties the cache and shows a signed-out screen", async ({ page }) => {
     await page.goto("/customers");
-    await expect(page.getByRole("link", { name: /Marguerite Okafor/ })).toBeVisible();
+    await expect(lnk(page, /Marguerite Okafor/)).toBeVisible();
     expect((await cachedKeys(page)).length).toBeGreaterThan(0);
     await expect(page.getByLabel(/need attention/).filter({ visible: true })).toHaveCount(1);
 
     await openAccountMenu(page);
     await page.getByRole("menuitem", { name: "Sign out" }).click();
     await expect(h1(page, "You are signed out")).toBeVisible();
-    await expect(page.getByRole("link", { name: /Marguerite Okafor/ })).toHaveCount(0);
-    await expect(page.getByLabel(/need attention/)).toHaveCount(0);
+    await expectGone(lnk(page, /Marguerite Okafor/), page.getByLabel(/need attention/));
     await expect.poll(() => cachedKeys(page)).toEqual([]);
 
-    await mainNav(page).getByRole("link", { name: "Calendar" }).click();
+    await clickLnk(mainNav(page), "Calendar");
     await expect(tid(page, "signed-out")).toBeVisible();
     expect(await cachedKeys(page)).toEqual([]);
     for (const key of await allKeys(page)) expect(key[0]).toBe("signed-out");
 
-    await page.getByRole("link", { name: "Sign in", exact: true }).click();
+    await clickLnk(page, "Sign in", true);
     await expect(h1(page, "This week")).toBeVisible();
-    await expect(tid(page, "signed-out")).toHaveCount(0);
+    await expectGone(tid(page, "signed-out"));
   });
 
   test("a 401 ends the session instead of offering Try again", async ({ page }) => {
     await page.goto("/calendar");
     await expectIdle(page);
     await page.evaluate(() => window.__zsDemo!.expireSession());
-    await mainNav(page).getByRole("link", { name: "Customers" }).click();
+    await clickLnk(mainNav(page), "Customers");
     await expect(h1(page, "Your session ended")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
-    await expect(page.getByRole("link", { name: "Sign in again" })).toBeVisible();
+    await expectGone(btn(page, "Try again"));
+    await expect(lnk(page, "Sign in again")).toBeVisible();
     await expect.poll(() => cachedKeys(page)).toEqual([]);
   });
 });
