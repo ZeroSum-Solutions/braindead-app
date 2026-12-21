@@ -1,97 +1,49 @@
 import { z } from "zod";
-import { actionCommandSchema, actionResultSchema, targetSchema, uuidSchema } from "./index.js";
+import { actionOutSchema, idCmdSchema, idSchema, intRange, nonnegInt, obj, safeRevInt } from "./primitives.js";
 import { bookingInstantSchema, bookingTimeZoneSchema } from "./booking.js";
 import { crmInstantSchema, dealRecordSchema } from "./crm.js";
 import { currencyCodeSchema, storedCurrencyCodeSchema } from "./currency.js";
 
-// M3c Home and deal details (docs/requirements/inbox-home.md H-1..H-6). The frozen F2 deal
-// record (crm.md C-13..C-20) keeps its shape; lists and set-details return it with details.
-const idSchema = z.lazy(() => uuidSchema);
-
+/** M3c Home and deal details (inbox-home.md H-1..H-6). */
 export const leadSourceSchema = z.enum(["website", "referral", "phone", "email", "walk_in", "social", "ads", "other"]);
 export type LeadSource = z.infer<typeof leadSourceSchema>;
 export const stageOutcomeSchema = z.enum(["open", "won", "lost"]);
 export type StageOutcome = z.infer<typeof stageOutcomeSchema>;
-const amountMinorSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-export const dealValueSchema = z.strictObject({
-  /** Minor units (cents for USD). */
-  amountMinor: amountMinorSchema,
-  currency: currencyCodeSchema,
-});
+const amountMinorSchema = intRange(0, Number.MAX_SAFE_INTEGER);
+export const dealValueSchema = obj({ amountMinor: amountMinorSchema, currency: currencyCodeSchema });
 export type DealValue = z.infer<typeof dealValueSchema>;
-/** A stored deal value, as lists and write results show it (H-1 revision 4). */
-export const storedDealValueSchema = z.strictObject({ amountMinor: amountMinorSchema, currency: storedCurrencyCodeSchema });
-
-export const dealDetailsSchema = z.strictObject({
-  value: storedDealValueSchema.nullable(),
-  leadSource: leadSourceSchema.nullable(),
-  wonAt: crmInstantSchema.nullable(),
+export const storedDealValueSchema = obj({ amountMinor: amountMinorSchema, currency: storedCurrencyCodeSchema });
+export const dealDetailsSchema = obj({
+  value: storedDealValueSchema.nullable(), leadSource: leadSourceSchema.nullable(), wonAt: crmInstantSchema.nullable(),
 });
-export type DealDetails = z.infer<typeof dealDetailsSchema>;
-/** A deal as lists show it: the frozen record plus value, lead source and won date (H-1). */
-export const dealSummarySchema = z.strictObject({ ...dealRecordSchema.shape, ...dealDetailsSchema.shape });
+export const dealSummarySchema = obj({ ...dealRecordSchema.shape, ...dealDetailsSchema.shape });
 export type DealSummary = z.infer<typeof dealSummarySchema>;
-
-export const setDealDetailsInputSchema = z.strictObject({
-  dealId: idSchema,
-  expectedRevision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER - 1),
-  value: dealValueSchema.nullable(),
-  leadSource: leadSourceSchema.nullable(),
+export const setDealDetailsInputSchema = obj({
+  dealId: idSchema, expectedRevision: safeRevInt(Number.MAX_SAFE_INTEGER - 1),
+  value: dealValueSchema.nullable(), leadSource: leadSourceSchema.nullable(),
 });
-export type SetDealDetailsInput = z.infer<typeof setDealDetailsInputSchema>;
-export const setDealDetailsCommandSchema = z.lazy(() => actionCommandSchema.extend({
-  actionType: z.literal("crm.deal.set-details"),
-  target: targetSchema.extend({ type: z.literal("deal") }),
-  payload: setDealDetailsInputSchema,
-}).refine((command) => command.target.id === command.payload.dealId, "Target must equal the existing deal ID"));
-export type SetDealDetailsCommand = z.infer<typeof setDealDetailsCommandSchema>;
-export const setDealDetailsOutputSchema = z.lazy(() => actionResultSchema.extend({ result: dealSummarySchema }));
-export type SetDealDetailsOutput = z.infer<typeof setDealDetailsOutputSchema>;
-/** HTTP and MCP body for POST /v1/crm/deals/:id/details. */
-export const setDealDetailsRequestSchema = z.strictObject({
-  expectedRevision: setDealDetailsInputSchema.shape.expectedRevision,
-  value: dealValueSchema.nullable(),
-  leadSource: leadSourceSchema.nullable(),
-});
+export const setDealDetailsCommandSchema = idCmdSchema("crm.deal.set-details", "deal", setDealDetailsInputSchema, "dealId");
+export const setDealDetailsOutputSchema = actionOutSchema(dealSummarySchema);
+export const setDealDetailsRequestSchema = setDealDetailsInputSchema.omit({ dealId: true });
 export type SetDealDetailsRequest = z.infer<typeof setDealDetailsRequestSchema>;
-
 export const weekStartSchema = z.enum(["monday", "sunday"]);
-export type WeekStart = z.infer<typeof weekStartSchema>;
-export const resultsQuerySchema = z.strictObject({
-  zone: bookingTimeZoneSchema.default("UTC"),
-  weekStart: weekStartSchema.default("monday"),
-});
+export const resultsQuerySchema = obj({ zone: bookingTimeZoneSchema.default("UTC"), weekStart: weekStartSchema.default("monday") });
 export type ResultsQuery = z.infer<typeof resultsQuerySchema>;
-
-export const weekCompareSchema = z.strictObject({
-  thisWeek: z.number().int().min(0),
-  lastWeek: z.number().int().min(0),
-});
-export type WeekCompare = z.infer<typeof weekCompareSchema>;
-const bySource = <Source extends z.ZodType<string>>(source: Source) =>
-  z.array(z.strictObject({ source, ...weekCompareSchema.shape }));
+export const weekCompareSchema = obj({ thisWeek: nonnegInt, lastWeek: nonnegInt });
+const bySource = <S extends z.ZodType<string>>(source: S) => z.array(obj({ source, ...weekCompareSchema.shape }));
 export const leadOriginSchema = z.enum(["website", "manual"]);
-export type LeadOrigin = z.infer<typeof leadOriginSchema>;
 export const bookingOriginSchema = z.enum(["website", "owner"]);
 export const revenueSourceSchema = z.union([leadSourceSchema, z.literal("unset")]);
-export type RevenueSource = z.infer<typeof revenueSourceSchema>;
-const rangeSchema = z.strictObject({ from: bookingInstantSchema, to: bookingInstantSchema });
-
-/** H-3, H-4: this week so far against the same span of last week, in the asked zone. */
-export const homeResultsSchema = z.strictObject({
-  zone: bookingTimeZoneSchema,
-  weekStart: weekStartSchema,
-  thisWeek: rangeSchema,
-  lastWeek: rangeSchema,
-  leads: z.strictObject({ ...weekCompareSchema.shape, bySource: bySource(leadOriginSchema) }),
-  bookings: z.strictObject({ ...weekCompareSchema.shape, bySource: bySource(bookingOriginSchema) }),
+const rangeSchema = obj({ from: bookingInstantSchema, to: bookingInstantSchema });
+export const homeResultsSchema = obj({
+  zone: bookingTimeZoneSchema, weekStart: weekStartSchema, thisWeek: rangeSchema, lastWeek: rangeSchema,
+  leads: obj({ ...weekCompareSchema.shape, bySource: bySource(leadOriginSchema) }),
+  bookings: obj({ ...weekCompareSchema.shape, bySource: bySource(bookingOriginSchema) }),
   wonDeals: weekCompareSchema,
-  /** One entry per currency with won value in either week, largest this week first. */
-  revenue: z.array(z.strictObject({
-    currency: storedCurrencyCodeSchema,
-    thisWeek: z.number().int().min(0),
-    lastWeek: z.number().int().min(0),
-    bySource: bySource(revenueSourceSchema),
-  })),
+  revenue: z.array(obj({ currency: storedCurrencyCodeSchema, ...weekCompareSchema.shape, bySource: bySource(revenueSourceSchema) })),
 });
 export type HomeResults = z.infer<typeof homeResultsSchema>;
+export type LeadOrigin = z.infer<typeof leadOriginSchema>; export type RevenueSource = z.infer<typeof revenueSourceSchema>;
+export type SetDealDetailsCommand = z.infer<typeof setDealDetailsCommandSchema>;
+export type SetDealDetailsInput = z.infer<typeof setDealDetailsInputSchema>;
+export type SetDealDetailsOutput = z.infer<typeof setDealDetailsOutputSchema>; export type WeekStart = z.infer<typeof weekStartSchema>;

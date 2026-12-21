@@ -1,157 +1,81 @@
 import { expect, test } from "@playwright/test";
-import { expectDialogInset, mainNav, openAccountItem, openBookingOnFirstOpenDay, shot, viewportShot } from "./helpers";
+import {
+  bookFirstSlot, clickBtn, clickLnk, dealCard, dlg, expectAddAndDuplicateCustomer, expectBookingConflict, expectDealMoveConflict,
+  expectDialogInset, expectDisabled, expectGone, expectIdle, expectStatus, expectVisible, lnk, mainNav, navTo,
+  openAccountItem, openPage, openPipeline, region, shot, tid,
+} from "./helpers";
 
 test("navigates all six areas and the account pages", async ({ page }, info) => {
-  await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1, name: "This week" })).toBeVisible();
-  await expect(page.getByText("Revenue this week")).toBeVisible();
-  await expect(page.getByRole("region", { name: "Wallet" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Next appointments" })).toBeVisible();
+  await openPage(page, "/", "This week");
+  await expectVisible(
+    page.getByText("Revenue this week"), region(page, "Wallet"), page.getByRole("heading", { name: "Next appointments" }),
+  );
   await shot(page, "01-home", info.project.name);
-
-  const areas = [
-    { link: "Inbox", heading: "Inbox", file: "02-inbox" },
-    { link: "Calendar", heading: "Calendar", file: "03-calendar" },
-    { link: "Customers", heading: "Customers", file: "04-customers" },
-    { link: "Site", heading: "Site", file: "05-site" },
-    { link: "Agents", heading: "Agents", file: "06-agents" },
-    { link: "Home", heading: "This week", file: null },
-  ];
-  for (const area of areas) {
-    await mainNav(page).getByRole("link", { name: area.link }).click();
-    await expect(page.getByRole("heading", { level: 1, name: area.heading })).toBeVisible();
-    await expect(mainNav(page).getByRole("link", { name: area.link })).toHaveAttribute("aria-current", "page");
-    if (area.file) await shot(page, area.file, info.project.name);
+  for (const [link, heading, file] of [
+    ["Inbox", "Inbox", "02-inbox"], ["Calendar", "Calendar", "03-calendar"], ["Customers", "Customers", "04-customers"],
+    ["Site", "Site", "05-site"], ["Agents", "Agents", "06-agents"], ["Home", "This week", null],
+  ] as const) {
+    await navTo(page, link, heading);
+    await expect(lnk(mainNav(page), link)).toHaveAttribute("aria-current", "page");
+    if (file) await shot(page, file, info.project.name);
   }
-
-  await mainNav(page).getByRole("link", { name: "Calendar" }).click();
-  await page.getByRole("button", { name: "Week", exact: true }).click();
+  await navTo(page, "Calendar"); await clickBtn(page, "Week", true);
   await expect(page.getByRole("heading", { name: /^Week of/ })).toBeVisible();
   await shot(page, "03-calendar-week", info.project.name);
-  await page.getByRole("button", { name: "Day", exact: true }).click();
-  for (let step = 0; step < 7 && await page.getByRole("region", { name: "Booked" }).getByRole("listitem").count() === 0; step += 1) {
-    await page.getByRole("button", { name: "Next day" }).click();
-    await expect(page.locator('[aria-busy="true"]')).toHaveCount(0);
+  await clickBtn(page, "Day", true);
+  for (let s = 0; s < 7 && (await region(page, "Booked").getByRole("listitem").count()) === 0; s += 1) {
+    await clickBtn(page, "Next day"); await expectIdle(page);
   }
   await shot(page, "03-calendar-day", info.project.name);
-
-  await mainNav(page).getByRole("link", { name: "Inbox" }).click();
-  await page.getByRole("link", { name: /Noor Haddad/ }).click();
+  await navTo(page, "Inbox"); await clickLnk(page, /Noor Haddad/);
   await expect(page.getByRole("heading", { name: "Noor Haddad" })).toBeVisible();
   await shot(page, "07-inbox-thread", info.project.name);
-
-  await mainNav(page).getByRole("link", { name: "Customers" }).click();
-  await page.getByRole("link", { name: "Pipeline" }).click();
+  await navTo(page, "Customers"); await clickLnk(page, "Pipeline");
   await expect(page.getByRole("heading", { name: "Pipeline" })).toBeAttached();
   await shot(page, "08-pipeline", info.project.name);
-
-  await mainNav(page).getByRole("link", { name: "Site" }).click();
-  await page.getByRole("button", { name: "Edit site" }).click();
-  await expect(page.getByRole("dialog", { name: "Edit site" })).toBeVisible();
-  await expectDialogInset(page);
-  await shot(page, "09-site-editor", info.project.name);
-  await page.keyboard.press("Escape");
-
-  await openAccountItem(page, "Settings");
-  await shot(page, "10-settings", info.project.name);
-  await openAccountItem(page, "Connections");
-  await expect(page.getByTestId("gcal-card")).toBeVisible();
-  await expect(page.getByTestId("shopify-card")).toBeVisible();
+  await navTo(page, "Site"); await clickBtn(page, "Edit site");
+  await expect(dlg(page, "Edit site")).toBeVisible(); await expectDialogInset(page);
+  await shot(page, "09-site-editor", info.project.name); await page.keyboard.press("Escape");
+  await openAccountItem(page, "Settings"); await shot(page, "10-settings", info.project.name);
+  await openAccountItem(page, "Connections"); await expectVisible(tid(page, "gcal-card"), tid(page, "shopify-card"));
   await shot(page, "11-connections", info.project.name);
-  await openAccountItem(page, "Plan");
-  await shot(page, "12-plan", info.project.name);
+  await openAccountItem(page, "Plan"); await shot(page, "12-plan", info.project.name);
 });
 
 test("books a slot, then shows a plain conflict when the time was just taken", async ({ page }, info) => {
-  await page.goto("/calendar");
-  const booking = await openBookingOnFirstOpenDay(page);
-  const first = booking.slots.first();
-  const firstTime = (await first.textContent()) ?? "";
-  await first.click();
-  await booking.dialog.getByRole("button", { name: `Book ${firstTime}` }).click();
-  await expect(page.getByRole("status").getByText(/^Booked /)).toBeVisible();
-  await expect(booking.dialog).toBeHidden();
-
-  // Second booking: someone else takes the chosen time before we save.
-  const { dialog, slots } = await openBookingOnFirstOpenDay(page);
-  const target = slots.first();
-  const startsAt = await target.getAttribute("data-starts-at");
-  const resourceId = await dialog.getAttribute("data-resource-id");
-  const label = (await target.textContent()) ?? "";
-  await target.click();
-  await page.evaluate(([resource, start]) => window.__zsDemo!.bookAsSomeoneElse(resource!, start!), [resourceId, startsAt]);
-  await dialog.getByRole("button", { name: `Book ${label}` }).click();
-
-  await expect(dialog.getByRole("alert")).toHaveText("That time was just taken. Pick another slot.");
-  await expect(dialog.locator(`[data-starts-at="${startsAt}"]`)).toHaveCount(0);
-  await expect(dialog.getByRole("button", { name: "Pick a time" })).toBeDisabled();
-  await expectDialogInset(page);
-  await viewportShot(page, "13-booking-conflict", info.project.name);
+  await page.goto("/calendar"); await bookFirstSlot(page);
+  await expectBookingConflict(
+    page, (r, s) => page.evaluate(([res, start]) => window.__zsDemo!.bookAsSomeoneElse(res, start), [r, s] as const),
+    "13-booking-conflict", info.project.name,
+  );
 });
 
 test("adds a customer, then finds the existing record for a duplicate email", async ({ page }, info) => {
-  await page.goto("/customers");
-  await page.getByRole("button", { name: "Add customer" }).click();
-  const dialog = page.getByRole("dialog", { name: "Add a customer" });
-  await expectDialogInset(page);
-  await dialog.getByLabel("Name").fill("Lior Benzaquen");
-  await dialog.getByLabel("Email").fill("lior.benzaquen@example.com");
-  await dialog.getByLabel("Phone").fill("+1 646 555 0177");
-  await dialog.getByRole("button", { name: "Save customer" }).click();
-  await expect(page).toHaveURL(/\/customers\/[0-9a-f-]{36}$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Lior Benzaquen" })).toBeVisible();
-
-  await page.getByRole("link", { name: "Customers" }).first().click();
-  await page.getByLabel("Search customers").fill("benzaq");
-  await expect(page.getByRole("link", { name: /Lior Benzaquen/ })).toBeVisible();
-
-  await page.getByRole("button", { name: "Add customer" }).click();
-  await dialog.getByLabel("Name").fill("M. Okafor");
-  await dialog.getByLabel("Email").fill("Marguerite.Okafor@example.com");
-  await dialog.getByRole("button", { name: "Save customer" }).click();
-  await expect(page).toHaveURL(/existing=1/);
-  await expect(page.getByText("Already a customer. This is their existing record")).toBeVisible();
-  await expect(page.getByRole("heading", { level: 1, name: "Marguerite Okafor" })).toBeVisible();
-  await shot(page, "14-duplicate-contact", info.project.name);
+  await expectAddAndDuplicateCustomer(page, {
+    name: "Lior Benzaquen", email: "lior.benzaquen@example.com", phone: "+1 646 555 0177", search: "benzaq",
+    dupName: "M. Okafor", dupEmail: "Marguerite.Okafor@example.com", existingName: "Marguerite Okafor",
+    existingText: "Already a customer. This is their existing record", project: info.project.name, checkInset: true,
+  });
 });
 
 test("moves a deal, and reloads when someone else changed it", async ({ page }, info) => {
-  await page.goto("/customers?view=pipeline");
   const phone = info.project.name === "phone";
-  const card = (title: string) => page.locator("[data-deal-id]").filter({ hasText: title });
-
-  if (phone) await page.getByRole("button", { name: /^Design/ }).click();
-  const ring = card("Custom engagement ring, 2 ct oval");
-  await ring.getByRole("combobox").selectOption({ label: "Deposit" });
-  await expect(page.getByRole("status").getByText("Moved to Deposit.")).toBeVisible();
-
-  if (phone) await page.getByRole("button", { name: /^Deposit/ }).click();
-  const pendant = card("Sapphire pendant redesign");
-  await expect(pendant).toBeVisible();
-  // Let the refetch after the first move land, or it could pick up the outside edit first.
-  await expect(page.locator("[data-fetching]")).toHaveCount(0);
-  const dealId = await pendant.getAttribute("data-deal-id");
-  await page.evaluate((id) => window.__zsDemo!.editDealElsewhere(id!), dealId);
-  await pendant.getByRole("combobox").selectOption({ label: "Delivered" });
-  await expect(page.getByRole("region", { name: "Pipeline" }).getByRole("alert")).toHaveText("Someone changed Sapphire pendant redesign. Reloaded.");
-  await expect(pendant.getByRole("combobox")).toHaveValue(/.+/);
-  await expect(pendant.locator("option:checked")).toHaveText("Deposit");
-  await viewportShot(page, "15-deal-conflict", info.project.name);
-
-  // After the reload the move goes through.
-  await expect(page.locator("[data-fetching]")).toHaveCount(0);
-  await pendant.getByRole("combobox").selectOption({ label: "Delivered" });
-  await expect(page.getByRole("status").getByText("Moved to Delivered.")).toBeVisible();
+  await openPipeline(page, phone, "Design");
+  await dealCard(page, "Custom engagement ring, 2 ct oval").getByRole("combobox").selectOption({ label: "Deposit" });
+  await expectStatus(page, "Moved to Deposit.");
+  await expectDealMoveConflict(page, {
+    title: "Sapphire pendant redesign", from: "Deposit", to: "Delivered", phone, project: info.project.name, checkValue: true,
+    conflict: async (card) => {
+      const id = await card.getAttribute("data-deal-id");
+      await page.evaluate((dealId) => window.__zsDemo!.editDealElsewhere(dealId!), id);
+    },
+  });
 });
 
 test("shows the demo plan, with billing off and the reason on screen (plans.md PL-7)", async ({ page }, info) => {
-  await page.goto("/");
-  await openAccountItem(page, "Plan");
-  await expect(page.getByText("Studio plan")).toBeVisible();
-  await expect(page.getByText("Trial", { exact: true })).toBeVisible();
-  const manage = page.getByRole("button", { name: "Manage billing" });
-  await expect(manage).toBeDisabled();
-  await expect(manage).toHaveAccessibleDescription(/Billing is not available here yet/);
+  await page.goto("/"); await openAccountItem(page, "Plan");
+  await expectVisible(page.getByText("Studio plan"), page.getByText("Trial", { exact: true }));
+  await expectDisabled(page, ["Manage billing"], /Billing is not available here yet/);
   await expect(page.getByRole("main")).not.toContainText(/refund|export/i);
   await shot(page, "16-plan", info.project.name);
 });
@@ -159,31 +83,24 @@ test("shows the demo plan, with billing off and the reason on screen (plans.md P
 test("shows the pipeline setup states, and switches between several pipelines", async ({ page }) => {
   const id = (n: number) => `2a4c6e80-1b3d-4f5a-9c7e-${String(n).padStart(12, "0")}`;
   const setPipelines = (pipelines: unknown[]) => page.evaluate(async (next) => {
-    window.__zsDemo!.setPipelines(next as never);
-    await window.__zsQueryClient!.invalidateQueries();
+    window.__zsDemo!.setPipelines(next as never); await window.__zsQueryClient!.invalidateQueries();
   }, pipelines);
-  await page.goto("/customers?view=pipeline");
+  await openPipeline(page, false);
   await expect(page.locator("[data-deal-id]").first()).toBeVisible();
   const board = page.getByRole("main");
-
   await setPipelines([]);
-  await expect(board.getByText("No pipeline yet")).toBeVisible();
-  await expect(page.locator("[data-deal-id]")).toHaveCount(0);
-
+  await expect(board.getByText("No pipeline yet")).toBeVisible(); await expectGone(page.locator("[data-deal-id]"));
   await setPipelines([{ id: id(1), name: "Sales", stages: [] }]);
   await expect(board.getByText("Sales has no stages yet")).toBeVisible();
-  // The section is labelled "Pipeline" too, so look for the picker by its role.
-  await expect(page.getByRole("combobox", { name: "Pipeline", exact: true })).toHaveCount(0);
-
+  await expectGone(page.getByRole("combobox", { name: "Pipeline", exact: true }));
   await setPipelines([
     { id: id(1), name: "Sales", stages: [{ id: id(11), name: "Inquiry", position: 0 }] },
     { id: id(2), name: "Repairs", stages: [{ id: id(21), name: "Received", position: 0 }, { id: id(22), name: "Returned", position: 1 }] },
   ]);
   const choice = page.getByRole("combobox", { name: "Pipeline", exact: true });
-  await expect(choice).toHaveValue(id(1));
-  await expect(page.locator('[data-stage="Inquiry"]')).toBeAttached();
+  await expect(choice).toHaveValue(id(1)); await expect(page.locator('[data-stage="Inquiry"]')).toBeAttached();
   await choice.selectOption({ label: "Repairs" });
   await expect(page.locator('[data-stage="Received"]')).toBeAttached();
   await expect(page.locator('[data-stage="Returned"]')).toBeAttached();
-  await expect(page.locator('[data-stage="Inquiry"]')).toHaveCount(0);
+  await expectGone(page.locator('[data-stage="Inquiry"]'));
 });

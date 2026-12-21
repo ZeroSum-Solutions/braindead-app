@@ -1,203 +1,130 @@
-import { readFileSync } from "node:fs";
 import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  BOOKER_ORIGIN, expectHeading, fillBookerDetails, jsonResp, makeBookerKey, pickFirstTime, routeBooker, slotsAfter,
+} from "./booker-helper";
+import { btn, clickBtn, expectAlert, expectEnabled, expectGone, expectVisible } from "./helpers";
 
-// The hosted booker (apps/api/static) on a fake origin with a mocked public API, so the
-// retry rules can be checked without the real server: a lost or 5xx reply keeps the key and
-// the exact body, and a definitive answer ends the attempt.
-const ORIGIN = "https://book.test";
-const KEY = `zsb1_${"Qx7_-".repeat(13).slice(0, 64)}`;
+const KEY = makeBookerKey("Qx7_-");
 const RESOURCE_ID = "6f1c2b8e-3d4a-4e5f-9a6b-7c8d9e0f1a2b";
 const REQUEST_ID = "0b9e8d7c-6f5a-4b3c-8d2e-1f0a9b8c7d6e";
-// Same policy the API sends with the page (apps/api/src/public/assets.ts), so it runs as in production.
-const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors *";
-
-const asset = (name: string) => readFileSync(new URL(`../../api/static/${name}`, import.meta.url), "utf8");
-
 interface Posted { key: string | null; body: string }
+const deferred = () => { let resolve!: () => void; return { promise: new Promise<void>((d) => { resolve = d; }), resolve }; };
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
-/** Free times on the two days after `from`, in UTC, so the test never depends on today's date. */
-function slotsAfter(from: string, taken: ReadonlySet<string>) {
-  const day = new Date(from);
-  day.setUTCHours(0, 0, 0, 0);
-  const slots = [];
-  for (const offset of [1, 2]) {
-    for (const hour of [9, 10, 11]) {
-      const start = new Date(day.getTime() + offset * 86_400_000 + hour * 3_600_000);
-      const startsAt = start.toISOString();
-      if (taken.has(startsAt)) continue;
-      slots.push({ startsAt, endsAt: new Date(start.getTime() + 3_600_000).toISOString(), localStart: startsAt.slice(0, 19) });
-    }
-  }
-  return slots;
-}
-
-/** Serve the page and assets; answer each POST with the next handler in `replies`. */
 async function mockBooker(page: Page, replies: ((route: Route, posted: Posted) => Promise<void>)[]) {
   const posted: Posted[] = [];
   const taken = new Set<string>();
   let slotFetches = 0;
   let slotsHold: Promise<void> | null = null;
-  // The next read of this kind fails at the network, as a dropped connection would.
   const failNext = { page: false, slots: false };
-  const json = (route: Route, status: number, body: unknown) =>
-    route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  const replyJson = (r: Route, status: number, body: unknown) => r.fulfill(jsonResp(status, body));
+  const conflict = (r: Route, reason: string) =>
+    replyJson(r, 409, { error: { code: "Conflict", message: "Request conflicts with the current state", details: { reason } } });
 
-  await page.route(`${ORIGIN}/**`, async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    if (url.pathname === `/book/${KEY}`) {
-      return route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", headers: { "Content-Security-Policy": CSP }, body: asset("book.html") });
-    }
-    if (url.pathname === "/booker.js") return route.fulfill({ contentType: "text/javascript; charset=utf-8", body: asset("booker.js") });
-    if (url.pathname === "/booker.css") return route.fulfill({ contentType: "text/css; charset=utf-8", body: asset("booker.css") });
-    if (url.pathname === `/public/v1/pages/${KEY}`) {
-      if (failNext.page) { failNext.page = false; return route.abort("connectionreset"); }
-      return json(route, 200, {
-        businessName: "Halden & Rowe",
-        title: "Book a fitting",
-        description: null,
-        resources: [{ id: RESOURCE_ID, name: "Fitting", timeZone: "UTC", slotLengthMinutes: 60 }],
-        disclosure: { version: "2026-10-01", text: "We may send updates about this booking." },
-      });
-    }
-    if (url.pathname === `/public/v1/pages/${KEY}/slots`) {
+  await routeBooker(page, KEY, {
+    page: (r) => failNext.page ? (failNext.page = false, r.abort("connectionreset")) : replyJson(r, 200, {
+      businessName: "Halden & Rowe", title: "Book a fitting", description: null,
+      resources: [{ id: RESOURCE_ID, name: "Fitting", timeZone: "UTC", slotLengthMinutes: 60 }],
+      disclosure: { version: "2026-10-01", text: "We may send updates about this booking." },
+    }),
+    slots: async (r, url) => {
       slotFetches += 1;
-      if (failNext.slots) { failNext.slots = false; return route.abort("connectionreset"); }
+      if (failNext.slots) { failNext.slots = false; return r.abort("connectionreset"); }
       if (slotsHold) { const hold = slotsHold; slotsHold = null; await hold; }
-      // Answered from the slots held at release time, not at request time.
-      return json(route, 200, { resourceId: RESOURCE_ID, timeZone: "UTC", zone: "UTC", slots: slotsAfter(url.searchParams.get("from")!, taken) });
-    }
-    if (url.pathname === `/public/v1/pages/${KEY}/requests` && request.method() === "POST") {
-      const entry = { key: request.headers()["idempotency-key"] ?? null, body: request.postData() ?? "" };
+      const slots = slotsAfter(url.searchParams.get("from")!, [9, 10, 11], [1, 2], 3_600_000, { taken, localStart: true });
+      return replyJson(r, 200, { resourceId: RESOURCE_ID, timeZone: "UTC", zone: "UTC", slots });
+    },
+    requests: (r) => {
+      const entry = { key: r.request().headers()["idempotency-key"] ?? null, body: r.request().postData() ?? "" };
       posted.push(entry);
       const reply = replies[posted.length - 1];
       if (!reply) throw new Error(`unexpected POST #${posted.length}`);
-      return reply(route, entry);
-    }
-    return route.fulfill({ status: 404, body: "" });
-  });
-
-  return {
-    posted,
-    slotFetches: () => slotFetches,
-    /** Hold the next slots answer; returns the function that releases it. */
-    holdNextSlots: () => {
-      const gate = deferred();
-      slotsHold = gate.promise;
-      return gate.resolve;
+      return reply(r, entry);
     },
+  });
+  return {
+    posted, slotFetches: () => slotFetches,
+    holdNextSlots: () => { const g = deferred(); slotsHold = g.promise; return g.resolve; },
     failNextRead: (kind: "page" | "slots") => { failNext[kind] = true; },
-    /** The slot is now held, as it would be after the first request committed. */
-    take: (startsAt: string) => taken.add(startsAt),
-    confirmed: (route: Route, entry: Posted) => {
+    take: (startsAt: string) => taken.add(startsAt), conflict,
+    confirmed: (r: Route, entry: Posted) => {
       const { resourceId, startsAt } = JSON.parse(entry.body) as { resourceId: string; startsAt: string };
       taken.add(startsAt);
-      return json(route, 201, { requestId: REQUEST_ID, status: "confirmed", resourceId, startsAt, endsAt: new Date(Date.parse(startsAt) + 3_600_000).toISOString() });
+      const endsAt = new Date(Date.parse(startsAt) + 3_600_000).toISOString();
+      return replyJson(r, 201, { requestId: REQUEST_ID, status: "confirmed", resourceId, startsAt, endsAt });
     },
-    conflict: (route: Route, reason: string) =>
-      json(route, 409, { error: { code: "Conflict", message: "Request conflicts with the current state", details: { reason } } }),
-    slotUnavailable: (route: Route, entry: Posted) => {
+    slotUnavailable: (r: Route, entry: Posted) => {
       taken.add((JSON.parse(entry.body) as { startsAt: string }).startsAt);
-      return json(route, 409, { error: { code: "Conflict", message: "Request conflicts with the current state", details: { reason: "slot_unavailable" } } });
+      return conflict(r, "slot_unavailable");
     },
   };
 }
 
-async function pickTimeAndFill(page: Page, timeIndex = 0) {
-  await expect(page.getByRole("heading", { name: "Pick a day" })).toBeVisible();
-  await page.getByRole("button", { name: /\d+ times?$/ }).first().click();
-  await page.locator(".booker-grid button").nth(timeIndex).click();
-  await expect(page.getByRole("heading", { name: "Your details" })).toBeVisible();
-  await page.getByLabel("Name", { exact: true }).fill("Ines Varga");
-  await page.getByLabel("Email", { exact: true }).fill("ines.varga@example.com");
-  await page.getByLabel("Email me updates").check();
+async function startAttempt(page: Page) {
+  await page.goto(`${BOOKER_ORIGIN}/book/${KEY}`);
+  await pickFirstTime(page);
+  await fillBookerDetails(page, "Ines Varga", "ines.varga@example.com", { updates: true });
 }
 
 test.use({ timezoneId: "UTC" });
 
-// "API 503" is the API's own answer when the request deadline passes with the COMMIT reply
-// lost (commit_unknown), or when the same key is still held by an earlier request (in_progress).
 for (const failure of ["gateway 502", "lost connection", "API 503"] as const) {
   test(`retries a committed request after a ${failure} with the same key and body`, async ({ page }) => {
     const mock = await mockBooker(page, [
       async (route, entry) => {
-        // The request commits and holds the slot, then the reply never makes it back.
         mock.take((JSON.parse(entry.body) as { startsAt: string }).startsAt);
-        if (failure === "gateway 502") await route.fulfill({ status: 502, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
-        else if (failure === "API 503") {
-          await route.fulfill({
-            status: 503, contentType: "application/json", headers: { "Retry-After": "1" },
-            body: JSON.stringify({ error: { code: "Unavailable", message: "Service unavailable", details: {} } }),
+        if (failure === "gateway 502") return route.fulfill({ status: 502, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
+        if (failure === "API 503") {
+          return route.fulfill({
+            ...jsonResp(503, { error: { code: "Unavailable", message: "Service unavailable", details: {} } }),
+            headers: { "Retry-After": "1" },
           });
-        } else await route.abort("connectionreset");
+        }
+        return route.abort("connectionreset");
       },
       (route, entry) => mock.confirmed(route, entry),
     ]);
-    await page.goto(`${ORIGIN}/book/${KEY}`);
-    await pickTimeAndFill(page);
-    await page.getByRole("button", { name: "Confirm booking" }).click();
+    await startAttempt(page);
+    await clickBtn(page, "Confirm booking");
+    const retry = btn(page, "Try again");
+    await expectVisible(retry, page.getByText("Name: Ines Varga"));
+    await expectAlert(page, "may already have gone through", true);
+    await expectAlert(page, "will not book you twice", true);
+    await expectGone(page.getByLabel("Name", { exact: true }));
 
-    const retry = page.getByRole("button", { name: "Try again" });
-    await expect(retry).toBeVisible();
-    await expect(page.getByRole("alert")).toContainText("may already have gone through");
-    await expect(page.getByRole("alert")).toContainText("will not book you twice");
-    // The details are shown as sent, not as an editable form.
-    await expect(page.getByText("Name: Ines Varga")).toBeVisible();
-    await expect(page.getByLabel("Name", { exact: true })).toHaveCount(0);
-
-    // A focus refresh meanwhile must not call the slot lost: it holds off until the retry answers.
     const fetchesBefore = mock.slotFetches();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await page.waitForTimeout(500);
-    await expect(page.getByRole("heading", { name: "That time is no longer available" })).toHaveCount(0);
+    await expectGone(page.getByRole("heading", { name: "That time is no longer available" }));
     expect(mock.slotFetches()).toBe(fetchesBefore);
     await expect(retry).toBeVisible();
-
     await retry.click();
-    await expect(page.getByRole("heading", { name: "You're booked" })).toBeVisible();
+    await expectHeading(page, "You're booked");
     expect(mock.posted).toHaveLength(2);
     expect(mock.posted[0]!.key).toMatch(/^[0-9a-f-]{36}$/);
-    expect(mock.posted[1]!.key).toBe(mock.posted[0]!.key);
-    expect(mock.posted[1]!.body).toBe(mock.posted[0]!.body);
+    expect(mock.posted[1]).toEqual(mock.posted[0]);
   });
 }
 
 test("a definitive slot_unavailable ends the attempt; the next time gets a new key", async ({ page }) => {
-  const mock = await mockBooker(page, [
-    (route, entry) => mock.slotUnavailable(route, entry),
-    (route, entry) => mock.confirmed(route, entry),
-  ]);
-  await page.goto(`${ORIGIN}/book/${KEY}`);
-  await pickTimeAndFill(page);
-  await page.getByRole("button", { name: "Confirm booking" }).click();
-
-  await expect(page.getByRole("heading", { name: "That time is no longer available" })).toBeVisible();
-  await page.getByRole("button", { name: "See free times" }).click();
-  await page.getByRole("button", { name: /\d+ times?$/ }).first().click();
-  await page.locator(".booker-grid button").first().click();
-  await expect(page.getByRole("heading", { name: "Your details" })).toBeVisible();
-  await page.getByRole("button", { name: "Confirm booking" }).click();
-  await expect(page.getByRole("heading", { name: "You're booked" })).toBeVisible();
-
+  const mock = await mockBooker(page, [(r, e) => mock.slotUnavailable(r, e), (r, e) => mock.confirmed(r, e)]);
+  await startAttempt(page);
+  await clickBtn(page, "Confirm booking");
+  await expectHeading(page, "That time is no longer available");
+  await clickBtn(page, "See free times");
+  await pickFirstTime(page);
+  await clickBtn(page, "Confirm booking");
+  await expectHeading(page, "You're booked");
+  const [first, second] = mock.posted.map((e) => ({ key: e.key, startsAt: (JSON.parse(e.body) as { startsAt: string }).startsAt }));
   expect(mock.posted).toHaveLength(2);
-  const [first, second] = mock.posted.map((entry) => ({ key: entry.key, startsAt: (JSON.parse(entry.body) as { startsAt: string }).startsAt }));
   expect(second!.key).toMatch(/^[0-9a-f-]{36}$/);
   expect(second!.key).not.toBe(first!.key);
   expect(second!.startsAt).not.toBe(first!.startsAt);
 });
 
 test("a refresh in flight during submit cannot strand the attempt after a 502", async ({ page }) => {
-  const postArrived = deferred();
-  const postRelease = deferred();
+  const [postArrived, postRelease] = [deferred(), deferred()];
   const mock = await mockBooker(page, [
     async (route, entry) => {
-      // Commits and holds the slot, then waits; its reply will be a gateway 502.
       mock.take((JSON.parse(entry.body) as { startsAt: string }).startsAt);
       postArrived.resolve();
       await postRelease.promise;
@@ -205,63 +132,45 @@ test("a refresh in flight during submit cannot strand the attempt after a 502", 
     },
     (route, entry) => mock.confirmed(route, entry),
   ]);
-  await page.goto(`${ORIGIN}/book/${KEY}`);
-  await pickTimeAndFill(page);
-
-  // A focus refresh starts before the submit and its answer is held.
-  const fetchesBefore = mock.slotFetches();
-  const releaseSlots = mock.holdNextSlots();
+  await startAttempt(page);
+  const [fetchesBefore, releaseSlots] = [mock.slotFetches(), mock.holdNextSlots()];
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect.poll(() => mock.slotFetches()).toBe(fetchesBefore + 1);
-
-  // The visitor submits; the POST commits server-side and is held.
-  await page.getByRole("button", { name: "Confirm booking" }).click();
+  await clickBtn(page, "Confirm booking");
   await postArrived.promise;
 
-  // The refresh lands with the slot now taken, then the visitor tries to leave for the date list.
-  const slotsAnswered = page.waitForResponse((response) => response.url().includes("/slots?"));
+  const slotsAnswered = page.waitForResponse((res) => res.url().includes("/slots?"));
   releaseSlots();
   await slotsAnswered;
   await page.waitForTimeout(300);
-  await page.getByRole("button", { name: /^(See free times|Choose another time)$/ }).click({ force: true });
-
+  await btn(page, /^(See free times|Choose another time)$/).click({ force: true });
   postRelease.resolve();
-  const retry = page.getByRole("button", { name: "Try again" });
-  await expect(retry).toBeVisible();
-  await expect(page.getByRole("alert")).toContainText("may already have gone through");
-  await expect(page.getByRole("heading", { name: "Pick a day" })).toHaveCount(0);
 
+  const retry = btn(page, "Try again");
+  await expect(retry).toBeVisible();
+  await expectAlert(page, "may already have gone through", true);
+  await expectGone(page.getByRole("heading", { name: "Pick a day" }));
   await retry.click();
-  await expect(page.getByRole("heading", { name: "You're booked" })).toBeVisible();
+  await expectHeading(page, "You're booked");
   expect(mock.posted).toHaveLength(2);
-  expect(mock.posted[1]!.key).toBe(mock.posted[0]!.key);
-  expect(mock.posted[1]!.body).toBe(mock.posted[0]!.body);
+  expect(mock.posted[1]).toEqual(mock.posted[0]);
 });
 
 for (const reason of ["slot_unavailable", "disclosure_changed"] as const) {
   test(`a failed read after a definitive ${reason} still leaves a form that can be sent again`, async ({ page }) => {
     const mock = await mockBooker(page, [
-      (route) => {
-        // The follow-up read (free times or the page) drops, after the definitive answer.
-        mock.failNextRead(reason === "slot_unavailable" ? "slots" : "page");
-        return mock.conflict(route, reason);
-      },
-      (route, entry) => mock.confirmed(route, entry),
+      (r) => { mock.failNextRead(reason === "slot_unavailable" ? "slots" : "page"); return mock.conflict(r, reason); },
+      (r, e) => mock.confirmed(r, e),
     ]);
-    await page.goto(`${ORIGIN}/book/${KEY}`);
-    await pickTimeAndFill(page);
-    await page.getByRole("button", { name: "Confirm booking" }).click();
-
+    await startAttempt(page);
+    await clickBtn(page, "Confirm booking");
     await expect(page.getByText("We could not reach the booking service. Check your connection and try again.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Booking…" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Choose another time" })).toBeEnabled();
-    const confirm = page.getByRole("button", { name: "Confirm booking" });
-    await expect(confirm).toBeEnabled();
-
+    await expectGone(btn(page, "Booking…"));
+    const confirm = btn(page, "Confirm booking");
+    await expectEnabled(btn(page, "Choose another time"), confirm);
     await confirm.click();
-    await expect(page.getByRole("heading", { name: "You're booked" })).toBeVisible();
+    await expectHeading(page, "You're booked");
     expect(mock.posted).toHaveLength(2);
-    // The 409 was definitive, so the next submit is a new attempt.
     expect(mock.posted[1]!.key).not.toBe(mock.posted[0]!.key);
   });
 }

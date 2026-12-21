@@ -1,178 +1,84 @@
-// The operator email: one on a new alert, one on a reopen, none on a repeat; unset address skips;
-// a send error never reaches the cron. Postgres is local; the Resend call is an injected fetch.
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { asService } from "@zs/db";
-import { createTestDatabase, type TestDatabase } from "@zs/db/testing";
+// Operator alert email: new/reopen sends once, repeat silent, unset skips, send errors never reach the cron.
+import { describe, expect, it, vi } from "vitest";
 import { createOpsAlertMailer } from "../src/cron-alert-mail.js";
-import { createCronAlerts, listOpenCronAlerts, startCronRun, type ServiceRun } from "../src/cron-alerts.js";
+import { createCronAlerts, listOpenCronAlerts, startCronRun } from "../src/cron-alerts.js";
 import { cronRoutes } from "../src/delivery/cron.js";
-
-const CRON_SECRET = ["test", "cron", "c".repeat(32)].join("-");
-const authed = { headers: { Authorization: `Bearer ${CRON_SECRET}` } };
-const ENV = {
-  OPS_ALERT_EMAIL: "ops@example.com",
-  RESEND_API_KEY: ["re", "test", "k".repeat(24)].join("_"),
-  RESEND_FROM: "ZS Hub <alerts@hub.example>",
+import { callAt, CRON_AUTH, CRON_SECRET, MAIL_ENV, mailBody, sleep, useCronDb } from "./helpers-t09.js";
+const db = useCronDb();
+const [clock, realClock] = [{ now: () => new Date("2026-11-08T10:00:00.000Z") }, { now: () => new Date() }];
+const mailer = (env: Record<string, string | undefined>, fetch?: unknown, report: (...a: unknown[]) => void = () => undefined) =>
+  createOpsAlertMailer({ env, ...(fetch ? { fetch: fetch as never } : {}), report });
+const wired = (env: Record<string, string | undefined>, reply = async () => new Response('{"id":"em_1"}', { status: 200 })) => {
+  const [sent, log] = [vi.fn(reply), vi.fn()];
+  return { sent, log, a: createCronAlerts({ service: db.service, clock, report: () => undefined, notify: mailer(env, sent, log) }) };
 };
-let database: TestDatabase;
-const clock = { now: () => new Date("2026-11-08T10:00:00.000Z") };
-const realClock = { now: () => new Date() };
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const service: ServiceRun = (work) => asService(database.pool, work);
-
-beforeAll(async () => {
-  database = await createTestDatabase();
-});
-afterAll(async () => {
-  await database?.close();
-});
-beforeEach(async () => {
-  await database.pool.query("DELETE FROM cron_alerts");
-});
-
-function wired(env: Record<string, string | undefined>, reply: () => Promise<Response> = async () => new Response('{"id":"em_1"}', { status: 200 })) {
-  const sent = vi.fn(reply);
-  const log = vi.fn();
-  const mailer = createOpsAlertMailer({ env, fetch: sent as never, report: log });
-  return { sent, log, a: createCronAlerts({ service, clock, report: () => undefined, notify: mailer }) };
-}
-const bodyOf = (sent: ReturnType<typeof vi.fn>, call = 0) => JSON.parse(String((sent.mock.calls[call]![1] as RequestInit).body));
-
-describe("the operator email on a new or reopened alert", () => {
-  it("sends one email on the first failure, through the Resend sender", async () => {
-    const { sent, a } = wired(ENV);
+describe("operator alert email", () => {
+  it("sends once on first failure, ignores repeats, re-sends on reopen/per-job, skips invalid config", async () => {
+    const { sent, a } = wired(MAIL_ENV);
     await a.failed("billing", new Error("pool exhausted"));
+    const [url, init] = callAt(sent);
+    const hdr = init.headers as Record<string, string>;
+    expect([sent.mock.calls.length, url, hdr.Authorization])
+      .toEqual([1, "https://api.resend.com/emails", `Bearer ${MAIL_ENV.RESEND_API_KEY}`]);
+    expect(hdr["Idempotency-Key"]).toMatch(/^cron-alert:billing:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+[+-]\d{2}$/);
+    expect(mailBody(sent)).toMatchObject({ from: MAIL_ENV.RESEND_FROM, to: ["ops@example.com"],
+      subject: '[ZS Hub unknown environment] Cron job "billing" is failing', text: expect.stringContaining("Error: pool exhausted") });
+    await sleep(10); await a.failed("billing", new Error("x")); await sleep(10); await a.failed("billing", new Error("x"));
     expect(sent).toHaveBeenCalledTimes(1);
-    const [url, init] = sent.mock.calls[0]! as unknown as [string, RequestInit];
-    expect(url).toBe("https://api.resend.com/emails");
-    const headers = init.headers as Record<string, string>;
-    expect(headers.Authorization).toBe(`Bearer ${ENV.RESEND_API_KEY}`);
-    expect(headers["Idempotency-Key"]).toMatch(/^cron-alert:billing:\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+[+-]\d{2}$/);
-    expect(bodyOf(sent)).toMatchObject({ from: ENV.RESEND_FROM, to: ["ops@example.com"], subject: '[ZS Hub unknown environment] Cron job "billing" is failing' });
-    expect(bodyOf(sent).text).toContain("Error: pool exhausted");
-  });
-
-  it("sends nothing on a repeat failure", async () => {
-    const { sent, a } = wired(ENV);
-    await a.failed("billing", new Error("x"));
-    await sleep(10);
-    await a.failed("billing", new Error("x"));
-    await sleep(10);
-    await a.failed("billing", new Error("x"));
-    expect(sent).toHaveBeenCalledTimes(1);
-  });
-
-  it("sends again when an alert reopens after a good run, and per job", async () => {
-    const { sent, a } = wired(ENV);
-    await a.failed("billing", new Error("x"));
-    await sleep(10);
-    await a.succeeded("billing", startCronRun(realClock));
-    await sleep(10);
-    await a.failed("billing", new Error("again"));
-    expect(sent).toHaveBeenCalledTimes(2);
-    expect(bodyOf(sent, 1).text).toContain("Error: again");
+    await sleep(10); await a.succeeded("billing", startCronRun(realClock)); await sleep(10); await a.failed("billing", new Error("again"));
+    expect([sent.mock.calls.length, mailBody(sent, 1).text.includes("Error: again")]).toEqual([2, true]);
     await a.failed("delivery", new Error("y"));
     expect(sent).toHaveBeenCalledTimes(3);
+    await db.clear();
+    const unset = wired({ ...MAIL_ENV, OPS_ALERT_EMAIL: undefined });
+    await unset.a.failed("billing", new Error("x")); await unset.a.failed("delivery", new Error("y"));
+    expect([unset.sent.mock.calls.length, unset.log.mock.calls.length, (await listOpenCronAlerts(db.service)).length]).toEqual([0, 1, 2]);
+    expect(String(unset.log.mock.calls[0]![0])).toContain("OPS_ALERT_EMAIL is not set");
+    const bad = wired({ ...MAIL_ENV, OPS_ALERT_EMAIL: "a@example.com, b@example.com" });
+    await bad.a.failed("calendar", new Error("x"));
+    const noR = wired({ OPS_ALERT_EMAIL: "ops@example.com" });
+    await noR.a.failed("connections", new Error("x"));
+    expect([bad.sent.mock.calls.length, bad.log.mock.calls.length, noR.sent.mock.calls.length]).toEqual([0, 1, 0]);
+    expect(String(noR.log.mock.calls[0]![0])).toContain("Resend settings are unusable");
   });
-
-  it("skips sending when OPS_ALERT_EMAIL is unset, and logs that once", async () => {
-    const { sent, log, a } = wired({ ...ENV, OPS_ALERT_EMAIL: undefined });
-    await a.failed("billing", new Error("x"));
-    await a.failed("delivery", new Error("y"));
-    expect(sent).not.toHaveBeenCalled();
-    expect(log).toHaveBeenCalledTimes(1);
-    expect(String(log.mock.calls[0]![0])).toContain("OPS_ALERT_EMAIL is not set");
-    expect(await listOpenCronAlerts(service)).toHaveLength(2);
-  });
-
-  it("skips a malformed address and unusable Resend settings", async () => {
-    const bad = wired({ ...ENV, OPS_ALERT_EMAIL: "a@example.com, b@example.com" });
-    await bad.a.failed("billing", new Error("x"));
-    expect(bad.sent).not.toHaveBeenCalled();
-    expect(bad.log).toHaveBeenCalledTimes(1);
-
-    const noResend = wired({ OPS_ALERT_EMAIL: "ops@example.com" });
-    await noResend.a.failed("calendar", new Error("x"));
-    expect(noResend.sent).not.toHaveBeenCalled();
-    expect(String(noResend.log.mock.calls[0]![0])).toContain("Resend settings are unusable");
-  });
-
-  it("swallows a send error: a thrown fetch, a refusal and a notifier that throws", async () => {
-    const thrown = wired(ENV, async () => { throw new Error("network down"); });
+  it("swallows send/notifier errors, skips mail on DB error, reports env, returns bool, and aborts", async () => {
+    const thrown = wired(MAIL_ENV, async () => { throw new Error("network down"); });
     await expect(thrown.a.failed("billing", new Error("x"))).resolves.toBeUndefined();
-    expect(String(thrown.log.mock.calls[0]![0])).toContain("not sent");
-
-    const refused = wired(ENV, async () => new Response("{}", { status: 403 }));
+    const refused = wired(MAIL_ENV, async () => new Response("{}", { status: 403 }));
     await expect(refused.a.failed("delivery", new Error("x"))).resolves.toBeUndefined();
-    expect(String(refused.log.mock.calls[0]![0])).toContain("HTTP 403");
-
+    expect([String(thrown.log.mock.calls[0]![0]), String(refused.log.mock.calls[0]![0])])
+      .toEqual([expect.stringContaining("not sent"), expect.stringContaining("HTTP 403")]);
     const report = vi.fn();
-    const hostile = createCronAlerts({ service, clock, report, notify: () => Promise.reject(new Error("hook bug")) });
-    await expect(hostile.failed("calendar", new Error("x"))).resolves.toBeUndefined();
-    expect(report).toHaveBeenCalledTimes(1);
-    expect((await listOpenCronAlerts(service)).map((alert) => alert.job).sort()).toEqual(["billing", "calendar", "delivery"]);
-  });
-
-  it("a send error does not change the cron's answer", async () => {
-    const { a } = wired(ENV, async () => { throw new Error("network down"); });
-    const app = cronRoutes({
-      path: "/cron/billing", cronSecret: CRON_SECRET, alerts: a, onError: () => undefined,
-      runner: { run: async () => { throw new Error("boom"); } },
-    });
-    const reply = await app.request("/cron/billing", authed);
-    expect(reply.status).toBe(503);
-    expect(await reply.json()).toMatchObject({ error: { code: "Unavailable" } });
-  });
-
-  it("does not email when the alert could not be written", async () => {
-    const sent = vi.fn(async () => new Response("{}", { status: 200 }));
-    const a = createCronAlerts({
-      service: () => Promise.reject(new Error("db down")), clock, report: () => undefined,
-      notify: createOpsAlertMailer({ env: ENV, fetch: sent as never, report: () => undefined }),
-    });
-    await a.failed("billing", new Error("x"));
-    expect(sent).not.toHaveBeenCalled();
-  });
-});
-
-describe("the operator email names where it comes from", () => {
-  const message = { job: "billing", openedAt: "2026-11-08 10:00:00.123456+00", failureCount: 1, error: "Error: x" };
-
-  it("puts the Vercel environment and project in the subject and body, not a fixed 'production'", async () => {
-    const sent = vi.fn(async () => new Response("{}", { status: 200 }));
-    const preview = createOpsAlertMailer({
-      env: { ...ENV, VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: "zs-business-workers.vercel.app" },
-      fetch: sent as never, report: () => undefined,
-    });
-    await expect(preview(message)).resolves.toBe(true);
-    const body = bodyOf(sent);
-    expect(body.subject).toBe('[ZS Hub preview] Cron job "billing" is failing');
-    expect(body.text).toContain("Environment: preview. Project: zs-business-workers.vercel.app.");
-    expect(body.text).toContain("run in the preview database");
-    expect(body.text).not.toContain("production");
-  });
-
-  it("says so when the platform gives no environment", async () => {
-    const sent = vi.fn(async () => new Response("{}", { status: 200 }));
-    await createOpsAlertMailer({ env: ENV, fetch: sent as never, report: () => undefined })(message);
-    expect(bodyOf(sent).text).toContain("Environment: unknown environment. Project: unknown project.");
-  });
-
-  it("answers false when it skipped, was refused or failed, and true only for a 2xx", async () => {
-    const log = vi.fn();
-    expect(await createOpsAlertMailer({ env: { ...ENV, OPS_ALERT_EMAIL: undefined }, report: log })(message)).toBe(false);
-    expect(await createOpsAlertMailer({ env: ENV, fetch: (async () => new Response("{}", { status: 500 })) as never, report: log })(message)).toBe(false);
-    expect(await createOpsAlertMailer({ env: ENV, fetch: (async () => { throw new Error("down"); }) as never, report: log })(message)).toBe(false);
-    expect(await createOpsAlertMailer({ env: ENV, fetch: (async () => new Response("{}", { status: 202 })) as never, report: log })(message)).toBe(true);
-  });
-
-  it("cuts the send at the time it is given", async () => {
+    await expect(createCronAlerts({ service: db.service, clock, report, notify: () => Promise.reject(new Error("bug")) })
+      .failed("calendar", new Error("x"))).resolves.toBeUndefined();
+    expect([report.mock.calls.length, (await listOpenCronAlerts(db.service)).map((x) => x.job).sort()])
+      .toEqual([1, ["billing", "calendar", "delivery"]]);
+    const reply = await cronRoutes({ path: "/cron/billing", cronSecret: CRON_SECRET, alerts: thrown.a, onError: () => undefined,
+      runner: { run: async () => { throw new Error("boom"); } } }).request("/cron/billing", CRON_AUTH);
+    expect([reply.status, (await reply.json()).error.code]).toEqual([503, "Unavailable"]);
+    const never = vi.fn(async () => new Response("{}", { status: 200 }));
+    await createCronAlerts({ service: () => Promise.reject(new Error("db down")), clock, report: () => undefined,
+      notify: mailer(MAIL_ENV, never) }).failed("billing", new Error("x"));
+    expect(never).not.toHaveBeenCalled();
+    const msg = { job: "billing", openedAt: "2026-11-08 10:00:00.123456+00", failureCount: 1, error: "Error: x" };
+    const [pvSent, plSent, log] = [vi.fn(async () => new Response("{}")), vi.fn(async () => new Response("{}")), vi.fn()];
+    const prevEnv = { ...MAIL_ENV, VERCEL_ENV: "preview", VERCEL_PROJECT_PRODUCTION_URL: "zs-business-workers.vercel.app" };
+    await expect(mailer(prevEnv, pvSent)(msg)).resolves.toBe(true);
+    const pv = mailBody(pvSent);
+    expect([pv.subject, pv.text.includes("Environment: preview. Project: zs-business-workers.vercel.app."),
+      pv.text.includes("run in the preview database"), pv.text.includes("production")])
+      .toEqual(['[ZS Hub preview] Cron job "billing" is failing', true, true, false]);
+    await mailer(MAIL_ENV, plSent)(msg);
+    expect(mailBody(plSent).text).toContain("Environment: unknown environment. Project: unknown project.");
+    expect([
+      await mailer({ ...MAIL_ENV, OPS_ALERT_EMAIL: undefined }, undefined, log)(msg),
+      await mailer(MAIL_ENV, async () => new Response("{}", { status: 500 }), log)(msg),
+      await mailer(MAIL_ENV, async () => { throw new Error("down"); }, log)(msg),
+      await mailer(MAIL_ENV, async () => new Response("{}", { status: 202 }), log)(msg),
+    ]).toEqual([false, false, false, true]);
     let signal: AbortSignal | undefined;
-    const fetchStub = (async (_url: string, init: RequestInit) => {
-      signal = init.signal as AbortSignal;
-      return new Response("{}", { status: 200 });
-    }) as never;
-    await createOpsAlertMailer({ env: ENV, fetch: fetchStub, report: () => undefined })(message, { timeoutMs: 50 });
+    await mailer(MAIL_ENV, async (_u: string, init: RequestInit) => { signal = init.signal as AbortSignal; return new Response("{}"); })(
+      msg, { timeoutMs: 50 });
     await sleep(80);
     expect(signal?.aborted).toBe(true);
   });

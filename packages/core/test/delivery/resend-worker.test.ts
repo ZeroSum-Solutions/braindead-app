@@ -1,285 +1,131 @@
-// M5: the real delivery worker (M3d) with the Resend adapter as its email provider, against a
-// real Postgres and the in-process fake Resend server on the harness clock.
-import { randomBytes, randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import {
-  createDeliveryWorker,
-  createResendProvider,
-  verifyUnsubscribeToken,
-  type DeliveryWorkerConfig,
-} from "../../src/index.js";
-import { startFakeResend, type FakeResend } from "./fake-resend.js";
-import { createDeliveryHarness, PRICES, UNSUBSCRIBE_SECRET, type DeliveryHarness } from "./helpers.js";
+// M5: real delivery worker (M3d) with Resend adapter against Postgres and fake Resend.
+import { randomBytes } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { createResendProvider, verifyUnsubscribeToken, type DeliveryWorkerConfig } from "../../src/index.js";
+import { gate, startFakeResend, type FakeResend } from "./fakes.js";
+import { PRICES, UNSUBSCRIBE_SECRET, useDeliverySuite } from "./helpers.js";
 
-const API_KEY = `re_test_${randomBytes(16).toString("hex")}`;
-const FROM = "Halden & Rowe <bookings@haldenrowe.example>";
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-let h: DeliveryHarness;
-let tenant: string;
-let server: FakeResend;
-beforeAll(async () => { h = await createDeliveryHarness(); });
-beforeEach(async () => {
-  tenant = await h.tenant();
-  server = await startFakeResend({ apiKey: API_KEY, clock: h.clock });
+const [API_KEY, FROM, DAY_MS] = [`re_test_${randomBytes(16).toString("hex")}`, "Halden & Rowe <bookings@haldenrowe.example>", 86_400_000];
+let server: FakeResend, settled: { messageId: string; outcome: "sent" | "failed" }[] = [];
+const s = useDeliverySuite({
+  credit: 100,
+  each: async (h) => { settled = []; server = await startFakeResend({ apiKey: API_KEY, clock: h.clock }); },
+  after: async () => { await server.close(); },
 });
-afterEach(async () => {
-  await server.close();
-  await h.reset();
+const rw = (over: Partial<DeliveryWorkerConfig> = {}) => s.h.workerWith(over, {
+  email: createResendProvider({ config: { apiKey: API_KEY, from: FROM, baseUrl: server.url } }),
+  onSettled: async (_tx, _t, messageId, outcome) => { settled.push({ messageId, outcome }); },
 });
-afterAll(async () => { await h?.close(); });
-
-/** What the worker told the producer about each settled delivery, in order. */
-let settled: { messageId: string; outcome: "sent" | "failed" }[] = [];
-beforeEach(() => { settled = []; });
-
-/** A worker like the harness's, with Resend for email and the harness fake for SMS. */
-function resendWorker(overrides: Partial<DeliveryWorkerConfig> = {}) {
-  const config = h.worker(overrides).config;
-  const resend = createResendProvider({ config: { apiKey: API_KEY, from: FROM, baseUrl: server.url } });
-  return createDeliveryWorker({
-    service: h.service,
-    providers: { email: resend, sms: h.provider },
-    approvals: h.approvals.port,
-    clock: h.clock,
-    generateId: randomUUID,
-    config,
-    onSettled: async (_tx, _tenantId, messageId, outcome) => { settled.push({ messageId, outcome }); },
-  });
-}
-
-const captures = async (tenantId: string) =>
-  (await h.rows("SELECT amount FROM wallet_ledger WHERE tenant_id=$1 AND kind='capture'", [tenantId])).length;
-const attempts = (deliveryId: string) =>
-  h.rows("SELECT attempt, kind, outcome, error_code FROM message_delivery_attempts WHERE tenant_id=$1 AND delivery_id=$2 ORDER BY attempt",
-    [tenant, deliveryId]);
-
-/** Every request reached the fake under the delivery's one key, with the same bytes. */
-function expectOneKeyOneBody(key: string) {
-  expect(new Set(server.received.map((item) => item.headers["idempotency-key"]))).toEqual(new Set([key]));
-  expect(new Set(server.received.map((item) => item.raw)).size).toBe(1);
-}
+const rErr = (statusCode: number, name: string, message: string) => ({ respond: statusCode, body: { statusCode, name, message } });
+const oneKeyBody = (key: string, slice = 0) => expect([
+  new Set(server.received.slice(slice).map((i) => i.headers["idempotency-key"])),
+  new Set(server.received.slice(slice).map((i) => i.raw)).size,
+]).toEqual([new Set([key]), 1]);
 
 describe("Resend as the worker's email provider", () => {
-  it("sends once with the worker's unsubscribe headers, records Resend's ID and captures the price once", async () => {
-    await h.credit(tenant, 100);
-    const before = await h.wallet(tenant);
-    const contactId = await h.contact(tenant);
-    const { messageId } = await h.enqueue(tenant, { contactId });
-    const run = await resendWorker().runOnce();
-    expect(server.delivered).toHaveLength(1);
-    const sent = server.delivered[0]!;
-    expect(run.results).toEqual([{ outcome: "sent", providerMessageId: sent.id }]);
-    const delivery = await h.delivery(tenant, messageId);
-    expect(delivery).toMatchObject({
-      status: "sent", provider: "resend", provider_message_id: sent.id, attempts: 1, outcome_unknown: false, last_error: null,
-    });
-    expect(sent.idempotencyKey).toBe(delivery.idempotency_key);
+  it("sends once with unsubscribe headers/tags, captures once, and dedupes lost replies", async () => {
+    const [before, { messageId }] = [await s.h.wallet(s.tenant), await s.send()];
+    const run = await rw().runOnce(), sent = server.delivered[0]!;
+    expect([server.delivered.length, run.results]).toEqual([1, [{ outcome: "sent", providerMessageId: sent.id }]]);
+    const d = await s.delIs(messageId, { status: "sent", provider: "resend", provider_message_id: sent.id,
+      attempts: 1, outcome_unknown: false, last_error: null });
     const body = sent.body as { from: string; to: string[]; subject: string; text: string; headers: Record<string, string>; tags: unknown };
-    expect(body).toMatchObject({ from: FROM, to: [delivery.recipient_address], subject: delivery.subject });
-    // Exactly the headers the worker built and stored for resends.
-    expect(body.headers).toEqual(delivery.request.headers);
-    expect(body.headers["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
-    const unsubscribe = body.headers["List-Unsubscribe"]!;
-    expect(unsubscribe).toMatch(/^<https:\/\/api\.example\.test\/public\/v1\/unsubscribe\/zsu1_[^>]+>$/);
-    const url = unsubscribe.slice(1, -1);
-    expect(body.text).toBe(delivery.request.text);
-    expect(body.text).toContain(url);
-    expect(verifyUnsubscribeToken({ current: UNSUBSCRIBE_SECRET }, url.split("/").at(-1)!)).toEqual({ tenantId: tenant, deliveryId: delivery.id });
-    expect(body.tags).toEqual([{ name: "zs_tenant", value: tenant }, { name: "zs_delivery", value: delivery.id }]);
-    expect(await captures(tenant)).toBe(1);
-    expect(await h.wallet(tenant)).toEqual({ balance: before.balance - PRICES.email, reserved: before.reserved });
-    expect(await attempts(delivery.id)).toEqual([{ attempt: 1, kind: "send", outcome: "accepted", error_code: null }]);
-  });
-
-  it("a lost reply holds the reservation; the resend under the same key gets the original ID and charges once", async () => {
-    await h.credit(tenant, 100);
-    const before = await h.wallet(tenant);
-    const contactId = await h.contact(tenant);
-    const { messageId } = await h.enqueue(tenant, { contactId });
-    const worker = resendWorker();
-    server.queue("lose-reply");
-    await worker.runOnce();
-    const uncertain = await h.delivery(tenant, messageId);
-    expect(uncertain).toMatchObject({ status: "uncertain", outcome_unknown: true, attempts: 1, provider: "resend", provider_message_id: null });
-    expect(uncertain.last_error).toMatch(/^resend_network/);
-    expect(server.delivered).toHaveLength(1);
-    expect(await h.wallet(tenant)).toEqual({ balance: before.balance, reserved: before.reserved + PRICES.email });
-    // Not due until the backoff passes.
-    expect((await worker.runOnce()).claimed).toBe(0);
-    h.clock.advance(1_000);
-    await worker.runOnce();
-    const delivery = await h.delivery(tenant, messageId);
-    expect(delivery).toMatchObject({ status: "sent", outcome_unknown: false, attempts: 2, provider_message_id: server.delivered[0]!.id });
-    expect(server.received).toHaveLength(2);
-    expect(server.delivered).toHaveLength(1);
-    expectOneKeyOneBody(delivery.idempotency_key);
-    expect(await captures(tenant)).toBe(1);
-    expect(await h.wallet(tenant)).toEqual({ balance: before.balance - PRICES.email, reserved: before.reserved });
-    expect((await attempts(delivery.id)).map((row) => row.outcome)).toEqual(["uncertain", "accepted"]);
-  });
-
-  it("a resend while the first request is still inside Resend is a 409 concurrent: uncertain, then sent once", async () => {
-    await h.credit(tenant, 100);
-    const before = await h.wallet(tenant);
-    const contactId = await h.contact(tenant);
-    const { messageId } = await h.enqueue(tenant, { contactId });
-    const first = resendWorker();
-    await first.ingest();
-    const [lease] = await first.claim(1);
-    let release!: () => void;
-    let reached!: () => void;
-    const arrived = new Promise<void>((resolve) => { reached = resolve; });
-    server.queue({ hold: new Promise<void>((resolve) => { release = resolve; }), reached });
-    const stalled = first.step(lease!);
-    await arrived;
-    // The first worker's lease runs out while Resend is still working on its request.
-    h.clock.advance(60_001);
-    const second = resendWorker();
-    const [taken] = await second.claim(10);
-    expect(taken!.deliveryId).toBe((await h.delivery(tenant, messageId)).id);
-    expect(await second.step(taken!)).toEqual({ outcome: "retry", status: "uncertain", reason: "resend_409_concurrent_idempotent_requests" });
-    release();
-    expect(await stalled).toEqual({ outcome: "lost_lease" });
-    expect(server.delivered).toHaveLength(1);
-    expect(await h.wallet(tenant)).toEqual({ balance: before.balance, reserved: before.reserved + PRICES.email });
-    h.clock.advance(2_000);
-    await second.runOnce();
-    const delivery = await h.delivery(tenant, messageId);
-    expect(delivery).toMatchObject({ status: "sent", attempts: 3, provider_message_id: server.delivered[0]!.id });
-    expect(server.received).toHaveLength(3);
-    expect(server.delivered).toHaveLength(1);
-    expectOneKeyOneBody(delivery.idempotency_key);
-    expect(await captures(tenant)).toBe(1);
-    expect(await h.wallet(tenant)).toEqual({ balance: before.balance - PRICES.email, reserved: before.reserved });
-    expect(await attempts(delivery.id)).toEqual([
-      { attempt: 1, kind: "send", outcome: "uncertain", error_code: "lease_lost" },
-      { attempt: 2, kind: "send", outcome: "uncertain", error_code: "resend_409_concurrent_idempotent_requests" },
-      { attempt: 3, kind: "send", outcome: "accepted", error_code: null },
+    const unsub = body.headers["List-Unsubscribe"]!;
+    expect([sent.idempotencyKey, body, body.headers["List-Unsubscribe-Post"], unsub, body.text.includes(unsub.slice(1, -1)),
+      verifyUnsubscribeToken({ current: UNSUBSCRIBE_SECRET }, unsub.slice(1, -1).split("/").at(-1)!),
+      body.tags, await s.h.captures(s.tenant), await s.h.attempts(s.tenant, d.id)]).toEqual([
+      d.idempotency_key, expect.objectContaining({ from: FROM, to: [d.recipient_address], subject: d.subject,
+        headers: d.request.headers, text: d.request.text }), "List-Unsubscribe=One-Click",
+      expect.stringMatching(/^<https:\/\/api\.example\.test\/public\/v1\/unsubscribe\/zsu1_[^>]+>$/), true,
+      { tenantId: s.tenant, deliveryId: d.id }, [{ name: "zs_tenant", value: s.tenant }, { name: "zs_delivery", value: d.id }],
+      1, [{ attempt: 1, kind: "send", outcome: "accepted", error_code: null }],
     ]);
+    await s.walIs(before, -PRICES.email);
+
+    const [m2, w] = [await s.send(), rw()];
+    server.queue("lose-reply"); await w.runOnce();
+    const u = await s.delIs(m2.messageId, { status: "uncertain", outcome_unknown: true, attempts: 1,
+      provider: "resend", provider_message_id: null });
+    expect([u.last_error, (await w.runOnce()).claimed]).toEqual([expect.stringMatching(/^resend_network/), 0]);
+    await s.walIs(before, -PRICES.email, PRICES.email);
+    await s.step(w, 1_000);
+    const d2 = await s.delIs(m2.messageId, { status: "sent", outcome_unknown: false, attempts: 2,
+      provider_message_id: server.delivered[1]!.id });
+    expect([server.received.length, server.delivered.length, await s.h.captures(s.tenant),
+      (await s.h.attempts(s.tenant, d2.id)).map((r) => r.outcome)]).toEqual([3, 2, 2, ["uncertain", "accepted"]]);
+    oneKeyBody(d2.idempotency_key, 1); await s.walIs(before, -2 * PRICES.email);
   });
 
-  it("a 429 releases the reservation, backs off and retries, then sends with one capture", async () => {
-    await h.credit(tenant, 100);
-    const before = await h.wallet(tenant);
-    const contactId = await h.contact(tenant);
-    const { messageId } = await h.enqueue(tenant, { contactId });
-    const worker = resendWorker();
-    server.queue({ respond: 429, body: { statusCode: 429, name: "rate_limit_exceeded", message: "Too many requests." } });
-    await worker.runOnce();
-    const pending = await h.delivery(tenant, messageId);
-    expect(pending).toMatchObject({ status: "pending", outcome_unknown: false, attempts: 1, last_error: "resend_429_rate_limit_exceeded" });
-    expect(pending.next_attempt_at).toEqual(new Date(h.clock.now().getTime() + 1_000));
-    expect(await h.wallet(tenant)).toEqual(before);
-    expect(server.delivered).toHaveLength(0);
-    h.clock.advance(1_000);
-    await worker.runOnce();
-    const delivery = await h.delivery(tenant, messageId);
-    expect(delivery).toMatchObject({ status: "sent", attempts: 2, provider_message_id: server.delivered[0]!.id });
-    expect(server.delivered).toHaveLength(1);
-    expect(await captures(tenant)).toBe(1);
-    expect(await h.wallet(tenant)).toEqual({ balance: before.balance - PRICES.email, reserved: before.reserved });
-    const reservations = await h.rows("SELECT status FROM wallet_reservations WHERE tenant_id=$1 AND delivery_id=$2", [tenant, delivery.id]);
-    expect(reservations.map((row) => row.status).sort()).toEqual(["captured", "released"]);
+  it("handles 409 concurrent during stalled lease, 429 retry, and 422 dead-letter", async () => {
+    const [before, { messageId }, w1, g] = [await s.h.wallet(s.tenant), await s.send(), rw(), gate()];
+    await w1.ingest(); const [lease] = await w1.claim(1);
+    server.queue({ hold: g.wait, reached: g.reached });
+    const stalled = w1.step(lease!); await g.arrived; s.h.clock.advance(60_001);
+    const w2 = rw(); const [taken] = await w2.claim(10);
+    expect([taken!.deliveryId, await w2.step(taken!)]).toEqual([(await s.h.delivery(s.tenant, messageId)).id,
+      { outcome: "retry", status: "uncertain", reason: "resend_409_concurrent_idempotent_requests" }]);
+    g.release(); expect([await stalled, server.delivered.length]).toEqual([{ outcome: "lost_lease" }, 1]);
+    await s.walIs(before, 0, PRICES.email); await s.step(w2, 2_000);
+    const d = await s.delIs(messageId, { status: "sent", attempts: 3, provider_message_id: server.delivered[0]!.id });
+    expect([server.received.length, server.delivered.length, await s.h.captures(s.tenant), await s.h.attempts(s.tenant, d.id)]).toEqual([
+      3, 1, 1, [{ attempt: 1, kind: "send", outcome: "uncertain", error_code: "lease_lost" },
+        { attempt: 2, kind: "send", outcome: "uncertain", error_code: "resend_409_concurrent_idempotent_requests" },
+        { attempt: 3, kind: "send", outcome: "accepted", error_code: null }]]);
+    oneKeyBody(d.idempotency_key); await s.walIs(before, -PRICES.email);
+
+    const ok = await s.send(); server.queue(rErr(429, "rate_limit_exceeded", "Too many.")); await w2.runOnce();
+    const pend = await s.delIs(ok.messageId, { status: "pending", outcome_unknown: false, attempts: 1,
+      last_error: "resend_429_rate_limit_exceeded" });
+    expect(pend.next_attempt_at).toEqual(new Date(s.h.clock.now().getTime() + 1_000));
+    await s.walIs(before, -PRICES.email); await s.step(w2, 1_000);
+    const sent = await s.delIs(ok.messageId, { status: "sent", attempts: 2, provider_message_id: server.delivered[1]!.id });
+    expect(await s.h.reservations(s.tenant, sent.id)).toEqual(["captured", "released"]);
+
+    const bad = await s.send(); server.queue(rErr(422, "validation_error", "Invalid to.")); await w2.runOnce();
+    const dead = await s.delIs(bad.messageId, { status: "dead", final_reason: "provider_rejected",
+      outcome_unknown: false, provider_message_id: null });
+    expect(await s.h.attempts(s.tenant, dead.id))
+      .toEqual([{ attempt: 1, kind: "send", outcome: "rejected", error_code: "resend_422_validation_error" }]);
+    await s.walIs(before, -2 * PRICES.email); expect((await s.step(w2, 60_000)).claimed).toBe(0);
   });
 
-  it("a 429 after a lost reply proves nothing about the first send: at the cap it is outcome_unknown with the money held", async () => {
-    await h.credit(tenant, 100);
-    const before = await h.wallet(tenant);
-    const contactId = await h.contact(tenant);
-    const { messageId } = await h.enqueue(tenant, { contactId });
-    const worker = resendWorker({ maxAttempts: 2 });
-    // Attempt 1 reaches Resend, which sends the email, but the reply is lost.
-    server.queue("lose-reply");
-    await worker.runOnce();
-    expect(server.delivered).toHaveLength(1);
-    // Attempt 2, the last one allowed, is refused under the same key.
-    server.queue({ respond: 429, body: { statusCode: 429, name: "rate_limit_exceeded", message: "Too many requests." } });
-    h.clock.advance(1_000);
-    await worker.runOnce();
-    let delivery = await h.delivery(tenant, messageId);
-    expect(delivery).toMatchObject({ status: "uncertain", outcome_unknown: true, attempts: 2, last_error: "resend_429_rate_limit_exceeded" });
-    expect(await h.wallet(tenant)).toEqual({ balance: before.balance, reserved: before.reserved + PRICES.email });
-    // The cap is reached with the outcome unknown: Resend cannot be asked, so an operator decides (D-8).
-    h.clock.set((delivery.next_attempt_at as Date).getTime());
-    await worker.runOnce();
-    delivery = await h.delivery(tenant, messageId);
-    expect(delivery).toMatchObject({ status: "dead", final_reason: "outcome_unknown", outcome_unknown: true, last_error: "lookup_unsupported" });
-    expect(await h.wallet(tenant)).toEqual({ balance: before.balance, reserved: before.reserved + PRICES.email });
-    expect(await captures(tenant)).toBe(0);
-    const reservations = await h.rows("SELECT status FROM wallet_reservations WHERE tenant_id=$1 AND delivery_id=$2", [tenant, delivery.id]);
-    expect(reservations.map((row) => row.status)).toEqual(["held"]);
-    // The reply is not reported as failed, so nobody is invited to send it again.
-    expect(settled).toEqual([]);
-    expect(server.received).toHaveLength(2);
-    expect(server.delivered).toHaveLength(1);
-    expectOneKeyOneBody(delivery.idempotency_key);
-    expect((await attempts(delivery.id)).map((row) => [row.kind, row.outcome])).toEqual([
-      ["send", "uncertain"], ["send", "failed"], ["lookup", "unknown"],
-    ]);
+  it("429 after lost reply at cap ends outcome_unknown held and unsettled", async () => {
+    const [before, { messageId }, w] = [await s.h.wallet(s.tenant), await s.send(), rw({ maxAttempts: 2 })];
+    server.queue("lose-reply", rErr(429, "rate_limit_exceeded", "Too many."));
+    await w.runOnce(); await s.step(w, 1_000);
+    let d = await s.delIs(messageId,
+      { status: "uncertain", outcome_unknown: true, attempts: 2, last_error: "resend_429_rate_limit_exceeded" });
+    s.set((d.next_attempt_at as Date).getTime()); await w.runOnce();
+    d = await s.delIs(messageId,
+      { status: "dead", final_reason: "outcome_unknown", outcome_unknown: true, last_error: "lookup_unsupported" });
+    await s.walIs(before, 0, PRICES.email);
+    expect([await s.h.reservations(s.tenant, d.id), settled.length, server.received.length, server.delivered.length,
+      await s.h.captures(s.tenant), (await s.h.attempts(s.tenant, d.id)).map((r) => [r.kind, r.outcome])])
+      .toEqual([["held"], 0, 2, 1, 0, [["send", "uncertain"], ["send", "failed"], ["lookup", "unknown"]]]);
+    oneKeyBody(d.idempotency_key);
   });
 
-  it("a 422 is a dead letter provider_rejected with the money back and nothing captured", async () => {
-    await h.credit(tenant, 100);
-    const before = await h.wallet(tenant);
-    const contactId = await h.contact(tenant);
-    const { messageId } = await h.enqueue(tenant, { contactId });
-    server.queue({ respond: 422, body: { statusCode: 422, name: "validation_error", message: "Invalid `to` field." } });
-    await resendWorker().runOnce();
-    const delivery = await h.delivery(tenant, messageId);
-    expect(delivery).toMatchObject({ status: "dead", final_reason: "provider_rejected", outcome_unknown: false, provider_message_id: null });
-    expect(await h.wallet(tenant)).toEqual(before);
-    expect(await captures(tenant)).toBe(0);
-    expect(server.delivered).toHaveLength(0);
-    expect(await attempts(delivery.id)).toEqual([{ attempt: 1, kind: "send", outcome: "rejected", error_code: "resend_422_validation_error" }]);
-    // Nothing more to do for it.
-    h.clock.advance(60_000);
-    expect((await resendWorker().runOnce()).claimed).toBe(0);
-    expect(server.received).toHaveLength(1);
-  });
-
-  it("500 on every try: resends stop at the window end minus margin, then a dead letter outcome_unknown with the money held", async () => {
-    await h.credit(tenant, 100);
-    const before = await h.wallet(tenant);
-    const contactId = await h.contact(tenant);
-    const { messageId } = await h.enqueue(tenant, { contactId });
-    // Enough attempts and a long enough backoff cap that the window, not the cap, ends it.
-    const overrides = { maxAttempts: 50, backoffMaxMs: 4 * 60 * 60 * 1000 };
-    const worker = resendWorker(overrides);
-    const { providerTimeoutMs, dedupeMarginMs } = worker.config;
-    server.setFallback({ respond: 500, body: { statusCode: 500, name: "internal_server_error", message: "Unexpected error." } });
-    await worker.runOnce();
-    let row = await h.delivery(tenant, messageId);
+  it("stops 500 resends at window end minus margin and dead-letters outcome_unknown held", async () => {
+    const [before, { messageId }, w] = [await s.h.wallet(s.tenant), await s.send(), rw({ maxAttempts: 50, backoffMaxMs: 4 * 3_600_000 })];
+    const { providerTimeoutMs, dedupeMarginMs } = w.config;
+    server.setFallback(rErr(500, "internal_server_error", "Oops.")); await w.runOnce();
+    let row = await s.h.delivery(s.tenant, messageId), last = { at: 0, calls: 0 };
     const windowEnd = (row.first_attempt_at as Date).getTime() + DAY_MS - dedupeMarginMs;
-    let lastStep = { at: 0, calls: 0 };
     for (let i = 0; i < 60 && row.status !== "dead"; i += 1) {
       expect(row).toMatchObject({ status: "uncertain", outcome_unknown: true, last_error: "resend_500_internal_server_error" });
-      h.clock.set((row.next_attempt_at as Date).getTime());
-      const calls = server.received.length;
-      await worker.runOnce();
-      lastStep = { at: h.clock.now().getTime(), calls: server.received.length - calls };
-      row = await h.delivery(tenant, messageId);
+      s.h.clock.set((row.next_attempt_at as Date).getTime());
+      const c0 = server.received.length; await w.runOnce();
+      last = { at: s.h.clock.now().getTime(), calls: server.received.length - c0 }; row = await s.h.delivery(s.tenant, messageId);
     }
     expect(row).toMatchObject({ status: "dead", final_reason: "outcome_unknown", outcome_unknown: true, last_error: "lookup_unsupported" });
-    // The step that ended it ran too late for a whole call inside the window and made none.
-    expect(lastStep.calls).toBe(0);
-    expect(lastStep.at + providerTimeoutMs).toBeGreaterThan(windowEnd);
-    // Every call that was made fit, deadline included, inside the window.
-    for (const request of server.received) expect(request.at + providerTimeoutMs).toBeLessThanOrEqual(windowEnd);
-    // More sends than the harness default cap of 4: the window ended it.
-    expect(server.received.length).toBeGreaterThan(4);
-    expect(server.received.length).toBe(row.attempts);
-    expect(row.attempts).toBeLessThan(overrides.maxAttempts);
-    expectOneKeyOneBody(row.idempotency_key);
-    expect(server.delivered).toHaveLength(0);
-    // Resend has no lookup by key: the money stays held for an operator.
-    expect(await h.wallet(tenant)).toEqual({ balance: before.balance, reserved: before.reserved + PRICES.email });
-    expect(await captures(tenant)).toBe(0);
-    const log = await attempts(row.id);
-    expect(log.at(-1)).toMatchObject({ kind: "lookup", outcome: "unknown", error_code: "lookup_unsupported" });
-    expect(log.filter((entry) => entry.kind === "send")).toHaveLength(server.received.length);
-    // Nothing is claimed again.
-    h.clock.advance(DAY_MS);
-    expect((await worker.runOnce()).claimed).toBe(0);
+    expect([last.calls, server.delivered.length, await s.h.captures(s.tenant), server.received.length]).toEqual([0, 0, 0, row.attempts]);
+    expect(last.at + providerTimeoutMs).toBeGreaterThan(windowEnd);
+    for (const r of server.received) expect(r.at + providerTimeoutMs).toBeLessThanOrEqual(windowEnd);
+    expect(server.received.length).toBeGreaterThan(4); expect(row.attempts).toBeLessThan(50);
+    oneKeyBody(row.idempotency_key); await s.walIs(before, 0, PRICES.email);
+    const log = await s.h.attempts(s.tenant, row.id);
+    expect([log.at(-1), log.filter((e) => e.kind === "send").length, (await s.step(w, DAY_MS)).claimed]).toEqual([
+      expect.objectContaining({ kind: "lookup", outcome: "unknown", error_code: "lookup_unsupported" }), server.received.length, 0,
+    ]);
   });
 });

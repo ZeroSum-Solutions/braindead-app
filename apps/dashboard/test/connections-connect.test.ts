@@ -1,721 +1,351 @@
-// connections.md C-4, C-5: the dashboard binds a managed-tier connect flow to the browser that started it.
-// The start keeps a random key and the API's attempt token in httpOnly cookies under /api/connections and
-// sends the API only the key's hash; the callback hands the API the provider's answer, the attempt and the
-// key, and keeps the grant it staged in a Strict cookie that only the owner's confirmation spends.
-import { createHash } from "node:crypto";
+// connections.md C-4, C-5, D-2, D-4, google-calendar.md G-1, G-2: managed & Google Calendar connect flows.
 import { describe, expect, it } from "vitest";
-import { proxyApiRequest } from "../src/lib/server/api-proxy";
+import { CONNECT_COOKIE, GRANT_COOKIE as GCAL_GRANT, completeGoogleConnect, discardPendingGrant } from "../src/lib/server/calendar-connect";
 import {
-  cancelPendingConnection,
-  completeManagedConnect,
-  confirmManagedConnect,
-  managedConnectStatus,
-  readPendingConnection,
-  startManagedConnect,
+  cancelPendingConnection, completeManagedConnect, confirmManagedConnect, managedConnectStatus,
+  readPendingConnection, startManagedConnect,
 } from "../src/lib/server/connections-connect";
 import { ATTEMPT_COOKIE, BROWSER_COOKIE, GRANT_COOKIE } from "../src/lib/server/connections-cookies";
 import { signOut } from "../src/lib/server/sign-in";
-import { AUTH_COOKIE } from "../src/lib/server/supabase";
-import { API_URL, createLiveHarness, Jar, ORIGIN, sameOrigin, setCookies, signInThroughLink, type LiveHarness, type UpstreamCall } from "./helpers/live";
+import {
+  apiErr, boomApi, ckAttrs, ckCleared, ckVal, errApi, errCode, expectDropAuth, expectLanding, hdr, httpsSetup, liveReq,
+  noCookies, okJson, proxyReq, redirectTo, runApi, sentBody, sha256, signedInOwner, UNSET, verifyBoundStart, type ApiFn,
+} from "./dashboard-kit";
+import { API_URL, createLiveHarness, Jar, ORIGIN, sameOrigin, setCookies } from "./helpers/live";
 
-const AUTHORIZE_URL = "https://connect.composio.test/link/lk_1";
-const SHOP = "halden-rowe.myshopify.com";
-const KEY = "k".repeat(43);
-/** Tokens as the API signs them (made up: only their form matters here). */
-const ATTEMPT = `zca1.${"a".repeat(100)}.${"t".repeat(43)}`;
-const GRANT = `zcg1.${"g".repeat(120)}.${"t".repeat(43)}`;
-const OTHER_GRANT = `zcg1.${"h".repeat(120)}.${"t".repeat(43)}`;
-const sha256 = (value: string) => createHash("sha256").update(value).digest("base64url");
-const sentBody = (call: UpstreamCall) => JSON.parse(new TextDecoder().decode(call.init.body as ArrayBuffer)) as Record<string, unknown>;
-const sentHeaders = (call: UpstreamCall) => new Headers(call.init.headers);
-const apiError = (status: number, code: string, headers: Record<string, string> = {}) =>
-  Response.json({ error: { code, message: code, details: {} } }, { status, headers });
-const redirectTo = (query: string, headers: Record<string, string> = {}) => async () =>
-  new Response(null, { status: 303, headers: { Location: `https://app.haldenrowe.example/elsewhere?${query}`, ...headers } });
+const AUTH_URL = "https://connect.composio.test/link/lk_1", SHOP = "halden-rowe.myshopify.com", KEY = "k".repeat(43);
+const G_AUTH = "https://accounts.google.test/o/oauth2/v2/auth?state=s", G_GRANT = `zgg1.${"g".repeat(120)}.${"t".repeat(43)}`;
+const ATT = `zca1.${"a".repeat(100)}.${"t".repeat(43)}`, GRANT = `zcg1.${"g".repeat(120)}.${"t".repeat(43)}`;
+const OTHER = `zcg1.${"h".repeat(120)}.${"t".repeat(43)}`, ID = "6f1d2b6e-8a4b-4c1e-9d55-0d6c1f2a3b4c";
+const CPATH = /; Path=\/api\/connections(;|$)/, APATH = /; Path=\/api(;|$)/;
+const ALL = [BROWSER_COOKIE, ATTEMPT_COOKIE, GRANT_COOKIE] as const, BOTH = { [GRANT_COOKIE]: GRANT, [ATTEMPT_COOKIE]: ATT };
+const PENDING = { grantId: sha256(GRANT), toolkit: "shopify", shopDomain: SHOP, accountLabel: "Halden Rowe",
+  expiresAt: "2026-11-06T12:10:00.000Z", tokensWithAccess: 2 };
+const okStart: ApiFn = async () => Response.json({ authorizeUrl: AUTH_URL }, { headers: { "x-zs-connect-attempt": ATT } });
+const sReq = (jar: Jar | null, body: unknown, extra: Record<string, string> = {}, h: Record<string, string> = {}) =>
+  liveReq("/api/connections/shopify/connect", "POST", jar, body, extra, { "Idempotency-Key": "k-1", Origin: ORIGIN, ...h });
+const cbReq = (q: string, c: string | null = `${ATTEMPT_COOKIE}=${ATT}; ${BROWSER_COOKIE}=${KEY}`) =>
+  new Request(`${ORIGIN}/api/connections/callback${q}`, { headers: c === null ? {} : { Cookie: c } });
+const stReq = (jar: Jar, h: Record<string, string> = {}, raw = `${ATTEMPT_COOKIE}=${ATT}; ${BROWSER_COOKIE}=${KEY}`) =>
+  liveReq("/api/connections/callback/status", "GET", jar, undefined,
+    Object.fromEntries(raw.split("; ").filter(Boolean).map((p) => p.split("=") as [string, string])), { ...sameOrigin(), ...h });
+const pReq = (jar: Jar, m = "GET", h: Record<string, string> = {}, extra: Record<string, string> = BOTH) =>
+  liveReq("/api/connections/pending", m, jar, undefined, extra, { ...sameOrigin(), ...h });
+const cReq = (jar: Jar, body: unknown, extra: Record<string, string> = BOTH, h: Record<string, string> = {}) =>
+  liveReq("/api/connections/confirm", "POST", jar, body, extra, { "Idempotency-Key": "c-1", ...sameOrigin(), ...h });
+const rawReq = (path: string, init: RequestInit) => new Request(`${ORIGIN}${path}`, init);
+const chkNo = (r: Response, st: number, ...cks: string[]) => { expect(r.status).toBe(st); noCookies(r, ...cks); };
+const chkClr = (r: Response, st: number, re: RegExp, ...cks: string[]) => { expect(r.status).toBe(st); ckCleared(r, re, ...cks); };
 
-async function owner() {
-  const harness = createLiveHarness();
-  const jar = await signInThroughLink(harness);
-  return { harness, jar };
-}
-const cookieHeader = (jar: Jar, extra: Record<string, string> = {}) =>
-  [jar.header(), ...Object.entries(extra).map(([name, value]) => `${name}=${value}`)].filter(Boolean).join("; ");
-
-function startRequest(jar: Jar, body: unknown, extra: Record<string, string> = {}, headers: Record<string, string> = {}) {
-  return new Request(`${ORIGIN}/api/connections/shopify/connect`, {
-    method: "POST",
-    body: typeof body === "string" ? body : JSON.stringify(body),
-    headers: { Cookie: cookieHeader(jar, extra), "Content-Type": "application/json", "Idempotency-Key": "k-1", Origin: ORIGIN, ...headers },
-  });
-}
-
-describe("starting a connection", () => {
-  const accept = (harness: LiveHarness) => {
-    harness.api = async () => Response.json({ authorizeUrl: AUTHORIZE_URL }, { headers: { "x-zs-connect-attempt": ATTEMPT } });
-  };
-
-  it("keeps the key and the attempt in httpOnly Lax cookies under /api/connections and sends the API only the key's hash", async () => {
-    const { harness, jar } = await owner();
-    accept(harness);
-    const response = await startManagedConnect(startRequest(jar, { shopDomain: SHOP, browserBinding: "chosen-by-the-page" }), harness.setup, "shopify");
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ authorizeUrl: AUTHORIZE_URL });
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    const cookies = setCookies(response);
-    for (const name of [BROWSER_COOKIE, ATTEMPT_COOKIE]) {
-      const cookie = cookies.get(name)!;
-      expect(cookie.header, name).toMatch(/; Path=\/api\/connections(;|$)/);
-      expect(cookie.header, name).toMatch(/; Max-Age=600(;|$)/);
-      expect(cookie.header, name).toMatch(/; HttpOnly/);
-      // Lax: the provider's redirect back is a cross-site top-level navigation, which Strict would not carry.
-      expect(cookie.header, name).toMatch(/; SameSite=Lax/);
-      expect(cookie.header, name).not.toMatch(/; Secure/);
-    }
-    expect(cookies.get(ATTEMPT_COOKIE)!.value).toBe(ATTEMPT);
-    const key = cookies.get(BROWSER_COOKIE)!.value!;
-    expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    // A new flow ends any grant an earlier one staged (C-5); the body above is the address alone, so it carries no token.
-    expect(cookies.get(GRANT_COOKIE)!.value).toBeNull();
-    expect(cookies.get(GRANT_COOKIE)!.header).toMatch(/; Path=\/api\/connections(;|$)/);
-
-    const sent = harness.apiCalls.at(-1)!;
-    expect(sent.url).toBe(`${API_URL}/v1/connections/shopify/connect`);
-    expect(sentHeaders(sent).get("idempotency-key")).toBe("k-1");
-    expect(sentBody(sent)).toEqual({ shopDomain: SHOP, browserBinding: sha256(key) });
-    expect(JSON.stringify(sent.init)).not.toContain(key);
-
-    // A second start in this browser keeps its key, so a flow in another tab stays valid.
-    jar.apply(response);
-    const again = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }), harness.setup, "shopify");
-    expect(setCookies(again).get(BROWSER_COOKIE)!.value).toBe(key);
-    expect(sentBody(harness.apiCalls.at(-1)!).browserBinding).toBe(sha256(key));
-    // Another browser gets another key.
-    const elsewhere = await startManagedConnect(startRequest(await signInThroughLink(harness), { shopDomain: SHOP }), harness.setup, "shopify");
-    expect(setCookies(elsewhere).get(BROWSER_COOKIE)!.value).not.toBe(key);
-  });
-
-  it("replaces a malformed key and marks the cookies Secure over https", async () => {
-    const { harness, jar } = await owner();
-    accept(harness);
-    const bad = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }, { [BROWSER_COOKIE]: "short" }), harness.setup, "shopify");
-    const fresh = setCookies(bad).get(BROWSER_COOKIE)!.value!;
-    expect(fresh).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(sentBody(harness.apiCalls.at(-1)!).browserBinding).toBe(sha256(fresh));
-
-    const https = { ok: true as const, config: { ...harness.config, trustProxy: true } };
-    const secure = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }, {}, { "X-Forwarded-Proto": "https" }), https, "shopify");
-    for (const name of [BROWSER_COOKIE, ATTEMPT_COOKIE]) expect(setCookies(secure).get(name)!.header, name).toMatch(/; Secure/);
-  });
-
-  it("sets no cookie unless the API answered 200 with a well-formed attempt and address", async () => {
-    const { harness, jar } = await owner();
-    for (const [status, code] of [[400, "ValidationFailed"], [403, "Forbidden"], [404, "NotFound"], [409, "Conflict"], [503, "Internal"]] as const) {
-      harness.api = async () => apiError(status, code);
-      const refused = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }), harness.setup, "shopify");
-      expect(refused.status).toBe(status);
-      expect(setCookies(refused).has(BROWSER_COOKIE), String(status)).toBe(false);
-      expect(setCookies(refused).has(ATTEMPT_COOKIE), String(status)).toBe(false);
-      // A refused start leaves the grant of the flow that is still open.
-      expect(setCookies(refused).has(GRANT_COOKIE), String(status)).toBe(false);
-    }
-    // The refusal passes its Retry-After on, still with no cookie.
-    harness.api = async () => apiError(429, "RateLimited", { "Retry-After": "120" });
-    const limited = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }), harness.setup, "shopify");
-    expect(limited.status).toBe(429);
-    expect(limited.headers.get("retry-after")).toBe("120");
-    expect(setCookies(limited).size).toBe(0);
-
-    // A 200 the page cannot trust: no attempt, a malformed one, or an address that is not https.
-    for (const [attempt, authorizeUrl] of [[null, AUTHORIZE_URL], ["zca1.short", AUTHORIZE_URL], [ATTEMPT, "http://insecure.test/x"], [ATTEMPT, "javascript:alert(1)"]] as const) {
-      harness.api = async () => Response.json({ authorizeUrl }, { headers: attempt === null ? {} : { "x-zs-connect-attempt": attempt } });
-      const odd = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }), harness.setup, "shopify");
-      expect(odd.status, String(attempt) + authorizeUrl).toBe(502);
-      expect(setCookies(odd).has(ATTEMPT_COOKIE)).toBe(false);
-    }
-    harness.api = async () => { throw new Error("down"); };
-    const down = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }), harness.setup, "shopify");
-    expect(down.status).toBe(502);
-    expect(setCookies(down).has(ATTEMPT_COOKIE)).toBe(false);
-  });
-
-  it("refuses what is not a same-origin, signed-in POST of a JSON object, without calling the API", async () => {
-    const { harness, jar } = await owner();
-    accept(harness);
-    const before = harness.apiCalls.length;
-    for (const body of ["[]", "null", "\"x\"", "{"]) {
-      const response = await startManagedConnect(startRequest(jar, body), harness.setup, "shopify");
-      expect(response.status, body).toBe(400);
-      expect(setCookies(response).has(ATTEMPT_COOKIE)).toBe(false);
-    }
-    const form = await startManagedConnect(startRequest(jar, "shopDomain=x", {}, { "Content-Type": "application/x-www-form-urlencoded" }), harness.setup, "shopify");
-    expect(form.status).toBe(400);
-    const crossSite = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }, {}, { Origin: "https://evil.example" }), harness.setup, "shopify");
-    expect(crossSite.status).toBe(403);
-    const signedOut = await startManagedConnect(new Request(`${ORIGIN}/api/connections/shopify/connect`, {
-      method: "POST", body: JSON.stringify({ shopDomain: SHOP }), headers: { "Content-Type": "application/json", Origin: ORIGIN },
-    }), harness.setup, "shopify");
-    expect(signedOut.status).toBe(401);
-    const get = await startManagedConnect(new Request(`${ORIGIN}/api/connections/shopify/connect`, { headers: { Cookie: jar.header() } }), harness.setup, "shopify");
-    expect(get.status).toBe(405);
-    const badToolkit = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }), harness.setup, "../x");
-    expect(badToolkit.status).toBe(404);
-    const demo = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }), null, "shopify");
-    expect(demo.status).toBe(404);
-    expect(harness.apiCalls.length).toBe(before);
-  });
-
-  it("drops every connect cookie when the API refuses the session", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => apiError(401, "Unauthorized");
-    const refused = await startManagedConnect(startRequest(jar, { shopDomain: SHOP }), harness.setup, "shopify");
-    expect(refused.status).toBe(401);
-    for (const name of [BROWSER_COOKIE, ATTEMPT_COOKIE, GRANT_COOKIE]) {
-      const cookie = setCookies(refused).get(name)!;
-      expect(cookie.value, name).toBeNull();
-      // Expired at the path it was set on, or the browser keeps it.
-      expect(cookie.header, name).toMatch(/; Path=\/api\/connections(;|$)/);
-    }
-    expect([...setCookies(refused).keys()].some((name) => name.startsWith(AUTH_COOKIE))).toBe(true);
-  });
-});
-
-describe("the callback route", () => {
-  const callbackRequest = (search: string, cookie: string | null = `${ATTEMPT_COOKIE}=${ATTEMPT}; ${BROWSER_COOKIE}=${KEY}`) =>
-    new Request(`${ORIGIN}/api/connections/callback${search}`, { headers: cookie === null ? {} : { Cookie: cookie } });
-  const landsOn = (response: Response) => {
-    expect(response.status).toBe(303);
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-    const location = response.headers.get("location")!;
-    // Always this dashboard's own page, whatever address the API redirected to.
-    expect(location.startsWith("/account/connections?")).toBe(true);
-    return Object.fromEntries(new URLSearchParams(location.slice(location.indexOf("?") + 1)));
-  };
-
-  it("forwards a session_uri-only callback (the real redirect) unchanged", async () => {
-    const harness = createLiveHarness();
-    harness.api = redirectTo("connection=confirm");
-    await completeManagedConnect(callbackRequest("?session_uri=su_1&state=y"), harness.setup);
-    expect(Object.fromEntries(new URL(harness.apiCalls.at(-1)!.url).searchParams)).toEqual({ session_uri: "su_1" });
-  });
-
-  it("forwards only the two ids with the attempt and the key as headers, and lands on the Connections page", async () => {
-    const harness = createLiveHarness();
-    harness.api = redirectTo("connection=connected");
-    const response = await completeManagedConnect(callbackRequest("?connected_account_id=ca_1&session_uri=su_1&status=success&code=x&state=y"), harness.setup);
-    expect(landsOn(response)).toEqual({ connection: "connected" });
-    const sent = harness.apiCalls.at(-1)!;
-    const url = new URL(sent.url);
-    expect(`${url.origin}${url.pathname}`).toBe(`${API_URL}/oauth/connections/callback`);
-    expect(Object.fromEntries(url.searchParams)).toEqual({ connected_account_id: "ca_1", session_uri: "su_1" });
-    const headers = sentHeaders(sent);
-    expect(headers.get("x-zs-connect-attempt")).toBe(ATTEMPT);
-    expect(headers.get("x-zs-browser-key")).toBe(KEY);
-    expect(headers.get("cookie")).toBeNull();
-    expect(headers.get("authorization")).toBeNull();
-    expect(sent.init.redirect).toBe("manual");
-    // Needs no session: the provider's redirect arrives with only the connect cookies. A finished flow drops the attempt.
-    expect(setCookies(response).get(ATTEMPT_COOKIE)?.value).toBeNull();
-    expect(setCookies(response).get(ATTEMPT_COOKIE)?.header).toMatch(/; Path=\/api\/connections(;|$)/);
-    // The flow is done, so a grant left from an earlier one goes too.
-    expect(setCookies(response).get(GRANT_COOKIE)?.value).toBeNull();
-  });
-
-  it("caps an overlong id, sends no key without a well-formed cookie, and never calls the API without an attempt", async () => {
-    const harness = createLiveHarness();
-    harness.api = redirectTo("connection=connected");
-    await completeManagedConnect(callbackRequest(`?session_uri=${"s".repeat(5000)}`, `${ATTEMPT_COOKIE}=${ATTEMPT}; ${BROWSER_COOKIE}=short`), harness.setup);
-    const sent = harness.apiCalls.at(-1)!;
-    expect(new URL(sent.url).searchParams.get("session_uri")).toHaveLength(2048);
-    expect(sentHeaders(sent).get("x-zs-browser-key")).toBeNull();
-
-    const before = harness.apiCalls.length;
-    for (const cookie of [null, `${BROWSER_COOKIE}=${KEY}`, `${ATTEMPT_COOKIE}=zca1.short`]) {
-      const response = await completeManagedConnect(callbackRequest("?session_uri=s", cookie), harness.setup);
-      expect(landsOn(response)).toEqual({ connection: "error", reason: "invalid_attempt" });
-    }
-    expect(harness.apiCalls.length).toBe(before);
-  });
-
-  it("a callback without a usable attempt cookie also expires a grant cookie left from an earlier flow (D-4)", async () => {
-    const harness = createLiveHarness();
-    const before = harness.apiCalls.length;
-    for (const cookie of [`${GRANT_COOKIE}=${GRANT}; ${BROWSER_COOKIE}=${KEY}`, `${GRANT_COOKIE}=${GRANT}; ${ATTEMPT_COOKIE}=zca1.short; ${BROWSER_COOKIE}=${KEY}`]) {
-      const response = await completeManagedConnect(callbackRequest("?session_uri=s", cookie), harness.setup);
-      expect(landsOn(response)).toEqual({ connection: "error", reason: "invalid_attempt" });
-      expect(setCookies(response).get(GRANT_COOKIE)?.value, cookie).toBeNull();
-    }
-    expect(harness.apiCalls.length).toBe(before);
-  });
-
-  it("stages a grant in a Strict httpOnly cookie, never in the address, and keeps the attempt for a cancel", async () => {
-    const harness = createLiveHarness();
-    harness.api = redirectTo("connection=confirm", { "x-zs-connect-grant": GRANT });
-    const response = await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup);
-    expect(landsOn(response)).toEqual({ connection: "confirm" });
-    expect(response.headers.get("location")).not.toContain(GRANT);
-    const cookie = setCookies(response).get(GRANT_COOKIE)!;
-    expect(cookie.value).toBe(GRANT);
-    expect(cookie.header).toMatch(/; SameSite=Strict/);
-    expect(cookie.header).toMatch(/; HttpOnly/);
-    expect(cookie.header).toMatch(/; Path=\/api\/connections(;|$)/);
-    expect(cookie.header).toMatch(/; Max-Age=600(;|$)/);
-    expect(cookie.header).not.toMatch(/; Secure/);
-    expect(setCookies(response).has(ATTEMPT_COOKIE)).toBe(false);
-
-    const https = { ok: true as const, config: { ...harness.config, trustProxy: true } };
-    const secure = await completeManagedConnect(new Request(`${ORIGIN}/api/connections/callback?session_uri=s`, {
-      headers: { Cookie: `${ATTEMPT_COOKIE}=${ATTEMPT}`, "X-Forwarded-Proto": "https" },
-    }), https);
-    expect(setCookies(secure).get(GRANT_COOKIE)!.header).toMatch(/; Secure/);
-
-    // A confirm outcome with no usable grant is an error, not a half-staged flow.
-    for (const grant of [undefined, "zcg1.short", "nope"]) {
-      harness.api = redirectTo("connection=confirm", grant === undefined ? {} : { "x-zs-connect-grant": grant });
-      const odd = await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup);
-      expect(landsOn(odd)).toEqual({ connection: "error", reason: "unavailable" });
-      expect(setCookies(odd).has(GRANT_COOKIE)).toBe(false);
-    }
-  });
-
-  it("answers pending without dropping the attempt, which the status call still needs", async () => {
-    const harness = createLiveHarness();
-    harness.api = redirectTo("connection=pending");
-    const response = await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup);
-    expect(landsOn(response)).toEqual({ connection: "pending" });
-    expect(setCookies(response).size).toBe(0);
-  });
-
-  it("drops the attempt on an outcome that ends the flow, and keeps it on attempt_changed and on a transient failure (C-5)", async () => {
-    const harness = createLiveHarness();
-    // The flow is over for this attempt: the attempt cookie goes.
-    for (const reason of ["invalid_attempt", "browser_mismatch", "forbidden", "not_connected", "expired", "conflict"]) {
-      harness.api = redirectTo(`connection=error&reason=${reason}`);
-      const response = await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup);
-      expect(setCookies(response).get(ATTEMPT_COOKIE)?.value, reason).toBeNull();
-    }
-    harness.api = async () => apiError(400, "ValidationFailed");
-    expect(setCookies(await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup)).get(ATTEMPT_COOKIE)?.value).toBeNull();
-    harness.api = redirectTo("connection=connected");
-    expect(setCookies(await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup)).get(ATTEMPT_COOKIE)?.value).toBeNull();
-
-    // The cookie holds a newer attempt (attempt_changed), or the answer says nothing about this one: it stays.
-    const keeps: Array<[string, () => Promise<Response>]> = [
-      ["attempt_changed", redirectTo("connection=error&reason=attempt_changed")],
-      ["rate_limited", redirectTo("connection=error&reason=rate_limited")],
-      ["provider_unavailable", redirectTo("connection=error&reason=provider_unavailable")],
-      ["pending", redirectTo("connection=pending")],
-      ["a 404", async () => apiError(404, "NotFound")],
-      ["a 5xx", async () => apiError(503, "Internal")],
-      ["an odd answer", redirectTo("connection=whatever")],
-      ["a network failure", async () => { throw new Error("down"); }],
-    ];
-    for (const [name, respond] of keeps) {
-      harness.api = respond;
-      const response = await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup);
-      expect(setCookies(response).has(ATTEMPT_COOKIE), name).toBe(false);
-      expect(setCookies(response).has(GRANT_COOKIE), name).toBe(false);
-    }
-  });
-
-  it("expires a stale grant when the flow connects or ends, and stages the new one when it confirms (C-5)", async () => {
-    const harness = createLiveHarness();
-    const withGrant = `${ATTEMPT_COOKIE}=${ATTEMPT}; ${BROWSER_COOKIE}=${KEY}; ${GRANT_COOKIE}=${OTHER_GRANT}`;
-    harness.api = redirectTo("connection=connected");
-    const connected = await completeManagedConnect(callbackRequest("?session_uri=s", withGrant), harness.setup);
-    expect(setCookies(connected).get(GRANT_COOKIE)?.value).toBeNull();
-    expect(setCookies(connected).get(GRANT_COOKIE)?.header).toMatch(/; Path=\/api\/connections(;|$)/);
-    harness.api = redirectTo("connection=error&reason=expired");
-    expect(setCookies(await completeManagedConnect(callbackRequest("?session_uri=s", withGrant), harness.setup)).get(GRANT_COOKIE)?.value).toBeNull();
-    harness.api = redirectTo("connection=confirm", { "x-zs-connect-grant": GRANT });
-    expect(setCookies(await completeManagedConnect(callbackRequest("?session_uri=s", withGrant), harness.setup)).get(GRANT_COOKIE)?.value).toBe(GRANT);
-  });
-
-  it("relays only a reason it knows, maps 400 to invalid_attempt and treats anything else as unavailable", async () => {
-    const harness = createLiveHarness();
-    for (const reason of ["invalid_attempt", "browser_mismatch", "attempt_changed", "forbidden", "rate_limited", "conflict", "not_connected", "expired", "provider_unavailable"]) {
-      harness.api = redirectTo(`connection=error&reason=${reason}`);
-      const response = await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup);
-      expect(landsOn(response), reason).toEqual({ connection: "error", reason });
-    }
-    harness.api = redirectTo("connection=error&reason=%3Cscript%3E");
-    expect(landsOn(await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup))).toEqual({ connection: "error", reason: "unavailable" });
-    harness.api = redirectTo("connection=error");
-    expect(landsOn(await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup))).toEqual({ connection: "error", reason: "unavailable" });
-    harness.api = redirectTo("connection=whatever");
-    expect(landsOn(await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup))).toEqual({ connection: "error", reason: "unavailable" });
-    harness.api = async () => apiError(400, "ValidationFailed");
-    expect(landsOn(await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup))).toEqual({ connection: "error", reason: "invalid_attempt" });
-    harness.api = async () => apiError(404, "NotFound");
-    expect(landsOn(await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup))).toEqual({ connection: "error", reason: "unavailable" });
-    harness.api = async () => { throw new Error("down"); };
-    expect(landsOn(await completeManagedConnect(callbackRequest("?session_uri=s"), harness.setup))).toEqual({ connection: "error", reason: "unavailable" });
-    expect(landsOn(await completeManagedConnect(callbackRequest("?session_uri=s"), { ok: false, problem: "unset" }))).toEqual({ connection: "error", reason: "unavailable" });
-    const demo = await completeManagedConnect(callbackRequest("?session_uri=s"), null);
-    expect(demo.status).toBe(404);
-  });
-});
-
-describe("the status route", () => {
-  const statusRequest = (jar: Jar, headers: Record<string, string> = {}, cookie = `${ATTEMPT_COOKIE}=${ATTEMPT}; ${BROWSER_COOKIE}=${KEY}`) =>
-    new Request(`${ORIGIN}/api/connections/callback/status`, { headers: { Cookie: cookieHeader(jar, Object.fromEntries(cookie.split("; ").filter(Boolean).map((pair) => pair.split("=") as [string, string]))), ...sameOrigin(), ...headers } });
-
-  it("asks the API's status route with the attempt and key, and answers JSON", async () => {
-    const { harness, jar } = await owner();
-    harness.api = redirectTo("connection=pending");
-    const pending = await managedConnectStatus(statusRequest(jar), harness.setup);
-    expect(await pending.json()).toEqual({ connection: "pending" });
-    expect(pending.headers.get("cache-control")).toBe("no-store");
-    const sent = harness.apiCalls.at(-1)!;
-    expect(sent.url).toBe(`${API_URL}/oauth/connections/callback/status?`);
-    expect(sentHeaders(sent).get("x-zs-connect-attempt")).toBe(ATTEMPT);
-    expect(sentHeaders(sent).get("x-zs-browser-key")).toBe(KEY);
-    expect(sentHeaders(sent).get("authorization")).toBeNull();
-    expect(setCookies(pending).has(ATTEMPT_COOKIE)).toBe(false);
-    expect(setCookies(pending).has(GRANT_COOKIE)).toBe(false);
-
-    harness.api = redirectTo("connection=connected");
-    const connected = await managedConnectStatus(statusRequest(jar), harness.setup);
-    expect(await connected.json()).toEqual({ connection: "connected" });
-    expect(setCookies(connected).get(ATTEMPT_COOKIE)?.value).toBeNull();
-    expect(setCookies(connected).get(GRANT_COOKIE)?.value).toBeNull();
-
-    harness.api = redirectTo("connection=error&reason=expired");
-    const expired = await managedConnectStatus(statusRequest(jar), harness.setup);
-    expect(await expired.json()).toEqual({ connection: "error", reason: "expired" });
-    expect(setCookies(expired).get(ATTEMPT_COOKIE)?.value).toBeNull();
-    expect(setCookies(expired).get(GRANT_COOKIE)?.value).toBeNull();
-  });
-
-  it("keeps the attempt on attempt_changed and on a transient failure, as the callback does", async () => {
-    const { harness, jar } = await owner();
-    for (const respond of [
-      redirectTo("connection=error&reason=attempt_changed"),
-      redirectTo("connection=error&reason=rate_limited"),
-      redirectTo("connection=error&reason=provider_unavailable"),
-      async () => apiError(503, "Internal"),
-      async (): Promise<Response> => { throw new Error("down"); },
-    ]) {
-      harness.api = respond;
-      const response = await managedConnectStatus(statusRequest(jar), harness.setup);
-      expect((await response.json() as { connection: string }).connection).toBe("error");
-      expect(setCookies(response).has(ATTEMPT_COOKIE)).toBe(false);
-      expect(setCookies(response).has(GRANT_COOKIE)).toBe(false);
-    }
-    harness.api = redirectTo("connection=error&reason=forbidden");
-    expect(setCookies(await managedConnectStatus(statusRequest(jar), harness.setup)).get(ATTEMPT_COOKIE)?.value).toBeNull();
-  });
-
-  it("stages a grant the way the callback does, without putting it in the body", async () => {
-    const { harness, jar } = await owner();
-    harness.api = redirectTo("connection=confirm", { "x-zs-connect-grant": GRANT });
-    const response = await managedConnectStatus(statusRequest(jar), harness.setup);
-    expect(await response.json()).toEqual({ connection: "confirm" });
-    expect(setCookies(response).get(GRANT_COOKIE)!.value).toBe(GRANT);
-    expect(setCookies(response).get(GRANT_COOKIE)!.header).toMatch(/; SameSite=Strict/);
-  });
-
-  it("needs the dashboard session like the other routes: signed out is 401, and the API is not asked", async () => {
-    const harness = createLiveHarness();
-    harness.api = redirectTo("connection=pending");
-    const response = await managedConnectStatus(statusRequest(new Jar()), harness.setup);
-    expect(response.status).toBe(401);
-    expect(harness.apiCalls).toHaveLength(0);
-  });
-
-  it("refuses a cross-site call, a missing attempt and a wrong method without bothering the API", async () => {
-    const { harness, jar } = await owner();
-    harness.api = redirectTo("connection=pending");
-    const cross = await managedConnectStatus(statusRequest(jar, { "Sec-Fetch-Site": "cross-site" }), harness.setup);
-    expect(cross.status).toBe(403);
-    const none = await managedConnectStatus(statusRequest(jar, {}, ""), harness.setup);
-    expect(await none.json()).toEqual({ connection: "error", reason: "invalid_attempt" });
-    const post = await managedConnectStatus(new Request(`${ORIGIN}/api/connections/callback/status`, { method: "POST", headers: { Cookie: cookieHeader(jar), ...sameOrigin() } }), harness.setup);
-    expect(post.status).toBe(405);
-    expect(harness.apiCalls).toHaveLength(0);
-    expect((await managedConnectStatus(statusRequest(jar), null)).status).toBe(404);
-  });
-});
-
-describe("the staged grant", () => {
-  const PENDING = { grantId: sha256(GRANT), toolkit: "shopify", shopDomain: SHOP, accountLabel: "Halden Rowe", expiresAt: "2026-11-06T12:10:00.000Z", tokensWithAccess: 2 };
-  const pendingRequest = (jar: Jar, method = "GET", headers: Record<string, string> = {}, extra: Record<string, string> = { [GRANT_COOKIE]: GRANT, [ATTEMPT_COOKIE]: ATTEMPT }) =>
-    new Request(`${ORIGIN}/api/connections/pending`, { method, headers: { Cookie: cookieHeader(jar, extra), ...sameOrigin(), ...headers } });
-  const confirmRequest = (jar: Jar, body: unknown, extra: Record<string, string> = { [GRANT_COOKIE]: GRANT, [ATTEMPT_COOKIE]: ATTEMPT }) =>
-    new Request(`${ORIGIN}/api/connections/confirm`, {
-      method: "POST", body: JSON.stringify(body),
-      headers: { Cookie: cookieHeader(jar, extra), "Content-Type": "application/json", "Idempotency-Key": "c-1", ...sameOrigin() },
+describe("managed connections & Google Calendar connect lifecycles (C-4, C-5, D-2, D-4, G-1, G-2)", () => {
+  it("managed start & callback: browser binding, refusals, input guards, staged grants, reasons", async () => {
+    const { harness: h, jar } = await signedInOwner();
+    const go = () => startManagedConnect(sReq(jar, { shopDomain: SHOP }), h.setup, "shopify");
+    h.api = okStart;
+    const res = await verifyBoundStart({
+      h, jar, cookie: BROWSER_COOKIE, pathRe: CPATH, url: `${API_URL}/v1/connections/shopify/connect`,
+      authUrl: AUTH_URL, baseBody: { shopDomain: SHOP }, extraCookies: [ATTEMPT_COOKIE],
+      start: (j, b, ex, hd, setup = h.setup) => startManagedConnect(sReq(j, b, ex, hd), setup, "shopify"),
     });
-
-  it("reads what the grant names with the grant from this browser's cookie, never from the caller's header", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => Response.json(PENDING);
-    const response = await readPendingConnection(pendingRequest(jar, "GET", { "x-zs-connect-grant": OTHER_GRANT }), harness.setup);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(PENDING);
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    const sent = harness.apiCalls.at(-1)!;
-    expect(sent.url).toBe(`${API_URL}/v1/connections/pending`);
-    expect(sentHeaders(sent).get("x-zs-connect-grant")).toBe(GRANT);
-    expect(sentHeaders(sent).get("authorization")).toMatch(/^Bearer /);
-    expect(sentHeaders(sent).get("cookie")).toBeNull();
-    // A read that finds the grant keeps it for the confirm.
-    expect(setCookies(response).has(GRANT_COOKIE)).toBe(false);
-  });
-
-  it("drops the grant when the API says there is none, and keeps it on an outage", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => apiError(404, "NotFound");
-    const gone = await readPendingConnection(pendingRequest(jar), harness.setup);
-    expect(gone.status).toBe(404);
-    expect(setCookies(gone).get(GRANT_COOKIE)?.value).toBeNull();
-    expect(setCookies(gone).get(GRANT_COOKIE)?.header).toMatch(/; Path=\/api\/connections(;|$)/);
-    for (const respond of [async () => apiError(503, "Internal"), async () => { throw new Error("down"); }]) {
-      harness.api = respond;
-      const outage = await readPendingConnection(pendingRequest(jar), harness.setup);
-      expect([502, 503]).toContain(outage.status);
-      expect(setCookies(outage).has(GRANT_COOKIE)).toBe(false);
+    expect([res.headers.get("cache-control"), ckVal(res, ATTEMPT_COOKIE)]).toEqual(["no-store", ATT]);
+    ckCleared(res, CPATH, GRANT_COOKIE);
+    for (const [s, c] of [[400, "ValidationFailed"], [403, "Forbidden"], [404, "NotFound"], [409, "Conflict"],
+      [503, "Internal"]] as const) chkNo(await runApi(h, errApi(s, c), go), s, ...ALL);
+    const lim = await runApi(h, errApi(429, "RateLimited", { "Retry-After": "120" }), go);
+    expect([lim.status, lim.headers.get("retry-after"), setCookies(lim).size]).toEqual([429, "120", 0]);
+    for (const [att, url] of [[null, AUTH_URL], ["zca1.short", AUTH_URL], [ATT, "http://insecure.test/x"],
+      [ATT, "javascript:alert(1)"]] as const) {
+      chkNo(await runApi(h, async () => Response.json({ authorizeUrl: url }, { headers: att ? { "x-zs-connect-attempt": att } : {} }),
+        go), 502, ATTEMPT_COOKIE);
     }
-    // No cookie, no question for the API.
-    const before = harness.apiCalls.length;
-    const none = await readPendingConnection(pendingRequest(jar, "GET", {}, {}), harness.setup);
-    expect(none.status).toBe(404);
-    expect(harness.apiCalls.length).toBe(before);
-    const cross = await readPendingConnection(pendingRequest(jar, "GET", { "Sec-Fetch-Site": "cross-site" }), harness.setup);
-    expect(cross.status).toBe(403);
-  });
-
-  it("confirms with the cookie's grant and spends the grant, not the attempt, once the API connected it", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => Response.json({ actionId: "a-1", result: {} });
-    const response = await confirmManagedConnect(confirmRequest(jar, { grantId: sha256(GRANT) }), harness.setup);
-    expect(response.status).toBe(200);
-    const sent = harness.apiCalls.at(-1)!;
-    expect(sent.url).toBe(`${API_URL}/v1/connections/confirm`);
-    expect(sentHeaders(sent).get("x-zs-connect-grant")).toBe(GRANT);
-    expect(sentHeaders(sent).get("idempotency-key")).toBe("c-1");
-    expect(sentBody(sent)).toEqual({ grantId: sha256(GRANT) });
-    expect(setCookies(response).get(GRANT_COOKIE)?.value).toBeNull();
-    // The attempt stays, so a reload of the callback still answers "connected" (C-5).
-    expect(setCookies(response).has(ATTEMPT_COOKIE)).toBe(false);
-  });
-
-  it("spends the grant on 403, 404 and 409, keeps it on an outage or a grant it has replaced, and never on a 5xx", async () => {
-    const { harness, jar } = await owner();
-    for (const [status, code] of [[403, "Forbidden"], [404, "NotFound"], [409, "Conflict"]] as const) {
-      harness.api = async () => apiError(status, code);
-      const response = await confirmManagedConnect(confirmRequest(jar, { grantId: sha256(GRANT) }), harness.setup);
-      expect(response.status).toBe(status);
-      expect(setCookies(response).get(GRANT_COOKIE)?.value, String(status)).toBeNull();
-      // The attempt stays: only a connection ends the flow.
-      expect(setCookies(response).has(ATTEMPT_COOKIE), String(status)).toBe(false);
+    chkNo(await runApi(h, boomApi, go), 502, ATTEMPT_COOKIE); h.apiCalls.length = 0; h.api = okStart;
+    for (const [r, setup, tk, s] of [
+      ...["[]", "null", "\"x\"", "{"].map((b): [Request, typeof h.setup, string, number] => [sReq(jar, b), h.setup, "shopify", 400]),
+      [sReq(jar, "shopDomain=x", {}, { "Content-Type": "application/x-www-form-urlencoded" }), h.setup, "shopify", 400],
+      [sReq(jar, { shopDomain: SHOP }, {}, { Origin: "https://evil.example" }), h.setup, "shopify", 403],
+      [sReq(null, { shopDomain: SHOP }), h.setup, "shopify", 401],
+      [liveReq("/api/connections/shopify/connect", "GET", jar), h.setup, "shopify", 405],
+      [sReq(jar, { shopDomain: SHOP }), h.setup, "../x", 404], [sReq(jar, { shopDomain: SHOP }), null, "shopify", 404],
+    ] as Array<[Request, Parameters<typeof startManagedConnect>[1], string, number]>) {
+      chkNo(await startManagedConnect(r, setup, tk), s, ATTEMPT_COOKIE);
     }
-    for (const respond of [async () => apiError(500, "Internal"), async () => apiError(503, "Internal"), async () => apiError(429, "RateLimited"), async () => { throw new Error("down"); }]) {
-      harness.api = respond;
-      const response = await confirmManagedConnect(confirmRequest(jar, { grantId: sha256(GRANT) }), harness.setup);
-      expect(setCookies(response).has(GRANT_COOKIE)).toBe(false);
+    expect(h.apiCalls).toHaveLength(0);
+    expectDropAuth(await runApi(h, errApi(401, "Unauthorized"), go), CPATH, ...ALL);
+
+    const ch = createLiveHarness(), cb = (q = "?session_uri=s", c?: string | null) => completeManagedConnect(cbReq(q, c), ch.setup);
+    const cbA = (api: ApiFn, q = "?session_uri=s", c?: string | null) => runApi(ch, api, () => cb(q, c));
+    await cbA(redirectTo("connection=confirm"), "?session_uri=su_1&state=y");
+    expect(Object.fromEntries(new URL(ch.apiCalls.at(-1)!.url).searchParams)).toEqual({ session_uri: "su_1" });
+    const ok = await cbA(redirectTo("connection=connected"), "?connected_account_id=ca_1&session_uri=su_1&status=success&code=x&state=y");
+    const s = ch.apiCalls.at(-1)!, u = new URL(s.url);
+    expect([expectLanding(ok), `${u.origin}${u.pathname}`, Object.fromEntries(u.searchParams), s.init.redirect,
+      hdr(s, "x-zs-connect-attempt"), hdr(s, "x-zs-browser-key"), hdr(s, "cookie"), hdr(s, "authorization")]).toEqual([
+      { connection: "connected" }, `${API_URL}/oauth/connections/callback`, { connected_account_id: "ca_1", session_uri: "su_1" },
+      "manual", ATT, KEY, null, null]);
+    ckCleared(ok, CPATH, ATTEMPT_COOKIE, GRANT_COOKIE);
+    await cb(`?session_uri=${"s".repeat(5000)}`, `${ATTEMPT_COOKIE}=${ATT}; ${BROWSER_COOKIE}=short`);
+    expect([new URL(ch.apiCalls.at(-1)!.url).searchParams.get("session_uri")!.length, hdr(ch.apiCalls.at(-1)!, "x-zs-browser-key")])
+      .toEqual([2048, null]);
+    const before = ch.apiCalls.length;
+    for (const [c, clrG] of [[null, false], [`${BROWSER_COOKIE}=${KEY}`, false], [`${ATTEMPT_COOKIE}=zca1.short`, false],
+      [`${GRANT_COOKIE}=${GRANT}; ${BROWSER_COOKIE}=${KEY}`, true],
+      [`${GRANT_COOKIE}=${GRANT}; ${ATTEMPT_COOKIE}=zca1.short; ${BROWSER_COOKIE}=${KEY}`, true]] as const) {
+      const r = await cb("?session_uri=s", c);
+      expect(expectLanding(r)).toEqual({ connection: "error", reason: "invalid_attempt" });
+      if (clrG) expect(ckVal(r, GRANT_COOKIE)).toBeNull();
     }
-    // A confirm of a grant the browser has since replaced: the API refuses it, and this grant stays for the page.
-    harness.api = async () => apiError(409, "Conflict");
-    const replaced = await confirmManagedConnect(confirmRequest(jar, { grantId: sha256(OTHER_GRANT) }), harness.setup);
-    expect(replaced.status).toBe(409);
-    expect(setCookies(replaced).has(GRANT_COOKIE)).toBe(false);
-    harness.api = async () => Response.json({ actionId: "a-1", result: {} });
-    const foreign = await confirmManagedConnect(confirmRequest(jar, { grantId: sha256(OTHER_GRANT) }), harness.setup);
-    expect(setCookies(foreign).has(GRANT_COOKIE)).toBe(false);
+    expect(ch.apiCalls).toHaveLength(before);
+    const staged = await cbA(redirectTo("connection=confirm", { "x-zs-connect-grant": GRANT }));
+    expect([expectLanding(staged), ckVal(staged, GRANT_COOKIE), staged.headers.get("location")!.includes(GRANT)])
+      .toEqual([{ connection: "confirm" }, GRANT, false]);
+    expect(ckAttrs(staged, GRANT_COOKIE, /;\s*SameSite=Strict/, /;\s*HttpOnly/, CPATH, /;\s*Max-Age=600(;|$)/)).not.toMatch(/;\s*Secure/);
+    noCookies(staged, ATTEMPT_COOKIE);
+    ckAttrs(await completeManagedConnect(rawReq("/api/connections/callback?session_uri=s", {
+      headers: { Cookie: `${ATTEMPT_COOKIE}=${ATT}`, "X-Forwarded-Proto": "https" },
+    }), httpsSetup(ch)), GRANT_COOKIE, /; Secure/);
+    for (const g of [undefined, "zcg1.short", "nope"]) {
+      const odd = await cbA(redirectTo("connection=confirm", g ? { "x-zs-connect-grant": g } : {}));
+      expect(expectLanding(odd)).toEqual({ connection: "error", reason: "unavailable" }); noCookies(odd, GRANT_COOKIE);
+    }
+    const pend = await cbA(redirectTo("connection=pending"));
+    expect([expectLanding(pend), setCookies(pend).size]).toEqual([{ connection: "pending" }, 0]);
+    const clears = ["invalid_attempt", "browser_mismatch", "forbidden", "not_connected", "expired", "conflict"];
+    for (const [api, reason, clr] of [
+      ...[...clears, "attempt_changed", "rate_limited", "provider_unavailable"].map((r): [ApiFn, string, boolean] =>
+        [redirectTo(`connection=error&reason=${r}`), r, clears.includes(r)]),
+      [redirectTo("connection=error&reason=%3Cscript%3E"), "unavailable", false], [redirectTo("connection=error"), "unavailable", false],
+      [redirectTo("connection=whatever"), "unavailable", false], [errApi(400, "ValidationFailed"), "invalid_attempt", true],
+      [errApi(404, "NotFound"), "unavailable", false], [errApi(503, "Internal"), "unavailable", false], [boomApi, "unavailable", false],
+    ] as Array<[ApiFn, string, boolean]>) {
+      const out = await cbA(api); expect(expectLanding(out), reason).toEqual({ connection: "error", reason });
+      if (clr) expect(ckVal(out, ATTEMPT_COOKIE), reason).toBeNull(); else noCookies(out, ATTEMPT_COOKIE, GRANT_COOKIE);
+    }
+    const withG = `${ATTEMPT_COOKIE}=${ATT}; ${BROWSER_COOKIE}=${KEY}; ${GRANT_COOKIE}=${OTHER}`;
+    ckCleared(await cbA(redirectTo("connection=connected"), "?session_uri=s", withG), CPATH, GRANT_COOKIE);
+    expect([
+      ckVal(await cbA(redirectTo("connection=error&reason=expired"), "?session_uri=s", withG), GRANT_COOKIE),
+      ckVal(await cbA(redirectTo("connection=confirm", { "x-zs-connect-grant": GRANT }), "?session_uri=s", withG), GRANT_COOKIE),
+      expectLanding(await completeManagedConnect(cbReq("?session_uri=s"), UNSET)),
+      (await completeManagedConnect(cbReq("?session_uri=s"), null)).status,
+    ]).toEqual([null, GRANT, { connection: "error", reason: "unavailable" }, 404]);
   });
 
-  it("refuses a confirm without a grant cookie or a JSON body, and from another site, without calling the API", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => Response.json({ actionId: "a-1", result: {} });
-    const before = harness.apiCalls.length;
-    expect((await confirmManagedConnect(confirmRequest(jar, { grantId: sha256(GRANT) }, {}), harness.setup)).status).toBe(404);
-    const form = new Request(`${ORIGIN}/api/connections/confirm`, {
-      method: "POST", body: "grantId=x", headers: { Cookie: cookieHeader(jar, { [GRANT_COOKIE]: GRANT }), "Content-Type": "application/x-www-form-urlencoded", ...sameOrigin() },
+  it("managed status, pending/confirm/cancel, sign-out, and generic proxy isolation", async () => {
+    const { harness: h, jar } = await signedInOwner();
+    const st = (j = jar, hd?: Record<string, string>, raw?: string, setup: typeof h.setup | null = h.setup) =>
+      managedConnectStatus(stReq(j, hd, raw), setup);
+    const read = (hd?: Record<string, string>, extra?: Record<string, string>) =>
+      readPendingConnection(pReq(jar, "GET", hd, extra), h.setup);
+    const conf = (gid = sha256(GRANT), extra?: Record<string, string>) =>
+      confirmManagedConnect(cReq(jar, { grantId: gid }, extra), h.setup);
+    const cancel = (m = "DELETE", hd?: Record<string, string>, extra?: Record<string, string>,
+      setup: typeof h.setup | null = h.setup, j = jar) => cancelPendingConnection(pReq(j, m, hd, extra), setup);
+    const stA = (api: ApiFn) => runApi(h, api, () => st());
+    const rdA = (api: ApiFn, hd?: Record<string, string>) => runApi(h, api, () => read(hd));
+    const cfA = (api: ApiFn, gid?: string) => runApi(h, api, () => conf(gid));
+    const cnA = (api: ApiFn) => runApi(h, api, () => cancel());
+
+    const pend = await stA(redirectTo("connection=pending")), s = h.apiCalls.at(-1)!;
+    expect([await pend.json(), pend.headers.get("cache-control"), s.url, hdr(s, "x-zs-connect-attempt"),
+      hdr(s, "x-zs-browser-key"), hdr(s, "authorization")])
+      .toEqual([{ connection: "pending" }, "no-store", `${API_URL}/oauth/connections/callback/status?`, ATT, KEY, null]);
+    noCookies(pend, ATTEMPT_COOKIE, GRANT_COOKIE);
+    for (const [q, body] of [["connection=connected", { connection: "connected" }],
+      ["connection=error&reason=expired", { connection: "error", reason: "expired" }]] as const) {
+      const r = await stA(redirectTo(q)); expect(await r.json()).toEqual(body); ckCleared(r, CPATH, ATTEMPT_COOKIE, GRANT_COOKIE);
+    }
+    for (const api of [
+      ...["attempt_changed", "rate_limited", "provider_unavailable"].map((r) => redirectTo(`connection=error&reason=${r}`)),
+      errApi(503, "Internal"), boomApi,
+    ]) { const r = await stA(api); expect((await r.json() as { connection: string }).connection).toBe("error");
+      noCookies(r, ATTEMPT_COOKIE, GRANT_COOKIE); }
+    const stConf = await stA(redirectTo("connection=confirm", { "x-zs-connect-grant": GRANT }));
+    expect([ckVal(await stA(redirectTo("connection=error&reason=forbidden")), ATTEMPT_COOKIE), await stConf.json(),
+      ckVal(stConf, GRANT_COOKIE)]).toEqual([null, { connection: "confirm" }, GRANT]);
+    ckAttrs(stConf, GRANT_COOKIE, /; SameSite=Strict/);
+    let before = h.apiCalls.length;
+    expect([(await st(new Jar())).status, (await st(jar, { "Sec-Fetch-Site": "cross-site" })).status, await (await st(jar, {}, "")).json(),
+      (await managedConnectStatus(liveReq("/api/connections/callback/status", "POST", jar, undefined, {}, sameOrigin()), h.setup)).status,
+      (await st(jar, {}, undefined, null)).status, h.apiCalls.length])
+      .toEqual([401, 403, { connection: "error", reason: "invalid_attempt" }, 405, 404, before]);
+
+    const r = await rdA(okJson(PENDING), { "x-zs-connect-grant": OTHER }), rs = h.apiCalls.at(-1)!;
+    expect([r.status, await r.json(), r.headers.get("cache-control"), rs.url, hdr(rs, "x-zs-connect-grant"), hdr(rs, "cookie")])
+      .toEqual([200, PENDING, "no-store", `${API_URL}/v1/connections/pending`, GRANT, null]);
+    expect(hdr(rs, "authorization")).toMatch(/^Bearer /); noCookies(r, GRANT_COOKIE);
+    chkClr(await rdA(errApi(404, "NotFound")), 404, CPATH, GRANT_COOKIE);
+    for (const api of [errApi(503, "Internal"), boomApi]) {
+      const out = await rdA(api); expect([502, 503]).toContain(out.status); noCookies(out, GRANT_COOKIE);
+    }
+    const ok = await cfA(okJson({ actionId: "a-1", result: {} })), cs = h.apiCalls.at(-1)!;
+    expect([ok.status, cs.url, hdr(cs, "x-zs-connect-grant"), hdr(cs, "idempotency-key"), sentBody(cs), ckVal(ok, GRANT_COOKIE)])
+      .toEqual([200, `${API_URL}/v1/connections/confirm`, GRANT, "c-1", { grantId: sha256(GRANT) }, null]);
+    noCookies(ok, ATTEMPT_COOKIE);
+    for (const [stCode, code] of [[403, "Forbidden"], [404, "NotFound"], [409, "Conflict"]] as const) {
+      const res = await cfA(errApi(stCode, code));
+      expect([res.status, ckVal(res, GRANT_COOKIE)], `${stCode}`).toEqual([stCode, null]); noCookies(res, ATTEMPT_COOKIE);
+    }
+    for (const api of [errApi(500, "Internal"), errApi(503, "Internal"), errApi(429, "RateLimited"), boomApi]) {
+      noCookies(await cfA(api), GRANT_COOKIE);
+    }
+    chkNo(await cfA(errApi(409, "Conflict"), sha256(OTHER)), 409, GRANT_COOKIE);
+    noCookies(await cfA(okJson({ actionId: "a-1", result: {} }), sha256(OTHER)), GRANT_COOKIE);
+    before = h.apiCalls.length;
+    expect([(await read({}, {})).status, (await read({ "Sec-Fetch-Site": "cross-site" })).status, (await conf(sha256(GRANT), {})).status,
+      (await confirmManagedConnect(liveReq("/api/connections/confirm", "POST", jar, "grantId=x", { [GRANT_COOKIE]: GRANT },
+        { "Content-Type": "application/x-www-form-urlencoded", ...sameOrigin() }), h.setup)).status,
+      (await confirmManagedConnect(cReq(jar, {}, { [GRANT_COOKIE]: GRANT }, { "Sec-Fetch-Site": "cross-site" }), h.setup)).status,
+      h.apiCalls.length]).toEqual([404, 403, 404, 400, 403, before]);
+    h.api = errApi(401, "Unauthorized"); expectDropAuth(await read(), CPATH, ...ALL); expectDropAuth(await conf(), CPATH, ...ALL);
+
+    const cr = await cnA(okJson({ cancelled: true, revokeFailed: false })), ds = h.apiCalls.at(-1)!;
+    expect([cr.status, await cr.json(), cr.headers.get("cache-control"), ds.url, ds.init.method, hdr(ds, "x-zs-connect-attempt"),
+      hdr(ds, "x-zs-connect-grant"), hdr(ds, "cookie")]).toEqual([200, { cancelled: true, revokeFailed: false }, "no-store",
+      `${API_URL}/v1/connections/pending`, "DELETE", ATT, GRANT, null]);
+    ckCleared(cr, CPATH, GRANT_COOKIE, ATTEMPT_COOKIE); noCookies(cr, BROWSER_COOKIE);
+    expect(hdr(ds, "authorization")).toMatch(/^Bearer /);
+    const rev = await cnA(okJson({ cancelled: true, revokeFailed: true }));
+    expect([await rev.json(), ckVal(rev, GRANT_COOKIE)]).toEqual([{ cancelled: true, revokeFailed: true }, null]);
+    for (const [extra, eg, ea] of [[{ [GRANT_COOKIE]: GRANT }, GRANT, null], [{ [ATTEMPT_COOKIE]: ATT }, null, ATT]] as const) {
+      await cancel("DELETE", {}, extra); const c = h.apiCalls.at(-1)!;
+      expect([hdr(c, "x-zs-connect-grant"), hdr(c, "x-zs-connect-attempt")]).toEqual([eg, ea]);
+    }
+    chkClr(await cnA(errApi(404, "NotFound")), 404, CPATH, GRANT_COOKIE, ATTEMPT_COOKIE);
+    for (const [stCode, code, extra] of [[429, "RateLimited", { "Retry-After": "30" }], [409, "Conflict", {}],
+      [403, "Forbidden", {}], [500, "Internal", {}], [503, "Unavailable", {}]] as const) {
+      const rr = await cnA(errApi(stCode, code, extra)); expect([rr.status, await errCode(rr)], `${stCode}`).toEqual([stCode, code]);
+      if (stCode === 429) expect(rr.headers.get("retry-after")).toBe("30"); noCookies(rr, GRANT_COOKIE, ATTEMPT_COOKIE);
+    }
+    chkNo(await cnA(boomApi), 502, GRANT_COOKIE, ATTEMPT_COOKIE); before = h.apiCalls.length;
+    const unset = await cancel("DELETE", {}, undefined, UNSET), cross = await cancel("DELETE", { "Sec-Fetch-Site": "cross-site" });
+    const anon = await cancel("DELETE", {}, undefined, h.setup, new Jar());
+    expect([(await cancel("DELETE", {}, {})).status, unset.status, unset.headers.get("set-cookie"), cross.status, setCookies(cross).size,
+      (await cancel("POST")).status, (await cancel("DELETE", {}, undefined, null)).status, anon.status, h.apiCalls.length])
+      .toEqual([204, 503, null, 403, 0, 405, 404, 401, before]);
+    noCookies(anon, GRANT_COOKIE); expectDropAuth(await cnA(errApi(401, "Unauthorized")), CPATH, ...ALL);
+
+    const out = await signOut(liveReq("/api/sign-out", "POST", jar, undefined, {}, sameOrigin()), h.setup);
+    chkClr(out, 204, CPATH, ...ALL);
+    for (const n of ALL) ckAttrs(out, n, /; HttpOnly/); ckAttrs(out, GRANT_COOKIE, /; SameSite=Strict/);
+    const call = (m: string, p: string, b?: unknown) =>
+      proxyReq(h, jar, m, p, b, { "Idempotency-Key": "d-1", Origin: ORIGIN }, { ...BOTH, [BROWSER_COOKIE]: KEY });
+    expect((await runApi(h, okJson({ items: [] }), () => call("GET", "v1/connections"))).status).toBe(200);
+    const ls = h.apiCalls.at(-1)!;
+    const disc = await runApi(h, okJson({ actionId: ID, result: { revokeFailed: false } }),
+      () => call("POST", `v1/connections/${ID}/disconnect`, {}));
+    expect([ls.url, hdr(ls, "x-zs-connect-grant"), hdr(ls, "x-zs-connect-attempt"), hdr(ls, "cookie"),
+      disc.status, h.apiCalls.at(-1)!.url, hdr(h.apiCalls.at(-1)!, "idempotency-key")])
+      .toEqual([`${API_URL}/v1/connections`, null, null, null, 200, `${API_URL}/v1/connections/${ID}/disconnect`, "d-1"]);
+    noCookies(disc, GRANT_COOKIE); before = h.apiCalls.length;
+    for (const [m, p, b] of [
+      ["GET", "v1/connections/pending"], ["DELETE", "v1/connections/pending"],
+      ["POST", "v1/connections/confirm", { grantId: sha256(GRANT) }], ["POST", "v1/connections/shopify/connect", { shopDomain: SHOP }],
+      ["POST", "v1/connections", {}], ["PUT", "v1/connections", {}], ["DELETE", `v1/connections/${ID}`],
+      ["GET", `v1/connections/${ID}/disconnect`], ["POST", `v1/connections/${ID}/disconnect/x`, {}], ["GET", "oauth/connections/callback"],
+    ] as Array<[string, string, unknown?]>) expect((await call(m, p, b)).status, `${m} ${p}`).toBe(404);
+    expect(h.apiCalls).toHaveLength(before);
+  });
+
+  it("Google Calendar: browser binding, callback, staged grant, pending/confirm/discard/sign-out/401", async () => {
+    const { harness: h, jar } = await signedInOwner();
+    const start = (j = jar, body: unknown = { resourceId: ID }, extra: Record<string, string> = {},
+      hd: Record<string, string> = {}, setup = h.setup) =>
+      proxyReq(h, j, "POST", "v1/calendar/google/connect", body, { "Idempotency-Key": "k-1", Origin: ORIGIN, ...hd }, extra, setup);
+    h.api = okJson({ authorizeUrl: G_AUTH });
+    await verifyBoundStart({
+      h, jar, cookie: CONNECT_COOKIE, pathRe: APATH, url: `${API_URL}/v1/calendar/google/connect`,
+      authUrl: G_AUTH, baseBody: { resourceId: ID }, start,
     });
-    expect((await confirmManagedConnect(form, harness.setup)).status).toBe(400);
-    const cross = new Request(`${ORIGIN}/api/connections/confirm`, {
-      method: "POST", body: "{}", headers: { Cookie: cookieHeader(jar, { [GRANT_COOKIE]: GRANT }), "Content-Type": "application/json", ...sameOrigin({ "Sec-Fetch-Site": "cross-site" }) },
-    });
-    expect((await confirmManagedConnect(cross, harness.setup)).status).toBe(403);
-    expect(harness.apiCalls.length).toBe(before);
-  });
-
-  it("drops every connect cookie when the API refuses the session on a read or a confirm", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => apiError(401, "Unauthorized");
-    for (const response of [
-      await readPendingConnection(pendingRequest(jar), harness.setup),
-      await confirmManagedConnect(confirmRequest(jar, { grantId: sha256(GRANT) }), harness.setup),
-    ]) {
-      expect(response.status).toBe(401);
-      for (const name of [BROWSER_COOKIE, ATTEMPT_COOKIE, GRANT_COOKIE]) expect(setCookies(response).get(name)?.value, name).toBeNull();
-      expect([...setCookies(response).keys()].some((name) => name.startsWith(AUTH_COOKIE))).toBe(true);
+    for (const [st, code] of [[403, "Forbidden"], [404, "NotFound"], [409, "Conflict"]] as const) {
+      h.api = errApi(st, code); chkNo(await start(), st, CONNECT_COOKIE);
     }
-  });
+    h.apiCalls.length = 0;
+    for (const body of ["[]", "null", "\"x\"", "{"]) chkNo(await start(jar, body), 400, CONNECT_COOKIE);
+    expect(h.apiCalls).toHaveLength(0); h.api = okJson({ actionId: ID, result: {} });
+    const disc = await proxyReq(h, jar, "POST", `v1/calendar/connections/${ID}/disconnect`, {},
+      { "Idempotency-Key": "k-3", Origin: ORIGIN });
+    const list = await proxyReq(h, jar, "GET", "v1/calendar/connections");
+    expect([disc.status, sentBody(h.apiCalls.at(-2)!), list.status, h.apiCalls.at(-1)!.url])
+      .toEqual([200, {}, 200, `${API_URL}/v1/calendar/connections`]);
+    noCookies(disc, CONNECT_COOKIE);
 
-  it("cancels with the grant and the attempt both, answers the API's body and drops both cookies on a 2xx", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => Response.json({ cancelled: true, revokeFailed: false });
-    const response = await cancelPendingConnection(pendingRequest(jar, "DELETE"), harness.setup);
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ cancelled: true, revokeFailed: false });
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(setCookies(response).get(GRANT_COOKIE)?.value).toBeNull();
-    expect(setCookies(response).get(ATTEMPT_COOKIE)?.value).toBeNull();
-    expect(setCookies(response).get(GRANT_COOKIE)?.header).toMatch(/; Path=\/api\/connections(;|$)/);
-    expect(setCookies(response).get(ATTEMPT_COOKIE)?.header).toMatch(/; Path=\/api\/connections(;|$)/);
-    // The browser key is not part of a cancel.
-    expect(setCookies(response).has(BROWSER_COOKIE)).toBe(false);
-    const sent = harness.apiCalls.at(-1)!;
-    expect(sent.url).toBe(`${API_URL}/v1/connections/pending`);
-    expect(sent.init.method).toBe("DELETE");
-    expect(sentHeaders(sent).get("x-zs-connect-attempt")).toBe(ATTEMPT);
-    expect(sentHeaders(sent).get("x-zs-connect-grant")).toBe(GRANT);
-    expect(sentHeaders(sent).get("authorization")).toMatch(/^Bearer /);
-    expect(sentHeaders(sent).get("cookie")).toBeNull();
-
-    // The revoke failed: the page is told, so it can send the owner to Shopify admin.
-    harness.api = async () => Response.json({ cancelled: true, revokeFailed: true });
-    const revoke = await cancelPendingConnection(pendingRequest(jar, "DELETE"), harness.setup);
-    expect(await revoke.json()).toEqual({ cancelled: true, revokeFailed: true });
-    expect(setCookies(revoke).get(GRANT_COOKIE)?.value).toBeNull();
-  });
-
-  it("sends what it has: the grant alone, or the attempt alone", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => Response.json({ cancelled: true, revokeFailed: false });
-    await cancelPendingConnection(pendingRequest(jar, "DELETE", {}, { [GRANT_COOKIE]: GRANT }), harness.setup);
-    expect(sentHeaders(harness.apiCalls.at(-1)!).get("x-zs-connect-grant")).toBe(GRANT);
-    expect(sentHeaders(harness.apiCalls.at(-1)!).get("x-zs-connect-attempt")).toBeNull();
-    await cancelPendingConnection(pendingRequest(jar, "DELETE", {}, { [ATTEMPT_COOKIE]: ATTEMPT }), harness.setup);
-    expect(sentHeaders(harness.apiCalls.at(-1)!).get("x-zs-connect-attempt")).toBe(ATTEMPT);
-    expect(sentHeaders(harness.apiCalls.at(-1)!).get("x-zs-connect-grant")).toBeNull();
-  });
-
-  it("surfaces an API refusal and keeps both cookies, so the owner can retry", async () => {
-    const { harness, jar } = await owner();
-    for (const [status, code, extra] of [
-      [429, "RateLimited", { "Retry-After": "30" }], [409, "Conflict", {}], [403, "Forbidden", {}], [500, "Internal", {}], [503, "Unavailable", {}],
-    ] as const) {
-      harness.api = async () => apiError(status, code, extra);
-      const response = await cancelPendingConnection(pendingRequest(jar, "DELETE"), harness.setup);
-      expect(response.status, String(status)).toBe(status);
-      expect((await response.json() as { error: { code: string } }).error.code).toBe(code);
-      if (status === 429) expect(response.headers.get("retry-after")).toBe("30");
-      expect(setCookies(response).has(GRANT_COOKIE), String(status)).toBe(false);
-      expect(setCookies(response).has(ATTEMPT_COOKIE), String(status)).toBe(false);
+    const gh = createLiveHarness();
+    const gCbReq = (q: string, c: string | null = `${CONNECT_COOKIE}=${KEY}`) =>
+      rawReq(`/api/calendar/google/callback${q}`, { headers: c === null ? {} : { Cookie: c } });
+    const gCb = (q: string, c?: string | null) => completeGoogleConnect(gCbReq(q, c), gh.setup);
+    gh.api = redirectTo("calendar=connected");
+    expect(expectLanding(await gCb("?state=zgs1.a.b&code=4%2Fc&scope=x&iss=y&error=z"))).toEqual({ calendar: "connected" });
+    const sent = gh.apiCalls.at(-1)!, u = new URL(sent.url);
+    expect([`${u.origin}${u.pathname}`, Object.fromEntries(u.searchParams), sent.init.redirect, hdr(sent, "x-zs-browser-key"),
+      hdr(sent, "cookie"), hdr(sent, "authorization")])
+      .toEqual([`${API_URL}/oauth/google/callback`, { state: "zgs1.a.b", code: "4/c", error: "z" }, "manual", KEY, null, null]);
+    gh.api = redirectTo("calendar=error&reason=browser_mismatch");
+    for (const c of [null, `${CONNECT_COOKIE}=short`, `other=${KEY}`]) {
+      expect([expectLanding(await gCb("?state=s&code=c", c)), hdr(gh.apiCalls.at(-1)!, "x-zs-browser-key")])
+        .toEqual([{ calendar: "error", reason: "browser_mismatch" }, null]);
     }
-    // A lost answer is a 502, not a silent success, and the cookies stay.
-    harness.api = async () => { throw new Error("down"); };
-    const down = await cancelPendingConnection(pendingRequest(jar, "DELETE"), harness.setup);
-    expect(down.status).toBe(502);
-    expect(setCookies(down).has(GRANT_COOKIE)).toBe(false);
-    expect(setCookies(down).has(ATTEMPT_COOKIE)).toBe(false);
-  });
-
-  it("drops both cookies when the API has nothing to cancel (404), since the goal is reached", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => apiError(404, "NotFound");
-    const response = await cancelPendingConnection(pendingRequest(jar, "DELETE"), harness.setup);
-    expect(response.status).toBe(404);
-    expect(setCookies(response).get(GRANT_COOKIE)?.value).toBeNull();
-    expect(setCookies(response).get(ATTEMPT_COOKIE)?.value).toBeNull();
-  });
-
-  it("answers 204 and calls nobody when there is no grant and no attempt; invalid live settings are a 503 that keeps the cookies", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => Response.json({ cancelled: true, revokeFailed: false });
-    const before = harness.apiCalls.length;
-    const bare = await cancelPendingConnection(pendingRequest(jar, "DELETE", {}, {}), harness.setup);
-    expect(bare.status).toBe(204);
-    expect(harness.apiCalls.length).toBe(before);
-    // D-2: invalid live settings are an error, and the cookies stay for a retry once the settings are fixed.
-    const unset = await cancelPendingConnection(pendingRequest(jar, "DELETE"), { ok: false, problem: "unset" });
-    expect(unset.status).toBe(503);
-    expect(unset.headers.get("set-cookie")).toBeNull();
-    expect(harness.apiCalls.length).toBe(before);
-  });
-
-  it("refuses a cancel from another site, with another method, or signed out, and drops everything when the API refuses the session", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => Response.json({ cancelled: true, revokeFailed: false });
-    const cross = await cancelPendingConnection(pendingRequest(jar, "DELETE", { "Sec-Fetch-Site": "cross-site" }), harness.setup);
-    expect(cross.status).toBe(403);
-    expect(setCookies(cross).size).toBe(0);
-    expect((await cancelPendingConnection(pendingRequest(jar, "POST"), harness.setup)).status).toBe(405);
-    expect((await cancelPendingConnection(pendingRequest(jar, "DELETE"), null)).status).toBe(404);
-    const before = harness.apiCalls.length;
-    const signedOut = await cancelPendingConnection(pendingRequest(new Jar(), "DELETE"), harness.setup);
-    expect(signedOut.status).toBe(401);
-    expect(setCookies(signedOut).has(GRANT_COOKIE)).toBe(false);
-    expect(harness.apiCalls.length).toBe(before);
-    harness.api = async () => apiError(401, "Unauthorized");
-    const refused = await cancelPendingConnection(pendingRequest(jar, "DELETE"), harness.setup);
-    expect(refused.status).toBe(401);
-    for (const name of [BROWSER_COOKIE, ATTEMPT_COOKIE, GRANT_COOKIE]) expect(setCookies(refused).get(name)?.value, name).toBeNull();
-    expect([...setCookies(refused).keys()].some((name) => name.startsWith(AUTH_COOKIE))).toBe(true);
-  });
-});
-
-describe("sign-out", () => {
-  it("expires all three connect cookies at /api/connections, though the browser does not send them to /api/sign-out", async () => {
-    const { harness, jar } = await owner();
-    const out = await signOut(new Request(`${ORIGIN}/api/sign-out`, { method: "POST", headers: { Cookie: jar.header(), ...sameOrigin() } }), harness.setup);
-    expect(out.status).toBe(204);
-    for (const name of [BROWSER_COOKIE, ATTEMPT_COOKIE, GRANT_COOKIE]) {
-      const cookie = setCookies(out).get(name)!;
-      expect(cookie.value, name).toBeNull();
-      expect(cookie.header, name).toMatch(/; Path=\/api\/connections(;|$)/);
-      expect(cookie.header, name).toMatch(/; HttpOnly/);
+    for (const [api, reason] of [[errApi(400, "ValidationFailed"), "invalid_state"], [errApi(404, "NotFound"), "unavailable"],
+      [async () => new Response("down", { status: 503 }), "unavailable"], [boomApi, "unavailable"],
+      [redirectTo("calendar=error&reason=Not%20A%20Reason"), "unavailable"], [redirectTo("calendar=maybe"), "unavailable"],
+      [async () => new Response(null, { status: 303 }), "unavailable"]] as const) {
+      gh.api = api; expect(expectLanding(await gCb("?state=s"))).toEqual({ calendar: "error", reason });
     }
-    expect(setCookies(out).get(GRANT_COOKIE)!.header).toMatch(/; SameSite=Strict/);
-  });
-});
-
-describe("the generic proxy", () => {
-  const call = (harness: LiveHarness, jar: Jar, method: string, path: string[], body?: unknown) => proxyApiRequest(new Request(`${ORIGIN}/api/${path.join("/")}`, {
-    method,
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    headers: { Cookie: cookieHeader(jar, { [GRANT_COOKIE]: GRANT, [ATTEMPT_COOKIE]: ATTEMPT, [BROWSER_COOKIE]: KEY }), "Content-Type": "application/json", "Idempotency-Key": "d-1", Origin: ORIGIN },
-  }), path, harness.setup);
-  const ID = "6f1d2b6e-8a4b-4c1e-9d55-0d6c1f2a3b4c";
-
-  it("forwards the list and a disconnect, and nothing of the connect flow", async () => {
-    const { harness, jar } = await owner();
-    harness.api = async () => Response.json({ items: [] });
-    const list = await call(harness, jar, "GET", ["v1", "connections"]);
-    expect(list.status).toBe(200);
-    expect(harness.apiCalls.at(-1)!.url).toBe(`${API_URL}/v1/connections`);
-    // The connect cookies sit under another path in a real browser; even if sent, they are never forwarded.
-    const forwarded = sentHeaders(harness.apiCalls.at(-1)!);
-    expect(forwarded.get("x-zs-connect-grant")).toBeNull();
-    expect(forwarded.get("x-zs-connect-attempt")).toBeNull();
-    expect(forwarded.get("cookie")).toBeNull();
-
-    harness.api = async () => Response.json({ actionId: ID, result: { revokeFailed: false } });
-    const disconnect = await call(harness, jar, "POST", ["v1", "connections", ID, "disconnect"], {});
-    expect(disconnect.status).toBe(200);
-    expect(harness.apiCalls.at(-1)!.url).toBe(`${API_URL}/v1/connections/${ID}/disconnect`);
-    expect(sentHeaders(harness.apiCalls.at(-1)!).get("idempotency-key")).toBe("d-1");
-    expect(setCookies(disconnect).has(GRANT_COOKIE)).toBe(false);
-
-    const before = harness.apiCalls.length;
-    for (const [method, path, body] of [
-      ["GET", ["v1", "connections", "pending"], undefined],
-      ["DELETE", ["v1", "connections", "pending"], undefined],
-      ["POST", ["v1", "connections", "confirm"], { grantId: sha256(GRANT) }],
-      ["POST", ["v1", "connections", "shopify", "connect"], { shopDomain: SHOP }],
-      ["POST", ["v1", "connections"], {}],
-      ["PUT", ["v1", "connections"], {}],
-      ["DELETE", ["v1", "connections", ID], undefined],
-      ["GET", ["v1", "connections", ID, "disconnect"], undefined],
-      ["POST", ["v1", "connections", ID, "disconnect", "x"], {}],
-      ["GET", ["oauth", "connections", "callback"], undefined],
-    ] as const) {
-      const response = await call(harness, jar, method, [...path], body);
-      expect(response.status, `${method} ${path.join("/")}`).toBe(404);
+    expect([expectLanding(await completeGoogleConnect(gCbReq("?state=s"), UNSET)),
+      (await completeGoogleConnect(gCbReq("?state=s"), null)).status]).toEqual([{ calendar: "error", reason: "unavailable" }, 404]);
+    gh.api = redirectTo("calendar=confirm", { "x-zs-pending-grant": G_GRANT });
+    const staged = await gCb("?state=s&code=c");
+    expect([expectLanding(staged), ckVal(staged, GCAL_GRANT), staged.headers.get("location")!.includes("zgg1")])
+      .toEqual([{ calendar: "confirm" }, G_GRANT, false]);
+    ckAttrs(staged, GCAL_GRANT, APATH, /; Max-Age=600(;|$)/, /; HttpOnly/, /; SameSite=Strict/);
+    for (const g of [null, "zgg1.x", `zgs1.${"g".repeat(10)}.${"t".repeat(43)}`]) {
+      gh.api = redirectTo("calendar=confirm", g ? { "x-zs-pending-grant": g } : {});
+      const ref = await gCb("?state=s&code=c");
+      expect(expectLanding(ref), String(g)).toEqual({ calendar: "error", reason: "unavailable" }); noCookies(ref, GCAL_GRANT);
     }
-    expect(harness.apiCalls.length).toBe(before);
+
+    const { harness: g, jar: gj } = await signedInOwner();
+    gj.values.set(GCAL_GRANT, G_GRANT); gj.values.set(CONNECT_COOKIE, KEY);
+    const pending = (hd: Record<string, string> = {}) => proxyReq(g, gj, "GET", "v1/calendar/google/pending", undefined, hd);
+    const confirm = (gid = sha256(G_GRANT)) => proxyReq(g, gj, "POST", "v1/calendar/google/confirm", { grantId: gid }, { Origin: ORIGIN });
+    g.api = okJson({ resourceId: ID, accountEmail: "owner@calendar.test", expiresAt: "2026-10-20T09:10:00.000Z" });
+    const shown = await pending();
+    expect([shown.status, g.apiCalls.at(-1)!.url, hdr(g.apiCalls.at(-1)!, "x-zs-pending-grant")])
+      .toEqual([200, `${API_URL}/v1/calendar/google/pending`, G_GRANT]);
+    noCookies(shown, GCAL_GRANT); gj.values.delete(GCAL_GRANT);
+    await pending({ "x-zs-pending-grant": G_GRANT }); expect(hdr(g.apiCalls.at(-1)!, "x-zs-pending-grant")).toBeNull();
+    gj.values.set(GCAL_GRANT, G_GRANT);
+    await proxyReq(g, gj, "GET", "v1/calendar/connections"); expect(hdr(g.apiCalls.at(-1)!, "x-zs-pending-grant")).toBeNull();
+    for (const [st, spent] of [[200, true], [404, true], [409, true], [403, true], [502, false], [503, false]] as const) {
+      g.api = async () => (st === 200 ? Response.json({ id: ID }) : apiErr(st, "X"));
+      const ans = await confirm();
+      expect([ans.status, hdr(g.apiCalls.at(-1)!, "x-zs-pending-grant"), ckVal(ans, GCAL_GRANT)], `${st}`)
+        .toEqual([st, G_GRANT, spent ? null : undefined]);
+    }
+    g.api = boomApi; noCookies(await confirm(), GCAL_GRANT);
+    g.api = async () => Response.json({ error: { code: "Conflict", message: "x", details: { reason: "grant_changed" } } }, { status: 409 });
+    const rep = await confirm(sha256("an older grant"));
+    expect([rep.status, sentBody(g.apiCalls.at(-1)!)]).toEqual([409, { grantId: sha256("an older grant") }]); noCookies(rep, GCAL_GRANT);
+    g.api = errApi(404, "NotFound"); expect(ckVal(await pending(), GCAL_GRANT)).toBeNull();
+
+    const gDisc = (init: RequestInit, setup: Parameters<typeof discardPendingGrant>[1] = g.setup) =>
+      discardPendingGrant(rawReq("/api/calendar/google/pending", init), setup);
+    const done = gDisc({ method: "DELETE", headers: { Cookie: gj.header(), ...sameOrigin() } });
+    expect([done.status, done.headers.get("cache-control"),
+      gDisc({ method: "DELETE", headers: sameOrigin() }).status, gDisc({ method: "DELETE", headers: sameOrigin() }, UNSET).status,
+      gDisc({ method: "DELETE", headers: { Cookie: gj.header(),
+        ...sameOrigin({ Origin: "https://evil.example", "Sec-Fetch-Site": "cross-site" }) } }).status,
+      gDisc({ method: "GET", headers: sameOrigin() }).status, gDisc({ method: "DELETE", headers: sameOrigin() }, null).status])
+      .toEqual([204, "no-store", 204, 204, 403, 405, 404]);
+    ckCleared(done, APATH, GCAL_GRANT);
+    const gOut = await signOut(liveReq("/api/sign-out", "POST", gj, undefined, {}, sameOrigin()), g.setup);
+    chkClr(gOut, 204, APATH, GCAL_GRANT, CONNECT_COOKIE);
+    const gUnset = await signOut(rawReq("/api/sign-out", {
+      method: "POST", headers: { Cookie: `${GCAL_GRANT}=${G_GRANT}; ${CONNECT_COOKIE}=${KEY}`, ...sameOrigin() },
+    }), UNSET);
+    expect([gUnset.status, [...setCookies(gUnset).keys()].sort()])
+      .toEqual([204, [CONNECT_COOKIE, GCAL_GRANT, "zs-connect-attempt", "zs-connect-browser", "zs-connect-grant"].sort()]);
+    const again = await signedInOwner(); again.jar.values.set(GCAL_GRANT, G_GRANT); again.jar.values.set(CONNECT_COOKIE, KEY);
+    again.harness.api = errApi(401, "Unauthorized");
+    expectDropAuth(await proxyReq(again.harness, again.jar, "GET", "v1/calendar/google/pending"), APATH, GCAL_GRANT, CONNECT_COOKIE);
   });
 });

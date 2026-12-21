@@ -1,289 +1,156 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { asService } from "@zs/db";
-import { createTestDatabase, type TestDatabase } from "@zs/db/testing";
 import { redactSecrets } from "../src/hosted.js";
 import { parseHostedProvisionArgs, runHostedProvisionOwner, type HostedProvisionConfig } from "../src/hosted-provision.js";
 import { assertServiceKey, createSupabaseAuthAdmin } from "../src/supabase-auth-admin.js";
 import { FAKE_REF, FAKE_SERVICE_KEY, fakeGoTrue } from "./fake-gotrue.js";
 import { clock } from "./helpers.js";
+import { makeTempDir, useDb } from "./helpers-t09.js";
 
 const SERVICE_URL = `postgres://postgres.${FAKE_REF}:fake-password@aws-0-us-east-1.pooler.supabase.com:5432/postgres`;
 const ENV = { ZS_TARGET_REF: FAKE_REF, SERVICE_DATABASE_URL: SERVICE_URL, SUPABASE_SERVICE_ROLE_KEY: FAKE_SERVICE_KEY };
-/** An unsigned JWT with these claims: assertServiceKey reads `ref` and `role`, the server checks the signature. */
-const jwtWith = (claims: Record<string, unknown>) =>
-  ["eyJhbGciOiJIUzI1NiJ9", Buffer.from(JSON.stringify(claims)).toString("base64url"), "c2lnbmF0dXJl"].join(".");
-
-describe("assertServiceKey", () => {
-  it("accepts a service_role JWT for the target project and an sb_secret_ key", () => {
-    const key = jwtWith({ role: "service_role", ref: FAKE_REF });
-    expect(assertServiceKey(key, FAKE_REF)).toBe(key);
-    expect(assertServiceKey(FAKE_SERVICE_KEY, FAKE_REF)).toBe(FAKE_SERVICE_KEY);
-  });
-
-  it("refuses a missing key, another project's key, the anon key and anything else, without echoing it", () => {
-    const cases: [string | undefined, RegExp][] = [
-      [undefined, /is required/],
+const jwtWith = (c: Record<string, unknown>) =>
+  ["eyJhbGciOiJIUzI1NiJ9", Buffer.from(JSON.stringify(c)).toString("base64url"), "c2lnbmF0dXJl"].join(".");
+const mkAdmin = (g: ReturnType<typeof fakeGoTrue>, extra = {}) =>
+  createSupabaseAuthAdmin({ projectRef: FAKE_REF, serviceKey: FAKE_SERVICE_KEY, fetch: g.fetch, ...extra });
+describe("assertServiceKey, redactSecrets, Auth admin, and CLI parsing", () => {
+  it("validates service keys, redacts secrets, handles Auth admin paging/claims/errors, and parses args", async () => {
+    const jwt = jwtWith({ role: "service_role", ref: FAKE_REF });
+    expect([assertServiceKey(jwt, FAKE_REF), assertServiceKey(FAKE_SERVICE_KEY, FAKE_REF),
+      redactSecrets(`key ${jwt} and ${FAKE_SERVICE_KEY} at ${SERVICE_URL}`)]).toEqual([
+      jwt, FAKE_SERVICE_KEY, "key [redacted-jwt] and sb_secret_[redacted] at postgres://[redacted]"]);
+    for (const [key, re] of [[undefined, /is required/],
       [jwtWith({ role: "service_role", ref: "zyxwvutsrqponmlkjihg" }), /not the service_role key of project/],
       [jwtWith({ role: "anon", ref: FAKE_REF }), /not the service_role key of project/],
       ["sb_publishable_abcdefghijklmnopqrstuvwxyz", /not a Supabase service_role JWT/],
-      ["hunter2-not-a-key", /not a Supabase service_role JWT/],
-    ];
-    for (const [key, pattern] of cases) {
-      let message = "";
-      try {
-        assertServiceKey(key, FAKE_REF);
-      } catch (error) {
-        message = (error as Error).message;
-      }
-      expect(message).toMatch(pattern);
-      if (key) expect(message).not.toContain(key);
+      ["hunter2-not-a-key", /not a Supabase service_role JWT/]] as const) {
+      let msg = ""; try { assertServiceKey(key, FAKE_REF); } catch (e) { msg = (e as Error).message; }
+      expect(msg).toMatch(re); if (key) expect(msg).not.toContain(key);
     }
+    const g = fakeGoTrue();
+    for (const e of ["aowner@example.com", "owner@example.com.test", "x-owner@example.com"]) g.addUser(e);
+    const id = g.addUser("owner@example.com", { tenant_id: "t-1" }); g.addUser("gone-owner@example.com");
+    const a1 = mkAdmin(g, { perPage: 2 });
+    expect([await a1.findUser("  Owner@Example.com "), await a1.findUser("nobody@example.com"),
+      g.requests.filter((r) => r.method === "GET" && r.url.includes("filter=owner%40example.com"))
+        .map((r) => new URL(r.url).searchParams.get("page"))]).toEqual([{ id, tenantId: "t-1" }, null, ["1", "2", "3"]]);
+    for (const r of g.requests) {
+      expect(new URL(r.url).origin).toBe(`https://${FAKE_REF}.supabase.co`);
+      expect(r.headers).toMatchObject({ apikey: FAKE_SERVICE_KEY, authorization: `Bearer ${FAKE_SERVICE_KEY}` });
+    }
+    const g2 = fakeGoTrue(); g2.addUser("twin@example.com"); g2.addUser("twin@example.com");
+    const [odd, a2] = [g2.addUser("odd@example.com", { tenant_id: 42 }), mkAdmin(g2)];
+    await expect(a2.findUser("twin@example.com")).rejects.toThrow(/more than one user has this email/);
+    await expect(a2.findUser("odd@example.com")).rejects.toThrow(/tenant_id is not a string/);
+    await expect(a2.readTenantClaim(odd)).rejects.toThrow(/tenant_id is not a string/);
+    await expect(mkAdmin(g2, { perPage: 1, maxPages: 2 }).findUser("example.com")).rejects.toThrow(/more than 2 pages/);
+    const cid = g2.addUser("claim@example.com"); expect(await a2.readTenantClaim(cid)).toBeNull();
+    await a2.setTenantClaim(cid, "tenant-a");
+    expect(g2.requests.at(-1)).toMatchObject({ method: "PUT", body: { app_metadata: { tenant_id: "tenant-a" } } });
+    expect([g2.users.get(cid)!.app_metadata, await a2.readTenantClaim(cid), await a2.readTenantClaim(randomUUID())])
+      .toEqual([{ provider: "email", providers: ["email"], tenant_id: "tenant-a" }, "tenant-a", null]);
+    const created = await a2.createUser({ email: "temp@example.com", password: "p".repeat(40), appMetadata: { tenant_id: "tenant-b" } });
+    expect([g2.requests.at(-1)!.body, await a2.readTenantClaim(created)]).toMatchObject([
+      { email: "temp@example.com", email_confirm: true, app_metadata: { tenant_id: "tenant-b" } }, "tenant-b"]);
+    await a2.deleteUser(created); expect(g2.users.has(created)).toBe(false);
+    await expect(a2.deleteUser(created)).rejects.toThrow(/delete user failed: HTTP 404 \(user_not_found\)/);
+    const g3 = fakeGoTrue(); const fid = g3.addUser("fail@example.com"); g3.failAll(500); const a3 = mkAdmin(g3);
+    for (const fn of [() => a3.findUser("fail@example.com"), () => a3.setTenantClaim(fid, "t"), () => a3.readTenantClaim(fid)]) {
+      const err = await fn().then(() => null, (t: Error) => t);
+      expect([/failed: HTTP 500 \(unexpected_failure\)$/.test(err?.message ?? ""), err?.message.includes(FAKE_SERVICE_KEY)])
+        .toEqual([true, false]);
+    }
+    await expect(mkAdmin(g3, { fetch: (async () => { throw new Error(`socket closed ${FAKE_SERVICE_KEY}`); }) as typeof fetch })
+      .findUser("fail@example.com")).rejects.toThrow(/^Supabase Auth admin find user failed: no answer from Supabase Auth$/);
+    const [tenant, base] = [randomUUID(), ["--tenant", "", "--email", "owner@example.com"]]; base[1] = tenant;
+    expect([parseHostedProvisionArgs([...base, "--dry-run"], ENV),
+      parseHostedProvisionArgs([...base, "--apply", "--backup", "/tmp/b.dump", "--receipt", "/tmp/r.json"], ENV).mode]).toMatchObject([
+      { tenantId: tenant, email: "owner@example.com", mode: { mode: "dry-run" },
+        target: { projectRef: FAKE_REF, role: "postgres" }, serviceKey: FAKE_SERVICE_KEY },
+      { mode: "apply", backupPath: "/tmp/b.dump", receiptPath: "/tmp/r.json" }]);
+    for (const [argv, re] of [[[...base], /exactly one of --dry-run or --apply/],
+      [[...base, "--dry-run", "--apply"], /exactly one of --dry-run or --apply/],
+      [[...base, "--apply", "--receipt", "/tmp/r.json"], /--apply needs --backup <file> and --receipt <file>/],
+      [[...base, "--apply", "--backup", "/tmp/b.dump"], /--apply needs --backup <file> and --receipt <file>/],
+      [[...base, "--dry-run", "--receipt", "/tmp/r.json"], /go with --apply only/],
+      [["--email", "owner@example.com", "--dry-run"], /Pass --tenant/]] as const)
+      expect(() => parseHostedProvisionArgs([...argv], ENV)).toThrow(re);
+    for (const [env, re] of [[{ SERVICE_DATABASE_URL: "postgres://postgres@127.0.0.1:55432/zs_dev" }, /Supabase pooler host/],
+      [{ SERVICE_DATABASE_URL: SERVICE_URL.replace(FAKE_REF, "zyxwvutsrqponmlkjihg") }, /must log in as postgres on project/],
+      [{ SERVICE_DATABASE_URL: `${SERVICE_URL}?sslmode=disable` }, /query parameters/], [{ ZS_TARGET_REF: "" }, /ZS_TARGET_REF/],
+      [{ SUPABASE_SERVICE_ROLE_KEY: jwtWith({ role: "service_role", ref: "zyxwvutsrqponmlkjihg" }) },
+        /not the service_role key of project/]] as const)
+      expect(() => parseHostedProvisionArgs([...base, "--dry-run"], { ...ENV, ...env })).toThrow(re);
   });
 });
-
-describe("createSupabaseAuthAdmin", () => {
-  it("finds a user by exact email across pages, through the filter, with the service key on every call", async () => {
-    const gotrue = fakeGoTrue();
-    for (const email of ["aowner@example.com", "owner@example.com.test", "x-owner@example.com"]) gotrue.addUser(email);
-    const id = gotrue.addUser("owner@example.com", { tenant_id: "t-1" });
-    gotrue.addUser("gone-owner@example.com");
-    const admin = createSupabaseAuthAdmin({ projectRef: FAKE_REF, serviceKey: FAKE_SERVICE_KEY, fetch: gotrue.fetch, perPage: 2 });
-    expect(await admin.findUser("  Owner@Example.com ")).toEqual({ id, tenantId: "t-1" });
-    expect(await admin.findUser("nobody@example.com")).toBeNull();
-    // Five users contain "owner@example.com" as a substring; two per page means three pages.
-    const lists = gotrue.requests.filter((request) => request.method === "GET" && request.url.includes("filter=owner%40example.com"));
-    expect(lists.map((request) => new URL(request.url).searchParams.get("page"))).toEqual(["1", "2", "3"]);
-    for (const request of gotrue.requests) {
-      expect(new URL(request.url).origin).toBe(`https://${FAKE_REF}.supabase.co`);
-      expect(request.headers).toMatchObject({ apikey: FAKE_SERVICE_KEY, authorization: `Bearer ${FAKE_SERVICE_KEY}` });
-    }
-  });
-
-  it("refuses two users with one email, a non-string claim, and a list longer than maxPages", async () => {
-    const gotrue = fakeGoTrue();
-    gotrue.addUser("twin@example.com");
-    gotrue.addUser("TWIN@example.com".toLowerCase());
-    const odd = gotrue.addUser("odd@example.com", { tenant_id: 42 });
-    const admin = createSupabaseAuthAdmin({ projectRef: FAKE_REF, serviceKey: FAKE_SERVICE_KEY, fetch: gotrue.fetch });
-    await expect(admin.findUser("twin@example.com")).rejects.toThrow(/more than one user has this email/);
-    await expect(admin.findUser("odd@example.com")).rejects.toThrow(/tenant_id is not a string/);
-    await expect(admin.readTenantClaim(odd)).rejects.toThrow(/tenant_id is not a string/);
-    const paged = createSupabaseAuthAdmin({ projectRef: FAKE_REF, serviceKey: FAKE_SERVICE_KEY, fetch: gotrue.fetch, perPage: 1, maxPages: 2 });
-    await expect(paged.findUser("example.com")).rejects.toThrow(/more than 2 pages/);
-  });
-
-  it("sets the tenant claim keeping other app_metadata keys, reads it back, and creates and deletes users", async () => {
-    const gotrue = fakeGoTrue();
-    const admin = createSupabaseAuthAdmin({ projectRef: FAKE_REF, serviceKey: FAKE_SERVICE_KEY, fetch: gotrue.fetch });
-    const id = gotrue.addUser("claim@example.com");
-    expect(await admin.readTenantClaim(id)).toBeNull();
-    await admin.setTenantClaim(id, "tenant-a");
-    expect(gotrue.users.get(id)!.app_metadata).toEqual({ provider: "email", providers: ["email"], tenant_id: "tenant-a" });
-    expect(gotrue.requests.at(-1)).toMatchObject({ method: "PUT", body: { app_metadata: { tenant_id: "tenant-a" } } });
-    expect(await admin.readTenantClaim(id)).toBe("tenant-a");
-    expect(await admin.readTenantClaim(randomUUID())).toBeNull();
-
-    const created = await admin.createUser({ email: "temp@example.com", password: "p".repeat(40), appMetadata: { tenant_id: "tenant-b" } });
-    expect(gotrue.requests.at(-1)!.body).toMatchObject({ email: "temp@example.com", email_confirm: true, app_metadata: { tenant_id: "tenant-b" } });
-    expect(await admin.readTenantClaim(created)).toBe("tenant-b");
-    await admin.deleteUser(created);
-    expect(gotrue.users.has(created)).toBe(false);
-    await expect(admin.deleteUser(created)).rejects.toThrow(/delete user failed: HTTP 404 \(user_not_found\)/);
-  });
-
-  it("reports failures by status and code only, never the reply text or the key", async () => {
-    const gotrue = fakeGoTrue();
-    const id = gotrue.addUser("fail@example.com");
-    gotrue.failAll(500);
-    const admin = createSupabaseAuthAdmin({ projectRef: FAKE_REF, serviceKey: FAKE_SERVICE_KEY, fetch: gotrue.fetch });
-    for (const call of [() => admin.findUser("fail@example.com"), () => admin.setTenantClaim(id, "t"), () => admin.readTenantClaim(id)]) {
-      const error = await call().then(() => null, (thrown: Error) => thrown);
-      expect(error?.message).toMatch(/failed: HTTP 500 \(unexpected_failure\)$/);
-      expect(error?.message).not.toContain(FAKE_SERVICE_KEY);
-    }
-    const down = createSupabaseAuthAdmin({ projectRef: FAKE_REF, serviceKey: FAKE_SERVICE_KEY,
-      fetch: (async () => { throw new Error(`socket closed ${FAKE_SERVICE_KEY}`); }) as typeof fetch });
-    await expect(down.findUser("fail@example.com")).rejects.toThrow(/^Supabase Auth admin find user failed: no answer from Supabase Auth$/);
-  });
-
-  it("redactSecrets hides JWTs and sb_ keys as well as connection strings", () => {
-    const jwt = jwtWith({ role: "service_role", ref: FAKE_REF });
-    expect(redactSecrets(`key ${jwt} and ${FAKE_SERVICE_KEY} at ${SERVICE_URL}`))
-      .toBe("key [redacted-jwt] and sb_secret_[redacted] at postgres://[redacted]");
-  });
-});
-
-describe("parseHostedProvisionArgs", () => {
-  const tenant = randomUUID();
-  const base = ["--tenant", tenant, "--email", "owner@example.com"];
-
-  it("reads a dry run and an apply with backup and receipt", () => {
-    expect(parseHostedProvisionArgs([...base, "--dry-run"], ENV)).toMatchObject({
-      tenantId: tenant, email: "owner@example.com", mode: { mode: "dry-run" },
-      target: { projectRef: FAKE_REF, role: "postgres" }, serviceKey: FAKE_SERVICE_KEY,
-    });
-    expect(parseHostedProvisionArgs([...base, "--apply", "--backup", "/tmp/b.dump", "--receipt", "/tmp/r.json"], ENV).mode)
-      .toEqual({ mode: "apply", backupPath: "/tmp/b.dump", receiptPath: "/tmp/r.json" });
-  });
-
-  it.each([
-    [[...base], /exactly one of --dry-run or --apply/],
-    [[...base, "--dry-run", "--apply"], /exactly one of --dry-run or --apply/],
-    [[...base, "--apply", "--receipt", "/tmp/r.json"], /--apply needs --backup <file> and --receipt <file>/],
-    [[...base, "--apply", "--backup", "/tmp/b.dump"], /--apply needs --backup <file> and --receipt <file>/],
-    [[...base, "--dry-run", "--receipt", "/tmp/r.json"], /go with --apply only/],
-    [["--email", "owner@example.com", "--dry-run"], /Pass --tenant/],
-  ])("refuses %j", (argv, pattern) => {
-    expect(() => parseHostedProvisionArgs(argv, ENV)).toThrow(pattern);
-  });
-
-  it("refuses a local or another project's database URL and a key for another project, before connecting", () => {
-    const dry = [...base, "--dry-run"];
-    expect(() => parseHostedProvisionArgs(dry, { ...ENV, SERVICE_DATABASE_URL: "postgres://postgres@127.0.0.1:55432/zs_dev" }))
-      .toThrow(/Supabase pooler host/);
-    expect(() => parseHostedProvisionArgs(dry, { ...ENV, SERVICE_DATABASE_URL: SERVICE_URL.replace(FAKE_REF, "zyxwvutsrqponmlkjihg") }))
-      .toThrow(/must log in as postgres on project/);
-    expect(() => parseHostedProvisionArgs(dry, { ...ENV, SERVICE_DATABASE_URL: `${SERVICE_URL}?sslmode=disable` })).toThrow(/query parameters/);
-    expect(() => parseHostedProvisionArgs(dry, { ...ENV, ZS_TARGET_REF: "" })).toThrow(/ZS_TARGET_REF/);
-    expect(() => parseHostedProvisionArgs(dry, { ...ENV, SUPABASE_SERVICE_ROLE_KEY: jwtWith({ role: "service_role", ref: "zyxwvutsrqponmlkjihg" }) }))
-      .toThrow(/not the service_role key of project/);
-  });
-});
-
-describe("runHostedProvisionOwner on local Postgres with a fake Auth admin API", () => {
-  let database: TestDatabase;
-  let dir: string;
-  beforeAll(async () => {
-    database = await createTestDatabase();
-    dir = await mkdtemp(join(tmpdir(), "zs-hosted-provision-"));
-  });
-  afterAll(async () => {
-    await database?.close();
-    await rm(dir, { recursive: true, force: true });
-  });
-
-  async function newTenant(): Promise<string> {
-    const tenantId = randomUUID();
-    await asService(database.servicePool, (tx) => tx.query("INSERT INTO tenants (tenant_id,name) VALUES ($1,'Pilot Tenant')", [tenantId]));
-    return tenantId;
-  }
-  const members = (tenantId: string) => asService(database.servicePool, async (tx) => (await tx.query(
-    "SELECT email, user_id, role::text AS role FROM tenant_members WHERE tenant_id=$1", [tenantId])).rows);
-
-  function setup(tenantId: string, mode: HostedProvisionConfig["mode"], options: { backupFails?: boolean } = {}) {
-    const gotrue = fakeGoTrue();
-    const calls: string[] = [];
-    const logs: string[] = [];
-    const config = parseHostedProvisionArgs(
-      ["--tenant", tenantId, "--email", "Owner@Example.com",
-        ...(mode.mode === "dry-run" ? ["--dry-run"] : ["--apply", "--backup", mode.backupPath, "--receipt", mode.receiptPath])], ENV);
-    const run = () => runHostedProvisionOwner(config, {
-      service: database.servicePool,
-      auth: createSupabaseAuthAdmin({ projectRef: FAKE_REF, serviceKey: config.serviceKey, fetch: gotrue.fetch }),
-      checkBackup: async (path) => {
-        calls.push(`backup ${path}`);
-        if (options.backupFails) throw new Error("Refusing to apply: the backup was taken from project zyxwvutsrqponmlkjihg, not ZS_TARGET_REF");
-        return { sha256: "0".repeat(64), manifest: { projectRef: FAKE_REF } };
-      },
-      clock,
-      generateId: randomUUID,
-      log: (line) => logs.push(line),
-      logError: (line) => logs.push(line),
-    });
-    return { gotrue, calls, logs, run };
-  }
-  const receiptPath = (name: string) => join(dir, name);
+describe("runHostedProvisionOwner", () => {
+  const sdb = useDb(false); let tmp: Awaited<ReturnType<typeof makeTempDir>>;
   const backupPath = join(tmpdir(), "zs-fake-backup.dump");
-
-  it("dry run: reports the plan, writes no row and sets no claim", async () => {
-    const tenantId = await newTenant();
-    const { gotrue, calls, logs, run } = setup(tenantId, { mode: "dry-run" });
-    const userId = gotrue.addUser("owner@example.com");
-    const plan = await run();
-    expect(plan).toMatchObject({ action: "created", userId, tenantClaim: "would-set", dryRun: true, email: "owner@example.com" });
-    expect(JSON.parse(logs[0]!)).toMatchObject({ mode: "dry-run", result: "rolled back", target: { projectRef: FAKE_REF, role: "postgres" } });
-    expect(await members(tenantId)).toEqual([]);
-    expect(gotrue.claimOf(userId)).toBeUndefined();
-    expect(gotrue.requests.every((request) => request.method === "GET")).toBe(true);
-    expect(calls).toEqual([]);
-  });
-
-  it("apply: dry run, backup check, row bound to the Supabase user, claim set and read back, receipt without secrets", async () => {
-    const tenantId = await newTenant();
-    const path = receiptPath("applied.json");
-    const { gotrue, calls, logs, run } = setup(tenantId, { mode: "apply", receiptPath: path, backupPath });
-    const userId = gotrue.addUser("owner@example.com");
-    const applied = await run();
-    expect(applied).toMatchObject({ action: "created", userId, tenantClaim: "set", role: "owner" });
-    expect(calls).toEqual([`backup ${backupPath}`]);
-    expect(await members(tenantId)).toEqual([{ email: "owner@example.com", user_id: userId, role: "owner" }]);
-    expect(gotrue.claimOf(userId)).toBe(tenantId);
-    const text = await readFile(path, "utf8");
-    expect(JSON.parse(text)).toMatchObject({
-      result: "committed", committed: true, tenantClaimAfter: tenantId, after: { userId, role: "owner" },
-      backup: { file: backupPath, sha256: "0".repeat(64) }, target: { projectRef: FAKE_REF },
-    });
-    for (const secret of [FAKE_SERVICE_KEY, "fake-password"]) {
-      expect(text).not.toContain(secret);
-      expect(logs.join("\n")).not.toContain(secret);
-    }
-    // A second run changes nothing.
-    const again = setup(tenantId, { mode: "apply", receiptPath: receiptPath("again.json"), backupPath });
-    again.gotrue.users.set(userId, gotrue.users.get(userId)!);
-    expect(await again.run()).toMatchObject({ action: "unchanged", tenantClaim: "present" });
-    expect(JSON.parse(await readFile(receiptPath("again.json"), "utf8"))).toMatchObject({ result: "unchanged", committed: false });
-  });
-
-  it("reserves the receipt first: an existing receipt stops the run before any Auth call, backup check or write", async () => {
-    const tenantId = await newTenant();
-    const path = receiptPath("taken.json");
-    await writeFile(path, "earlier\n");
-    const { gotrue, calls, run } = setup(tenantId, { mode: "apply", receiptPath: path, backupPath });
-    gotrue.addUser("owner@example.com");
-    await expect(run()).rejects.toThrow(/EEXIST/);
-    expect(gotrue.requests).toEqual([]);
-    expect(calls).toEqual([]);
-    expect(await members(tenantId)).toEqual([]);
-    expect(await readFile(path, "utf8")).toBe("earlier\n");
-  });
-
-  it("a failed backup check stops before the apply and is recorded", async () => {
-    const tenantId = await newTenant();
-    const path = receiptPath("bad-backup.json");
-    const { gotrue, run } = setup(tenantId, { mode: "apply", receiptPath: path, backupPath }, { backupFails: true });
-    const userId = gotrue.addUser("owner@example.com");
-    await expect(run()).rejects.toThrow(/taken from project/);
-    expect(await members(tenantId)).toEqual([]);
-    expect(gotrue.claimOf(userId)).toBeUndefined();
-    expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({ result: "failed", failedPhase: "backup-check", committed: false });
-  });
-
-  it("refuses a user whose claim names another tenant (the c104ff0 rule), with nothing written", async () => {
-    const tenantId = await newTenant();
-    const other = randomUUID();
-    const path = receiptPath("conflict.json");
-    const { gotrue, run } = setup(tenantId, { mode: "apply", receiptPath: path, backupPath });
-    const userId = gotrue.addUser("owner@example.com", { tenant_id: other });
-    await expect(run()).rejects.toThrow(/tenant claim already names another tenant/);
-    expect(await members(tenantId)).toEqual([]);
-    expect(gotrue.claimOf(userId)).toBe(other);
-    expect(gotrue.requests.some((request) => request.method === "PUT")).toBe(false);
-    expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({ result: "failed", failedPhase: "dry-run", committed: false });
-  });
-
-  it("without a Supabase user the owner is pending, and a later run binds it and sets the claim", async () => {
-    const tenantId = await newTenant();
-    const first = setup(tenantId, { mode: "apply", receiptPath: receiptPath("pending.json"), backupPath });
-    expect(await first.run()).toMatchObject({ action: "created", userId: null, tenantClaim: "no-user" });
-    expect(await members(tenantId)).toEqual([{ email: "owner@example.com", user_id: null, role: "owner" }]);
-
-    const second = setup(tenantId, { mode: "apply", receiptPath: receiptPath("bind.json"), backupPath });
-    const userId = second.gotrue.addUser("owner@example.com");
-    expect(await second.run()).toMatchObject({ action: "bound", userId, tenantClaim: "set" });
-    expect(second.gotrue.claimOf(userId)).toBe(tenantId);
+  beforeAll(async () => { tmp = await makeTempDir("zs-hosted-provision-"); });
+  afterAll(async () => { await tmp?.close(); });
+  const newTenant = async () => { const id = randomUUID();
+    await asService(sdb.db.servicePool, (tx) => tx.query("INSERT INTO tenants (tenant_id,name) VALUES ($1,'Pilot Tenant')", [id]));
+    return id; };
+  const members = (tid: string) => asService(sdb.db.servicePool, async (tx) =>
+    (await tx.query("SELECT email, user_id, role::text AS role FROM tenant_members WHERE tenant_id=$1", [tid])).rows);
+  const rc = (n: string) => join(tmp.dir, n);
+  const setup = (tid: string, mode: HostedProvisionConfig["mode"], backupFails = false) => {
+    const [gotrue, calls, logs] = [fakeGoTrue(), [] as string[], [] as string[]];
+    const cfg = parseHostedProvisionArgs(["--tenant", tid, "--email", "Owner@Example.com",
+      ...(mode.mode === "dry-run" ? ["--dry-run"] : ["--apply", "--backup", mode.backupPath, "--receipt", mode.receiptPath])], ENV);
+    const run = () => runHostedProvisionOwner(cfg, { service: sdb.db.servicePool, clock, generateId: randomUUID,
+      auth: createSupabaseAuthAdmin({ projectRef: FAKE_REF, serviceKey: cfg.serviceKey, fetch: gotrue.fetch }),
+      checkBackup: async (p) => { calls.push(`backup ${p}`);
+        if (backupFails) throw new Error("Refusing to apply: taken from project zyxwvutsrqponmlkjihg, not ZS_TARGET_REF");
+        return { sha256: "0".repeat(64), manifest: { projectRef: FAKE_REF } }; },
+      log: (l) => logs.push(l), logError: (l) => logs.push(l) });
+    return { gotrue, calls, logs, run };
+  };
+  it("covers dry-run, apply/idempotency, pending-to-bound, EEXIST, backup failure, and conflicting claim (c104ff0)", async () => {
+    const t1 = await newTenant(); const dry = setup(t1, { mode: "dry-run" }); const u1 = dry.gotrue.addUser("owner@example.com");
+    expect([await dry.run(), JSON.parse(dry.logs[0]!), await members(t1), dry.gotrue.claimOf(u1),
+      dry.gotrue.requests.every((r) => r.method === "GET"), dry.calls]).toMatchObject([
+      { action: "created", userId: u1, tenantClaim: "would-set", dryRun: true, email: "owner@example.com" },
+      { mode: "dry-run", result: "rolled back", target: { projectRef: FAKE_REF, role: "postgres" } }, [], undefined, true, []]);
+    const app = setup(t1, { mode: "apply", receiptPath: rc("applied.json"), backupPath });
+    const ua = app.gotrue.addUser("owner@example.com");
+    expect(await app.run()).toMatchObject({ action: "created", userId: ua, tenantClaim: "set", role: "owner" });
+    const text = await readFile(rc("applied.json"), "utf8");
+    expect([app.calls, await members(t1), app.gotrue.claimOf(ua), JSON.parse(text)]).toMatchObject([
+      [`backup ${backupPath}`], [{ email: "owner@example.com", user_id: ua, role: "owner" }], t1,
+      { result: "committed", committed: true, tenantClaimAfter: t1, after: { userId: ua, role: "owner" },
+        backup: { file: backupPath, sha256: "0".repeat(64) }, target: { projectRef: FAKE_REF } }]);
+    for (const s of [FAKE_SERVICE_KEY, "fake-password"]) { expect(text).not.toContain(s); expect(app.logs.join("\n")).not.toContain(s); }
+    const again = setup(t1, { mode: "apply", receiptPath: rc("again.json"), backupPath });
+    again.gotrue.users.set(ua, app.gotrue.users.get(ua)!);
+    expect([await again.run(), JSON.parse(await readFile(rc("again.json"), "utf8"))])
+      .toMatchObject([{ action: "unchanged", tenantClaim: "present" }, { result: "unchanged", committed: false }]);
+    const t2 = await newTenant(); const p = setup(t2, { mode: "apply", receiptPath: rc("pending.json"), backupPath });
+    expect([await p.run(), await members(t2)])
+      .toMatchObject([{ action: "created", userId: null, tenantClaim: "no-user" },
+        [{ email: "owner@example.com", user_id: null, role: "owner" }]]);
+    const bind = setup(t2, { mode: "apply", receiptPath: rc("bind.json"), backupPath });
+    const ub = bind.gotrue.addUser("owner@example.com");
+    expect([await bind.run(), bind.gotrue.claimOf(ub)]).toMatchObject([{ action: "bound", userId: ub, tenantClaim: "set" }, t2]);
+    const [t3, taken] = [await newTenant(), rc("taken.json")]; await writeFile(taken, "earlier\n");
+    const e1 = setup(t3, { mode: "apply", receiptPath: taken, backupPath }); e1.gotrue.addUser("owner@example.com");
+    await expect(e1.run()).rejects.toThrow(/EEXIST/);
+    expect([e1.gotrue.requests, e1.calls, await members(t3), await readFile(taken, "utf8")]).toEqual([[], [], [], "earlier\n"]);
+    const [t4, badP] = [await newTenant(), rc("bad.json")];
+    const e2 = setup(t4, { mode: "apply", receiptPath: badP, backupPath }, true); const u2 = e2.gotrue.addUser("owner@example.com");
+    await expect(e2.run()).rejects.toThrow(/taken from project/);
+    expect([await members(t4), e2.gotrue.claimOf(u2), JSON.parse(await readFile(badP, "utf8"))])
+      .toMatchObject([[], undefined, { result: "failed", failedPhase: "backup-check", committed: false }]);
+    const [t5, other, cPath] = [await newTenant(), randomUUID(), rc("conflict.json")];
+    const e3 = setup(t5, { mode: "apply", receiptPath: cPath, backupPath });
+    const u3 = e3.gotrue.addUser("owner@example.com", { tenant_id: other });
+    await expect(e3.run()).rejects.toThrow(/tenant claim already names another tenant/);
+    expect([await members(t5), e3.gotrue.claimOf(u3), e3.gotrue.requests.some((r) => r.method === "PUT"),
+      JSON.parse(await readFile(cPath, "utf8"))]).toMatchObject([[], other, false,
+      { result: "failed", failedPhase: "dry-run", committed: false }]);
   });
 });

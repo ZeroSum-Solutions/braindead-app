@@ -1,242 +1,106 @@
-// outreach-sequencer.md OS-1, OS-22, OS-23 over HTTP: each route round-trips, a missing key is 400, staff are 403, another
-// tenant's id is 404, and a tenant outside the allowlist (or an API without one) gets 404 everywhere. No Gmail is involved.
+// outreach-sequencer.md OS-1, OS-22, OS-23 over HTTP (no Gmail involved).
 import { randomUUID } from "node:crypto";
 import {
-  apiErrorBodySchema,
-  OUTREACH_ERROR_CODES,
-  outreachCampaignDetailSchema,
-  outreachCampaignListSchema,
-  outreachCampaignOutputSchema,
-  outreachMailboxListSchema,
-  outreachProspectPageSchema,
+  OUTREACH_ERROR_CODES, outreachCampaignDetailSchema, outreachCampaignListSchema,
+  outreachCampaignOutputSchema, outreachMailboxListSchema, outreachProspectPageSchema,
 } from "@zs/contracts";
-import { generateSealKeyPair, parseSealPublicKey, sealRefreshToken } from "@zs/core";
+import { generateSealKeyPair } from "@zs/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { errorOf } from "./api-test-kit.js";
 import { call, createApiHarness, signedInMember, type ApiHarness, type MemberSetup } from "./helpers.js";
-
-let h: ApiHarness;
-let staff: MemberSetup;
-/** The API's allowlist; filled once the harness knows its tenant ids. */
-const allowed: string[] = [];
-let mailboxA: string;
-let mailboxB: string;
-let unlisted: ApiHarness;
-
-const seal = parseSealPublicKey(generateSealKeyPair().publicKey);
-async function seedTenant(harness: ApiHarness, tenantId: string, address: string) {
-  const id = randomUUID();
-  await harness.fixture.service(async (tx) => {
-    await tx.query(
-      `UPDATE business_profiles SET time_zone='America/Los_Angeles', legal_name='Zero Sum Solutions LLC',
-         postal_address='{"line1":"1 Market St","city":"San Francisco","region":"CA","postalCode":"94105","country":"US"}'::jsonb WHERE tenant_id=$1`, [tenantId]);
-    await tx.query(
-      `INSERT INTO outreach_mailboxes (tenant_id,id,email,display_name,status,sealed_refresh_token,granted_scopes,daily_limit,created_at,updated_at)
-       VALUES ($1,$2,$3,'Sam Sender','active',$4,'{}',20,now(),now())`,
-      [tenantId, id, address, sealRefreshToken(seal, { tenantId, connectionId: id }, `fake-refresh-${address}`)]);
-  });
-  return id;
-}
-
+import {
+  campaignBody, CAMPAIGNS as C, createCampaign, MAILBOXES as MB, OUTREACH_PATH as P, seedOutreachMailbox,
+} from "./outreach-shared.js";
+let h: ApiHarness, unlisted: ApiHarness, staff: MemberSetup, mailboxA: string, mailboxB: string, serial = 0;
+const allowed: string[] = [], pubKey = generateSealKeyPair().publicKey;
+const api = (m: string, p: string, body?: unknown, tok = h.a.token, key: string | undefined = randomUUID(), app = h.app) =>
+  call(app, m, p, { token: tok, ...(key ? { key } : {}), ...(body === undefined ? {} : { body }) });
+const rows = (n: number) => Array.from({ length: n }, () => ({
+  email: `pat${++serial}@acme${serial}.example`, firstName: `Pat${serial}`, company: `Acme ${serial}`, industry: "Plumbing",
+}));
+type Req = readonly [string, string, unknown?];
+const checkAll = async (reqs: readonly Req[], status: number, tok: string, key?: string, app = h.app, code?: string) => {
+  for (const [m, p, b] of reqs) {
+    const r = await api(m, p, b, tok, key, app);
+    expect(r.status, `${m} ${p}`).toBe(status);
+    if (code) expect(errorOf(r).code).toBe(code);
+  }
+};
 beforeAll(async () => {
-  h = await createApiHarness({ outreach: { tenants: allowed } });
-  allowed.push(h.a.tenantId, h.b.tenantId);
+  h = await createApiHarness({ outreach: { tenants: allowed } }); allowed.push(h.a.tenantId, h.b.tenantId);
   staff = await signedInMember(h.database, h.fixture, h.a.tenantId, "staff");
-  mailboxA = await seedTenant(h, h.a.tenantId, "owner-a@zerosum-solutions.com");
-  mailboxB = await seedTenant(h, h.b.tenantId, "other@zerosum-solutions.com");
+  mailboxA = await seedOutreachMailbox(h, h.a.tenantId, "owner-a@zerosum-solutions.com", pubKey);
+  mailboxB = await seedOutreachMailbox(h, h.b.tenantId, "other@zerosum-solutions.com", pubKey);
   unlisted = await createApiHarness({ outreach: { tenants: [] } });
 });
 afterAll(async () => { await h?.close(); await unlisted?.close(); });
 
-const errorOf = (response: { body: unknown }) => apiErrorBodySchema.parse(response.body).error;
-const campaignBody = (mailboxId: string, change: Record<string, unknown> = {}) => ({
-  name: "Spring outreach",
-  steps: [
-    { subject: "Quick idea for {{company}}", body: "Hi {{first_name}}, I help {{industry}} teams.", delayBusinessDays: 0 },
-    { body: "Following up, {{first_name}}.", delayBusinessDays: 3 },
-  ],
-  window: { start: "08:00", end: "10:30" },
-  dailyCapPerMailbox: 5,
-  mailboxIds: [mailboxId],
-  ...change,
-});
-let serial = 0;
-const rows = (n: number) => Array.from({ length: n }, () => {
-  serial += 1;
-  return { email: `pat${serial}@acme${serial}.example`, firstName: `Pat${serial}`, company: `Acme ${serial}`, industry: "Plumbing" };
-});
-
-async function draft(harness = h, tenant = h.a, mailboxId = mailboxA) {
-  const response = await call(harness.app, "POST", "/v1/outreach/campaigns", { token: tenant.token, key: randomUUID(), body: campaignBody(mailboxId) });
-  expect(response.status).toBe(201);
-  return outreachCampaignOutputSchema.parse(response.body).result;
-}
-
-describe("the body limit", () => {
-  it("lets only the prospect import carry more than 64 KiB", async () => {
-    const created = await draft();
-    const pad = "x".repeat(90);
-    const many = Array.from({ length: 450 }, () => { serial += 1; return { email: `big${serial}@acme${serial}.example`, firstName: `Pat${serial}`, company: `Acme ${serial}`, industry: pad, website: `https://${pad}.example` }; });
-    const imported = await call(h.app, "POST", `/v1/outreach/campaigns/${created.id}/prospects`, { token: h.a.token, key: randomUUID(), body: { prospects: many } });
+describe("owner routes, lifecycle, roles, tenant isolation and allowlist (OS-1, OS-22)", () => {
+  it("enforces body limits, replays create, rejects unknown variable, runs lifecycle, and hides secrets", async () => {
+    const created = await createCampaign(h, mailboxA), pad = "x".repeat(90);
+    const many = Array.from({ length: 450 }, () => ({
+      email: `big${++serial}@acme${serial}.example`, firstName: `Pat${serial}`, company: `Acme ${serial}`, industry: pad,
+      website: `https://${pad}.example`,
+    }));
     expect(JSON.stringify({ prospects: many }).length).toBeGreaterThan(64 * 1024);
-    expect(imported.status).toBe(200);
-    const big = await call(h.app, "POST", "/v1/outreach/campaigns", { token: h.a.token, key: randomUUID(), body: campaignBody(mailboxA, { name: "N".repeat(70 * 1024) }) });
-    expect(big.status).toBe(413);
-  });
-});
-
-describe("the owner routes (OS-22)", () => {
-  it("creates, imports, asks for activation, takes the owner's approval, reads, pauses and stops", async () => {
-    const created = await draft();
-    expect(created).toMatchObject({ name: "Spring outreach", status: "draft", mailboxIds: [mailboxA] });
-
-    const imported = await call(h.app, "POST", `/v1/outreach/campaigns/${created.id}/prospects`, {
-      token: h.a.token, key: randomUUID(), body: { prospects: [...rows(3), { email: "not-an-email", firstName: "X", company: "Y" }] },
+    expect([(await api("POST", `${C}/${created.id}/prospects`, { prospects: many })).status,
+      (await api("POST", C, campaignBody(mailboxA, { name: "N".repeat(70 * 1024) }))).status]).toEqual([200, 413]);
+    const key = randomUUID(), first = await api("POST", C, campaignBody(mailboxA), h.a.token, key);
+    expect(await api("POST", C, campaignBody(mailboxA), h.a.token, key)).toMatchObject({ status: 201, body: first.body });
+    const bad = await api("POST", C, campaignBody(mailboxA, { steps: [{ subject: "Hi {{nope}}", body: "Hello", delayBusinessDays: 0 }] }));
+    expect([bad.status, JSON.stringify(bad.body).includes("unknown_variable")]).toEqual([400, true]);
+    const c = await createCampaign(h, mailboxA), cUrl = `${C}/${c.id}`;
+    expect(c).toMatchObject({ name: "Spring outreach", status: "draft", mailboxIds: [mailboxA] });
+    const imp = await api("POST", `${cUrl}/prospects`, {
+      prospects: [...rows(3), { email: "not-an-email", firstName: "X", company: "Y" }],
     });
-    expect(imported.status).toBe(200);
-    expect(imported.body).toMatchObject({ result: { imported: 3, excluded: 0, rejected: [{ index: 3, reason: "invalid_email" }] } });
-    for (const row of (imported.body as { result: { rejected: { reason: string }[] } }).result.rejected) expect(OUTREACH_ERROR_CODES).toContain(row.reason);
-
-    const asked = await call(h.app, "POST", `/v1/outreach/campaigns/${created.id}/activation`, { token: h.a.token, key: randomUUID() });
-    expect(asked.status).toBe(201);
-    const { approvalId } = asked.body as { approvalId: string };
-    expect((await call(h.app, "GET", `/v1/outreach/campaigns/${created.id}`, { token: h.a.token })).body).toMatchObject({ campaign: { status: "draft" } });
-
-    const approved = await call(h.app, "POST", `/v1/approvals/${approvalId}/approve`, { token: h.a.token, key: randomUUID(), body: {} });
-    expect(approved.status).toBe(200);
-
-    const detail = outreachCampaignDetailSchema.parse((await call(h.app, "GET", `/v1/outreach/campaigns/${created.id}`, { token: h.a.token })).body);
-    expect(detail.campaign.status).toBe("active");
-    expect(detail.steps).toHaveLength(2);
-    expect(Object.values(detail.prospectCounts).reduce((a, b) => a + b, 0)).toBe(3);
-
-    const list = outreachCampaignListSchema.parse((await call(h.app, "GET", "/v1/outreach/campaigns", { token: h.a.token })).body);
-    expect(list.items.map((item) => item.id)).toContain(created.id);
-
-    const first = outreachProspectPageSchema.parse((await call(h.app, "GET", `/v1/outreach/campaigns/${created.id}/prospects?limit=2`, { token: h.a.token })).body);
-    expect(first.items).toHaveLength(2);
-    expect(first.nextCursor).not.toBeNull();
-    const second = outreachProspectPageSchema.parse((await call(h.app, "GET",
-      `/v1/outreach/campaigns/${created.id}/prospects?limit=2&cursor=${encodeURIComponent(first.nextCursor!)}`, { token: h.a.token })).body);
-    expect(second.items).toHaveLength(1);
-    expect(second.nextCursor).toBeNull();
-    const filtered = outreachProspectPageSchema.parse((await call(h.app, "GET", `/v1/outreach/campaigns/${created.id}/prospects?status=pending`, { token: h.a.token })).body);
-    expect(filtered.items).toEqual([]);
-
-    const stopped = await call(h.app, "POST", `/v1/outreach/prospects/${first.items[0]!.id}/stop`, { token: h.a.token, key: randomUUID() });
-    expect(stopped.status).toBe(200);
-    expect(stopped.body).toMatchObject({ result: { status: "stopped" } });
-
-    const paused = await call(h.app, "POST", `/v1/outreach/campaigns/${created.id}/pause`, { token: h.a.token, key: randomUUID() });
-    expect(paused.status).toBe(200);
-    expect(outreachCampaignOutputSchema.parse(paused.body).result).toMatchObject({ status: "paused", pausedReason: "owner" });
-  });
-
-  it("lists mailboxes without a token, a cursor or a lease", async () => {
-    const response = await call(h.app, "GET", "/v1/outreach/mailboxes", { token: h.a.token });
-    expect(response.status).toBe(200);
-    const list = outreachMailboxListSchema.parse(response.body);
-    expect(list.items.map((item) => item.email)).toEqual(["owner-a@zerosum-solutions.com"]);
-    expect(JSON.stringify(response.body)).not.toMatch(/zsg1|sealed|history|lease/);
-  });
-
-  it("replays a create under the same key and refuses an unknown variable with a validation error", async () => {
-    const key = randomUUID();
-    const first = await call(h.app, "POST", "/v1/outreach/campaigns", { token: h.a.token, key, body: campaignBody(mailboxA) });
-    const again = await call(h.app, "POST", "/v1/outreach/campaigns", { token: h.a.token, key, body: campaignBody(mailboxA) });
-    expect(again.status).toBe(201);
-    expect(again.body).toEqual(first.body);
-    const bad = await call(h.app, "POST", "/v1/outreach/campaigns", {
-      token: h.a.token, key: randomUUID(),
-      body: campaignBody(mailboxA, { steps: [{ subject: "Hi {{nope}}", body: "Hello", delayBusinessDays: 0 }] }),
+    expect(imp).toMatchObject({
+      status: 200, body: { result: { imported: 3, excluded: 0, rejected: [{ index: 3, reason: "invalid_email" }] } },
     });
-    expect(bad.status).toBe(400);
-    expect(JSON.stringify(bad.body)).toContain("unknown_variable");
+    for (const r of (imp.body as { result: { rejected: { reason: string }[] } }).result.rejected)
+      expect(OUTREACH_ERROR_CODES).toContain(r.reason);
+    const asked = await api("POST", `${cUrl}/activation`); expect(asked.status).toBe(201);
+    expect((await api("GET", cUrl)).body).toMatchObject({ campaign: { status: "draft" } });
+    expect((await api("POST", `/v1/approvals/${(asked.body as { approvalId: string }).approvalId}/approve`, {})).status).toBe(200);
+    const det = outreachCampaignDetailSchema.parse((await api("GET", cUrl)).body);
+    expect([det.campaign.status, det.steps.length, Object.values(det.prospectCounts).reduce((a, b) => a + b, 0)]).toEqual(["active", 2, 3]);
+    expect(outreachCampaignListSchema.parse((await api("GET", C)).body).items.map((i) => i.id)).toContain(c.id);
+    const p1 = outreachProspectPageSchema.parse((await api("GET", `${cUrl}/prospects?limit=2`)).body);
+    const p2Url = `${cUrl}/prospects?limit=2&cursor=${encodeURIComponent(p1.nextCursor!)}`;
+    const p2 = outreachProspectPageSchema.parse((await api("GET", p2Url)).body);
+    expect([p1.items.length, p1.nextCursor !== null, p2.items.length, p2.nextCursor]).toEqual([2, true, 1, null]);
+    expect(outreachProspectPageSchema.parse((await api("GET", `${cUrl}/prospects?status=pending`)).body).items).toEqual([]);
+    expect(await api("POST", `${P}/prospects/${p1.items[0]!.id}/stop`))
+      .toMatchObject({ status: 200, body: { result: { status: "stopped" } } });
+    expect(outreachCampaignOutputSchema.parse((await api("POST", `${cUrl}/pause`)).body).result)
+      .toMatchObject({ status: "paused", pausedReason: "owner" });
+    const boxes = await api("GET", MB);
+    expect([boxes.status, outreachMailboxListSchema.parse(boxes.body).items.map((i) => i.email)])
+      .toEqual([200, ["owner-a@zerosum-solutions.com"]]);
+    expect(JSON.stringify(boxes.body)).not.toMatch(/zsg1|sealed|history|lease/);
   });
-});
-
-describe("the keys, the role and the tenant (OS-1, OS-22)", () => {
-  it("answers 400 to a write without an Idempotency-Key", async () => {
-    const created = await draft();
-    const prospect = (await call(h.app, "POST", `/v1/outreach/campaigns/${created.id}/prospects`, { token: h.a.token, key: randomUUID(), body: { prospects: rows(1).map((r) => ({ ...r, email: "solo@solo.example" })) } }));
-    expect(prospect.status).toBe(200);
-    const id = (outreachProspectPageSchema.parse((await call(h.app, "GET", `/v1/outreach/campaigns/${created.id}/prospects`, { token: h.a.token })).body)).items[0]!.id;
-    const writes: Array<[string, string, unknown?]> = [
-      ["/v1/outreach/campaigns", "POST", campaignBody(mailboxA)],
-      [`/v1/outreach/campaigns/${created.id}/prospects`, "POST", { prospects: rows(1) }],
-      [`/v1/outreach/campaigns/${created.id}/activation`, "POST"],
-      [`/v1/outreach/campaigns/${created.id}/pause`, "POST"],
-      [`/v1/outreach/prospects/${id}/stop`, "POST"],
+  it("enforces Idempotency-Key (400), staff (403), cross-tenant (404/400), and allowlist (404)", async () => {
+    const c = await createCampaign(h, mailboxA), cUrl = `${C}/${c.id}`;
+    await api("POST", `${cUrl}/prospects`, { prospects: rows(1) });
+    const pid = outreachProspectPageSchema.parse((await api("GET", `${cUrl}/prospects`)).body).items[0]!.id;
+    const writes: Req[] = [
+      ["POST", C, campaignBody(mailboxA)], ["POST", `${cUrl}/prospects`, { prospects: rows(1) }],
+      ["POST", `${cUrl}/activation`], ["POST", `${cUrl}/pause`], ["POST", `${P}/prospects/${pid}/stop`],
     ];
-    for (const [path, method, body] of writes) {
-      const response = await call(h.app, method, path, { token: h.a.token, ...(body === undefined ? {} : { body }) });
-      expect(response.status, path).toBe(400);
-    }
-  });
-
-  it("answers 403 to staff on every route", async () => {
-    const created = await draft();
-    const attempts: Array<[string, string, unknown?]> = [
-      ["GET", "/v1/outreach/campaigns"],
-      ["POST", "/v1/outreach/campaigns", campaignBody(mailboxA)],
-      ["GET", `/v1/outreach/campaigns/${created.id}`],
-      ["POST", `/v1/outreach/campaigns/${created.id}/prospects`, { prospects: rows(1) }],
-      ["GET", `/v1/outreach/campaigns/${created.id}/prospects`],
-      ["POST", `/v1/outreach/campaigns/${created.id}/activation`],
-      ["POST", `/v1/outreach/campaigns/${created.id}/pause`],
-      ["GET", "/v1/outreach/mailboxes"],
-    ];
-    for (const [method, path, body] of attempts) {
-      const response = await call(h.app, method, path, { token: staff.token, key: randomUUID(), ...(body === undefined ? {} : { body }) });
-      expect(response.status, `${method} ${path}`).toBe(403);
-    }
-  });
-
-  it("answers 404 for another tenant's campaign, prospect and mailbox", async () => {
-    const created = await draft();
-    await call(h.app, "POST", `/v1/outreach/campaigns/${created.id}/prospects`, { token: h.a.token, key: randomUUID(), body: { prospects: rows(1) } });
-    const prospectId = outreachProspectPageSchema.parse((await call(h.app, "GET", `/v1/outreach/campaigns/${created.id}/prospects`, { token: h.a.token })).body).items[0]!.id;
-    const calls: Array<[string, string, unknown?]> = [
-      ["GET", `/v1/outreach/campaigns/${created.id}`],
-      ["GET", `/v1/outreach/campaigns/${created.id}/prospects`],
-      ["POST", `/v1/outreach/campaigns/${created.id}/prospects`, { prospects: rows(1) }],
-      ["POST", `/v1/outreach/campaigns/${created.id}/activation`],
-      ["POST", `/v1/outreach/campaigns/${created.id}/pause`],
-      ["POST", `/v1/outreach/prospects/${prospectId}/stop`],
-    ];
-    for (const [method, path, body] of calls) {
-      const response = await call(h.app, method, path, { token: h.b.token, key: randomUUID(), ...(body === undefined ? {} : { body }) });
-      expect(response.status, `${method} ${path}`).toBe(404);
-    }
-    expect(outreachCampaignListSchema.parse((await call(h.app, "GET", "/v1/outreach/campaigns", { token: h.b.token })).body).items.map((i) => i.id)).not.toContain(created.id);
-    expect(outreachMailboxListSchema.parse((await call(h.app, "GET", "/v1/outreach/mailboxes", { token: h.b.token })).body).items.map((m) => m.id)).toEqual([mailboxB]);
-    // B cannot build a campaign on A's mailbox either.
-    const foreign = await call(h.app, "POST", "/v1/outreach/campaigns", { token: h.b.token, key: randomUUID(), body: campaignBody(mailboxA) });
-    expect(foreign.status).toBe(400);
-  });
-
-  it("answers 404 on every route for a tenant outside the allowlist", async () => {
-    const calls: Array<[string, string, unknown?]> = [
-      ["GET", "/v1/outreach/campaigns"],
-      ["POST", "/v1/outreach/campaigns", campaignBody(mailboxA)],
-      ["GET", `/v1/outreach/campaigns/${randomUUID()}`],
-      ["POST", `/v1/outreach/campaigns/${randomUUID()}/activation`],
-      ["GET", "/v1/outreach/mailboxes"],
-    ];
-    for (const [method, path, body] of calls) {
-      const response = await call(unlisted.app, method, path, { token: unlisted.a.token, key: randomUUID(), ...(body === undefined ? {} : { body }) });
-      expect(response.status, `${method} ${path}`).toBe(404);
-      expect(errorOf(response).code).toBe("NotFound");
-    }
+    await checkAll(writes, 400, h.a.token, "");
+    await checkAll([["GET", C], ["GET", cUrl], ["GET", `${cUrl}/prospects`], ["GET", MB], ...writes.slice(0, 4)], 403, staff.token);
+    await checkAll([["GET", cUrl], ["GET", `${cUrl}/prospects`], ...writes.slice(1)], 404, h.b.token);
+    expect(outreachCampaignListSchema.parse((await api("GET", C, undefined, h.b.token)).body).items.map((i) => i.id)).not.toContain(c.id);
+    expect(outreachMailboxListSchema.parse((await api("GET", MB, undefined, h.b.token)).body).items.map((m) => m.id)).toEqual([mailboxB]);
+    expect((await api("POST", C, campaignBody(mailboxA), h.b.token)).status).toBe(400);
+    await checkAll([
+      ["GET", C], ["POST", C, campaignBody(mailboxA)], ["GET", `${C}/${randomUUID()}`],
+      ["POST", `${C}/${randomUUID()}/activation`], ["GET", MB],
+    ], 404, unlisted.a.token, randomUUID(), unlisted.app, "NotFound");
     expect(await unlisted.fixture.service((tx) => tx.query("SELECT 1 FROM outreach_campaigns"))).toMatchObject({ rowCount: 0 });
   });
-
-  it("has no outreach routes while the API has no allowlist", async () => {
+  it("has no outreach routes when the API has no allowlist", async () => {
     const bare = await createApiHarness();
-    try {
-      const response = await call(bare.app, "GET", "/v1/outreach/campaigns", { token: bare.a.token });
-      expect(response.status).toBe(404);
-    } finally {
-      await bare.close();
-    }
-  });
+    try { expect((await call(bare.app, "GET", C, { token: bare.a.token })).status).toBe(404); } finally { await bare.close(); }
+  }, 30_000);
 });

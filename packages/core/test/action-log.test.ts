@@ -1,340 +1,165 @@
-// Backlog B05: the owner's redacted action log. Two-tenant denial under the runtime role, owner-only
-// access, redaction of bodies, addresses and secrets, actor kinds, approvals and keyset paging.
-import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AGENT_KINDS, NotFound, TenantDenied, actionLogPageSchema, type MemberRole } from "@zs/contracts";
-import { createTestDatabase, createTwoTenantFixture, type TestDatabase, type TwoTenantFixture } from "@zs/db/testing";
+import { AGENT_KINDS, NotFound, TenantDenied, actionLogPageSchema } from "@zs/contracts";
 import {
-  agentActorId,
-  automationActorId,
-  createSession,
-  emailFeedbackActorId,
-  enrichmentActorId,
-  imageActorId,
-  inboundSmsActorId,
-  intakeWorkerActorId,
-  outreachOperatorActorId,
-  publicIntakeActorId,
-  smsStatusActorId,
-  transcriptionActorId,
-  unsubscribeActorId,
-  voiceActorId,
-  type EdgeDependencies,
-  type Session,
+  agentActorId, automationActorId, emailFeedbackActorId, enrichmentActorId, imageActorId, inboundSmsActorId,
+  intakeWorkerActorId, outreachOperatorActorId, publicIntakeActorId, smsStatusActorId, transcriptionActorId,
+  unsubscribeActorId, voiceActorId,
 } from "../src/index.js";
 import { derivedId } from "../src/edge/ids.js";
 import { OUTCOMES, serviceActors } from "../src/actions/log.js";
+import { expectAll, openTwoTenant, uid } from "./edge-helpers.js";
 
-const START = Date.parse("2026-11-20T09:00:00.000Z");
-const clock = { now: () => new Date(START) };
-const at = (seconds: number) => new Date(START + seconds * 1000);
+const START = Date.parse("2026-11-20T09:00:00.000Z"), at = (s: number) => new Date(START + s * 1000);
+const EMAIL = "mira.rowe@haldenrowe.example", PHONE = "+15555550142", SECRET = "zs-test-token-9f3c2a7e-not-a-secret";
+const BODY = "Hi Mira, your sapphire ring is ready for pickup on Saturday.", ASSET = "7a1c3e5f-2b4d-4c6e-8a0b-9d1f3e5a7c90";
 
-const EMAIL = "mira.rowe@haldenrowe.example";
-const PHONE = "+15555550142";
-const BODY = "Hi Mira, your sapphire ring is ready for pickup on Saturday.";
-const SECRET = "zs-test-token-9f3c2a7e-not-a-secret";
+let env: Awaited<ReturnType<typeof openTwoTenant>>, ownerA: string, ownerAMember: string, staffA: string, ownerB: string;
+let sendId: string, approvalId: string, tokenId: string, contactId: string;
+let standingId: string, skippedId: string, expiredId: string, expiredApprovalId: string;
 
-const STORED_ASSET = "7a1c3e5f-2b4d-4c6e-8a0b-9d1f3e5a7c90";
-
-let database: TestDatabase;
-let fixture: TwoTenantFixture;
-let tenantA: string;
-let tenantB: string;
-let ownerA: string;
-let ownerAMember: string;
-let staffA: string;
-let ownerB: string;
-
-const deps = (): EdgeDependencies => ({ db: database.db, clock, generateId: randomUUID });
-const sessionFor = (actorId: string, tenant = tenantA): Session => createSession(deps(), { tenantId: tenant, actorId });
-
-async function addMember(tenant: string, role: MemberRole): Promise<{ userId: string; memberId: string }> {
-  const userId = randomUUID();
-  const memberId = randomUUID();
-  await fixture.service((tx) => tx.query(
-    "INSERT INTO tenant_members (tenant_id,id,email,user_id,role,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$6)",
-    [tenant, memberId, `${role}-${memberId.slice(0, 8)}@example.com`, userId, role, new Date(START)],
-  ));
-  return { userId, memberId };
-}
-
-/** One committed action, written as the service role so the test controls every column. */
-async function insertAction(tenant: string, row: {
-  actorId: string; actionType: string; targetType?: string; targetId?: string; payload?: unknown; result?: unknown;
-  approvalId?: string; createdAt: Date; id?: string;
-}): Promise<string> {
-  const id = row.id ?? randomUUID();
-  await fixture.service((tx) => tx.query(
-    `INSERT INTO actions (tenant_id,id,actor_id,action_type,target,payload,approval_reference,idempotency_key,result,created_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-    [tenant, id, row.actorId, row.actionType, JSON.stringify({ tenantId: tenant, type: row.targetType ?? "contact", id: row.targetId ?? randomUUID() }),
-      JSON.stringify(row.payload ?? {}), row.approvalId ? JSON.stringify({ tenantId: tenant, id: row.approvalId }) : null,
-      randomUUID(), JSON.stringify(row.result ?? {}), row.createdAt],
-  ));
+const ins = async (
+  t: string, actorId: string, actionType: string, s: number,
+  opts: { type?: string; payload?: unknown; result?: unknown; approvalId?: string } = {},
+) => {
+  const id = uid(), appr = opts.approvalId ? JSON.stringify({ tenantId: t, id: opts.approvalId }) : null;
+  await env.service((tx) => tx.query(
+    "INSERT INTO actions (tenant_id,id,actor_id,action_type,target,payload,approval_reference,idempotency_key,result,created_at)"
+    + " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+    [t, id, actorId, actionType, JSON.stringify({ tenantId: t, type: opts.type ?? "contact", id: uid() }),
+      JSON.stringify(opts.payload ?? {}), appr, uid(), JSON.stringify(opts.result ?? {}), at(s)]));
   return id;
-}
-
-async function insertApproval(tenant: string, decidedBy: string, expiresAt = at(86_400)): Promise<string> {
-  const id = randomUUID();
-  await fixture.service((tx) => tx.query(
-    `INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at,status,decided_by,decided_at)
-     VALUES ($1,$2,'reply.send','reply',$3,$4,$5,$6,$7,$8,'approved',$6,$7)`,
-    [tenant, id, randomUUID(), JSON.stringify({ to: EMAIL, body: BODY }), `Send to ${EMAIL}`, decidedBy, at(-60), expiresAt],
-  ));
+};
+const insAppr = async (t: string, by: string, exp = at(86_400)) => {
+  const id = uid();
+  await env.service((tx) => tx.query(
+    "INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at,"
+    + "status,decided_by,decided_at) VALUES ($1,$2,'reply.send','reply',$3,$4,$5,$6,$7,$8,'approved',$6,$7)",
+    [t, id, uid(), JSON.stringify({ to: EMAIL, body: BODY }), `Send to ${EMAIL}`, by, at(-60), exp]));
   return id;
-}
-
-let sendActionId: string;
-let approvalId: string;
-let tokenId: string;
-let contactId: string;
-let standingActionId: string;
-let skippedQueueId: string;
-let expiredActionId: string;
-let expiredApprovalId: string;
+};
 
 beforeAll(async () => {
-  database = await createTestDatabase();
-  fixture = await createTwoTenantFixture(database);
-  tenantA = fixture.a.tenantId;
-  tenantB = fixture.b.tenantId;
-  const owner = await addMember(tenantA, "owner");
-  ownerA = owner.userId;
-  ownerAMember = owner.memberId;
-  staffA = (await addMember(tenantA, "staff")).userId;
-  ownerB = (await addMember(tenantB, "owner")).userId;
-
-  // A real action through the one action path: a contact with a name, an address and a phone.
-  const saved = await sessionFor(ownerA).upsertContact({ displayName: "Mira Rowe", email: EMAIL, phone: PHONE }, randomUUID());
-  contactId = (saved.result as { contact: { id: string } }).contact.id;
-  // The same address under a new key finds that contact; its requested ID is never written.
-  clock.now = () => at(1);
-  await sessionFor(ownerA).upsertContact({ displayName: "Mira Rowe", email: EMAIL }, randomUUID());
-  clock.now = () => new Date(START);
-
-  approvalId = await insertApproval(tenantA, ownerA);
-  sendActionId = await insertAction(tenantA, {
-    actorId: agentActorId(tenantA), actionType: "reply.send", targetType: "reply", approvalId,
-    payload: { to: EMAIL, body: BODY, apiKey: SECRET }, result: { status: "queued", to: EMAIL, preview: BODY }, createdAt: at(10),
-  });
-  // A status that is not a short word is never shown: it could hold an address or text.
-  await insertAction(tenantA, {
-    actorId: publicIntakeActorId(tenantA), actionType: "intake.submit", payload: { email: EMAIL },
-    result: { status: `sent to ${EMAIL}` }, createdAt: at(20),
-  });
-  await insertAction(tenantA, { actorId: randomUUID(), actionType: "contact.upsert", result: { token: SECRET }, createdAt: at(30) });
-  tokenId = randomUUID();
-  await fixture.service((tx) => tx.query(
-    "INSERT INTO automation_tokens (tenant_id,id,name,created_by,created_at) VALUES ($1,$2,'Zap',$3,$4)", [tenantA, tokenId, ownerA, at(0)],
-  ));
-  await insertAction(tenantA, { actorId: automationActorId(tenantA, tokenId), actionType: "approval.request", createdAt: at(40) });
-  // A-15: a templated send records the standing approval it ran under on its decision; its own
-  // approval_reference is derived and has no approvals row. A skipped send names the approval in its
-  // payload but ran under none.
-  standingActionId = await insertAction(tenantA, {
-    actorId: agentActorId(tenantA, "appointment_reminder"), actionType: "agent.reminder.queue", approvalId: randomUUID(),
-    payload: { standingApprovalId: approvalId, values: { name: "Mira" } }, result: { outcome: "queued", approvalId }, createdAt: at(50),
-  });
-  skippedQueueId = await insertAction(tenantA, {
-    actorId: agentActorId(tenantA, "review_request"), actionType: "agent.review.queue", approvalId: randomUUID(),
-    payload: { standingApprovalId: approvalId }, result: { outcome: "skipped", reason: "daily_cap", approvalId: null }, createdAt: at(51),
-  });
-  // An approval past its expiry reads "expired", not "approved" (A-3).
-  expiredApprovalId = await insertApproval(tenantA, ownerA, at(-1));
-  expiredActionId = await insertAction(tenantA, {
-    actorId: ownerA, actionType: "site.release.publish", targetType: "site", approvalId: expiredApprovalId, createdAt: at(52),
-  });
-  // Handlers that name how they ended in `outcome`, and writes that changed nothing.
-  await insertAction(tenantA, { actorId: ownerA, actionType: "booking.outcome.set", targetType: "booking", result: { outcome: "no_show", changed: true }, createdAt: at(53) });
-  await insertAction(tenantA, { actorId: voiceActorId(tenantA), actionType: "voice.textback.optin", result: { outcome: "denied", messageId: null }, createdAt: at(54) });
-  await insertAction(tenantA, { actorId: ownerA, actionType: "source.observe", result: { applied: false }, createdAt: at(55) });
-  await insertAction(tenantA, { actorId: ownerA, actionType: "booking.cancel", targetType: "booking", result: { customerNotice: "already_cancelled" }, createdAt: at(56) });
-  // An upload of bytes already stored returns the stored asset; the requested ID was never written.
-  await insertAction(tenantA, {
-    actorId: ownerA, actionType: "media.asset.upload", targetType: "media_asset", targetId: randomUUID(),
-    result: { id: STORED_ASSET, sha256: "ab" }, createdAt: at(57),
-  });
-  // A status word off the allowlist is not shown, even one that looks like a code.
-  await insertAction(tenantA, {
-    actorId: smsStatusActorId(tenantA), actionType: "sms.status", result: { status: "mira_rowe_haldenrowe" }, createdAt: at(60),
-  });
-  // A notice other than "queued" means the action sent nothing.
-  await insertAction(tenantA, {
-    actorId: publicIntakeActorId(tenantA), actionType: "booking.confirmation_send", result: { notice: "no_email" }, createdAt: at(70),
-  });
-  await insertAction(tenantA, { actorId: outreachOperatorActorId(tenantA), actionType: "outreach.mailbox.connect", createdAt: at(80) });
-
-  // Tenant B's own action, with A's address in it, must never reach A's log.
-  await insertAction(tenantB, { actorId: ownerB, actionType: "contact.upsert", payload: { email: EMAIL }, createdAt: at(15) });
+  env = await openTwoTenant(START);
+  const m = await env.members();
+  ownerA = m.owner.userId; ownerAMember = m.owner.memberId; staffA = m.staff.userId; ownerB = m.ownerB.userId;
+  contactId = ((await env.session(ownerA).upsertContact({ displayName: "Mira Rowe", email: EMAIL, phone: PHONE }, uid()))
+    .result as { contact: { id: string } }).contact.id;
+  env.clk.now = at(1).getTime();
+  await env.session(ownerA).upsertContact({ displayName: "Mira Rowe", email: EMAIL }, uid());
+  env.clk.now = START;
+  approvalId = await insAppr(env.a, ownerA); expiredApprovalId = await insAppr(env.a, ownerA, at(-1)); tokenId = uid();
+  await env.service((tx) => tx.query(
+    "INSERT INTO automation_tokens (tenant_id,id,name,created_by,created_at) VALUES ($1,$2,'Zap',$3,$4)", [env.a, tokenId, ownerA, at(0)]));
+  const rows: Parameters<typeof ins>[] = [
+    [env.a, agentActorId(env.a), "reply.send", 10, { type: "reply", approvalId,
+      payload: { to: EMAIL, body: BODY, apiKey: SECRET }, result: { status: "queued", to: EMAIL, preview: BODY } }],
+    [env.a, publicIntakeActorId(env.a), "intake.submit", 20, { payload: { email: EMAIL }, result: { status: `sent to ${EMAIL}` } }],
+    [env.a, uid(), "contact.upsert", 30, { result: { token: SECRET } }],
+    [env.a, automationActorId(env.a, tokenId), "approval.request", 40],
+    [env.a, agentActorId(env.a, "appointment_reminder"), "agent.reminder.queue", 50, { approvalId: uid(),
+      payload: { standingApprovalId: approvalId, values: { name: "Mira" } }, result: { outcome: "queued", approvalId } }],
+    [env.a, agentActorId(env.a, "review_request"), "agent.review.queue", 51, { approvalId: uid(),
+      payload: { standingApprovalId: approvalId }, result: { outcome: "skipped", reason: "daily_cap", approvalId: null } }],
+    [env.a, ownerA, "site.release.publish", 52, { type: "site", approvalId: expiredApprovalId }],
+    [env.a, ownerA, "booking.outcome.set", 53, { type: "booking", result: { outcome: "no_show", changed: true } }],
+    [env.a, voiceActorId(env.a), "voice.textback.optin", 54, { result: { outcome: "denied", messageId: null } }],
+    [env.a, ownerA, "source.observe", 55, { result: { applied: false } }],
+    [env.a, ownerA, "booking.cancel", 56, { type: "booking", result: { customerNotice: "already_cancelled" } }],
+    [env.a, ownerA, "media.asset.upload", 57, { type: "media_asset", result: { id: ASSET, sha256: "ab" } }],
+    [env.a, smsStatusActorId(env.a), "sms.status", 60, { result: { status: "mira_rowe_haldenrowe" } }],
+    [env.a, publicIntakeActorId(env.a), "booking.confirmation_send", 70, { result: { notice: "no_email" } }],
+    [env.a, outreachOperatorActorId(env.a), "outreach.mailbox.connect", 80],
+  ];
+  const ids: string[] = []; for (const r of rows) ids.push(await ins(...r));
+  sendId = ids[0]!; standingId = ids[4]!; skippedId = ids[5]!; expiredId = ids[6]!;
+  await ins(env.b, ownerB, "contact.upsert", 15, { payload: { email: EMAIL } });
 });
-afterAll(async () => { await database?.close(); });
+afterAll(() => env?.close());
 
-describe("access", () => {
-  it("is for owners: staff and strangers get 403", async () => {
-    await expect(sessionFor(staffA).listActions({})).rejects.toBeInstanceOf(TenantDenied);
-    await expect(sessionFor(staffA).listActions({ limit: "500" })).rejects.toBeInstanceOf(TenantDenied);
-    await expect(sessionFor(staffA).getAction(sendActionId)).rejects.toBeInstanceOf(TenantDenied);
-    await expect(sessionFor(randomUUID()).listActions({})).rejects.toBeInstanceOf(TenantDenied);
+describe("action log", () => {
+  it("enforces owner-only, two-tenant denial (incl. RLS) and 404 on bad IDs", async () => {
+    await expectAll([
+      () => env.session(staffA).listActions({}), () => env.session(staffA).listActions({ limit: "500" }),
+      () => env.session(staffA).getAction(sendId), () => env.session(uid()).listActions({}),
+      () => env.session(ownerA, env.b).listActions({}),
+    ], TenantDenied);
+    const aIds = new Set((await env.session(ownerA).listActions({ limit: 100 })).items.map((i) => i.id));
+    const b = await env.session(ownerB, env.b).listActions({ limit: 100 });
+    expect([b.items.length, b.items.some((i) => aIds.has(i.id)),
+      (await env.runB("SELECT count(*)::int AS n FROM actions WHERE tenant_id=$1", [env.a])).rows[0]]).toEqual([1, false, { n: 0 }]);
+    await expectAll([() => env.session(ownerB, env.b).getAction(sendId),
+      () => env.session(ownerA).getAction(uid()), () => env.session(ownerA).getAction("not-an-id")], NotFound);
   });
 
-  it("never shows one tenant's actions to another (two-tenant denial under the runtime role)", async () => {
-    const a = await sessionFor(ownerA).listActions({ limit: 100 });
-    const b = await sessionFor(ownerB, tenantB).listActions({ limit: 100 });
-    const aIds = new Set(a.items.map((item) => item.id));
-    expect(b.items).toHaveLength(1);
-    expect(b.items.some((item) => aIds.has(item.id))).toBe(false);
-    // A's owner cannot open A's actions through tenant B, nor B's owner A's action by ID.
-    await expect(sessionFor(ownerA, tenantB).listActions({})).rejects.toBeInstanceOf(TenantDenied);
-    await expect(sessionFor(ownerB, tenantB).getAction(sendActionId)).rejects.toBeInstanceOf(NotFound);
-    // RLS itself, not only the WHERE clause: the runtime role under B's tenant reads none of A's rows.
-    const leaked = await fixture.b.run((tx) => tx.query("SELECT count(*)::int AS n FROM actions WHERE tenant_id=$1", [tenantA]));
-    expect(leaked.rows[0]).toEqual({ n: 0 });
-  });
-
-  it("answers 404 for an unknown or malformed ID", async () => {
-    await expect(sessionFor(ownerA).getAction(randomUUID())).rejects.toBeInstanceOf(NotFound);
-    await expect(sessionFor(ownerA).getAction("not-an-id")).rejects.toBeInstanceOf(NotFound);
-  });
-});
-
-describe("redaction", () => {
-  it("leaves out message bodies, addresses, phone numbers, names and secrets", async () => {
-    const page = await sessionFor(ownerA).listActions({ limit: 100 });
+  it("redacts sensitive values, allowlists outcomes, links approvals/targets and classifies actors", async () => {
+    const o = env.session(ownerA), page = await o.listActions({ limit: 100 }), text = JSON.stringify(page);
+    const receipt = await o.getAction(sendId);
     expect(actionLogPageSchema.parse(page)).toEqual(page);
-    const text = JSON.stringify(page);
-    for (const secret of [EMAIL, "haldenrowe", PHONE, "5550142", BODY, "sapphire", "Mira", SECRET, "zs-test-token"])
-      expect(text).not.toContain(secret);
-    const receipt = JSON.stringify(await sessionFor(ownerA).getAction(sendActionId));
-    for (const secret of [EMAIL, BODY, SECRET]) expect(receipt).not.toContain(secret);
-  });
-
-  it("takes every fixed job and record status from the contracts, and only short words", () => {
-    for (const word of ["dead_letter", "review", "blocked", "uncertain", "stopped", "bounced", "no_match"]) expect(OUTCOMES.has(word), word).toBe(true);
-    for (const word of OUTCOMES) expect(word).toMatch(/^[a-z][a-z_]{0,39}$/);
-  });
-
-  it("keeps a short status word as the outcome and drops anything else", async () => {
-    const page = await sessionFor(ownerA).listActions({ limit: 100 });
-    const byType = Object.fromEntries(page.items.map((item) => [item.actionType, item]));
-    expect(byType["reply.send"]!.outcome).toBe("queued");
-    expect(byType["intake.submit"]!.outcome).toBe("done");
-    expect(byType["sms.status"]!.outcome).toBe("done");
-    expect(byType["booking.confirmation_send"]!.outcome).toBe("skipped");
-    expect(byType["agent.review.queue"]!.outcome).toBe("skipped");
-    expect(byType["agent.reminder.queue"]!.outcome).toBe("queued");
-    expect(byType["booking.outcome.set"]!.outcome).toBe("no_show");
-    expect(byType["voice.textback.optin"]!.outcome).toBe("denied");
-    expect(byType["source.observe"]!.outcome).toBe("no_change");
-    expect(byType["booking.cancel"]!.outcome).toBe("no_change");
-  });
-
-  it("shows an approval only where an approvals row stands behind the action", async () => {
-    const page = await sessionFor(ownerA).listActions({ limit: 100 });
-    // Direct writes carry a derived approval_reference with no approvals row: no approval card.
-    const contacts = page.items.filter((item) => item.actionType === "crm.contact.create-or-find");
-    expect(contacts).toHaveLength(2);
-    for (const item of contacts) expect(item.approval).toBeNull();
-    expect(page.items.filter((item) => item.approval !== null).map((item) => item.id).sort())
-      .toEqual([sendActionId, standingActionId, expiredActionId].sort());
-    // The skipped send named a standing approval in its payload, but ran under none.
-    expect(page.items.find((item) => item.id === skippedQueueId)!.approval).toBeNull();
-    expect((await sessionFor(ownerA).getAction(expiredActionId)).approval).toEqual({ id: expiredApprovalId, status: "expired" });
-    expect(await sessionFor(ownerA).getAction(standingActionId)).toMatchObject({
+    for (const s of [EMAIL, "haldenrowe", PHONE, "5550142", BODY, "sapphire", "Mira", SECRET, "zs-test-token"]) {
+      expect(text).not.toContain(s);
+    }
+    for (const s of [EMAIL, BODY, SECRET]) expect(JSON.stringify(receipt)).not.toContain(s);
+    for (const w of ["dead_letter", "review", "blocked", "uncertain", "stopped", "bounced", "no_match"]) {
+      expect(OUTCOMES.has(w), w).toBe(true);
+    }
+    for (const w of OUTCOMES) expect(w).toMatch(/^[a-z][a-z_]{0,39}$/);
+    const byType = Object.fromEntries(page.items.map((i) => [i.actionType, i]));
+    expect(Object.fromEntries(page.items.map((i) => [i.actionType, i.outcome]))).toMatchObject({
+      "reply.send": "queued", "intake.submit": "done", "sms.status": "done", "booking.confirmation_send": "skipped",
+      "agent.review.queue": "skipped", "agent.reminder.queue": "queued", "booking.outcome.set": "no_show",
+      "voice.textback.optin": "denied", "source.observe": "no_change", "booking.cancel": "no_change",
+    });
+    expect([page.items.filter((i) => i.actionType === "crm.contact.create-or-find").map((c) => [c.target, c.approval]),
+      byType["media.asset.upload"]!.target, page.items.filter((i) => i.approval !== null).map((i) => i.id).sort(),
+      page.items.find((i) => i.id === skippedId)!.approval, (await o.getAction(expiredId)).approval]).toEqual([
+      [[{ type: "contact", id: contactId }, null], [{ type: "contact", id: contactId }, null]],
+      { type: "media_asset", id: ASSET }, [sendId, standingId, expiredId].sort(), null, { id: expiredApprovalId, status: "expired" },
+    ]);
+    expect(await o.getAction(standingId)).toMatchObject({
       approval: { id: approvalId, status: "approved" }, outcome: "queued", actor: { kind: "agent", agent: "appointment_reminder" },
     });
-  });
-
-  it("points a contact receipt at the contact that was written, also when an existing one matched", async () => {
-    const page = await sessionFor(ownerA).listActions({ limit: 100 });
-    const contacts = page.items.filter((item) => item.actionType === "crm.contact.create-or-find");
-    expect(contacts.map((item) => item.target)).toEqual([{ type: "contact", id: contactId }, { type: "contact", id: contactId }]);
-    const upload = page.items.find((item) => item.actionType === "media.asset.upload")!;
-    expect(upload.target).toEqual({ type: "media_asset", id: STORED_ASSET });
-  });
-
-  it("points each row to its source record and its approval", async () => {
-    const receipt = await sessionFor(ownerA).getAction(sendActionId);
     expect(receipt).toEqual({
-      id: sendActionId, actionType: "reply.send", actor: { kind: "agent", agent: "inquiry_followup" },
+      id: sendId, actionType: "reply.send", actor: { kind: "agent", agent: "inquiry_followup" },
       target: { type: "reply", id: expect.any(String) }, approval: { id: approvalId, status: "approved" },
       outcome: "queued", createdAt: at(10).toISOString(),
     });
-  });
-});
-
-describe("actors", () => {
-  it("names a person, an agent or a system actor", async () => {
-    const page = await sessionFor(ownerA).listActions({ limit: 100 });
-    const byType = Object.fromEntries(page.items.map((item) => [item.actionType, item.actor]));
-    // The contact the owner saved through the action path.
-    expect(page.items.find((item) => item.actionType === "crm.contact.create-or-find")).toMatchObject({
-      actionType: expect.stringContaining("contact"), actor: { kind: "person", memberId: ownerAMember, role: "owner" },
-      target: { type: "contact" },
+    expect(Object.fromEntries(page.items.map((i) => [i.actionType, i.actor]))).toMatchObject({
+      "crm.contact.create-or-find": { kind: "person", memberId: ownerAMember, role: "owner" },
+      "reply.send": { kind: "agent", agent: "inquiry_followup" }, "intake.submit": { kind: "system", name: "public_intake" },
+      "approval.request": { kind: "system", name: "automation" }, "outreach.mailbox.connect": { kind: "system", name: "outreach" },
     });
-    expect(byType["reply.send"]).toEqual({ kind: "agent", agent: "inquiry_followup" });
-    expect(byType["intake.submit"]).toEqual({ kind: "system", name: "public_intake" });
-    expect(byType["approval.request"]).toEqual({ kind: "system", name: "automation" });
-    expect(byType["outreach.mailbox.connect"]).toEqual({ kind: "system", name: "outreach" });
-    // A member who left is still a person, with no member ID.
-    expect(page.items.some((item) => item.actor.kind === "person" && item.actor.memberId === null)).toBe(true);
-  });
-
-  it("knows every service actor the code derives", async () => {
-    // Checked against the map the log uses: a renamed helper must not turn a worker into a "person".
-    const map = await fixture.service((tx) => serviceActors(tx, tenantA));
-    const systems: Array<[(tenant: string) => string, string]> = [
+    expect(page.items.some((i) => i.actor.kind === "person" && i.actor.memberId === null)).toBe(true);
+    const map = await env.service((tx) => serviceActors(tx, env.a));
+    for (const [fn, name] of [
       [publicIntakeActorId, "public_intake"], [unsubscribeActorId, "unsubscribe"], [inboundSmsActorId, "inbound_sms"],
       [smsStatusActorId, "sms_status"], [emailFeedbackActorId, "email_feedback"], [voiceActorId, "voice"],
       [enrichmentActorId, "enrichment"], [transcriptionActorId, "transcription"], [intakeWorkerActorId, "document_intake"],
-      [imageActorId, "images"], [outreachOperatorActorId, "outreach"], [(t) => derivedId(t, "outreach", "actor"), "outreach"],
-      [(t) => automationActorId(t, tokenId), "automation"],
-    ];
-    for (const [helper, name] of systems) expect(map.get(helper(tenantA))).toEqual({ kind: "system", name });
-    for (const agent of AGENT_KINDS) expect(map.get(agentActorId(tenantA, agent))).toEqual({ kind: "agent", agent });
-  });
-});
-
-describe("paging", () => {
-  it("pages newest first by cursor and stays put when new actions land", async () => {
-    const tenant = tenantB;
-    const ids: string[] = [];
-    for (let i = 0; i < 5; i += 1) ids.push(await insertAction(tenant, { actorId: ownerB, actionType: "deal.update", createdAt: at(100 + i) }));
-    const session = sessionFor(ownerB, tenant);
-    const first = await session.listActions({ limit: 2 });
-    expect(first.items.map((item) => item.id)).toEqual([ids[4], ids[3]]);
-    expect(first.nextCursor).not.toBeNull();
-    // A newer action lands between pages; the cursor still continues after ids[3].
-    await insertAction(tenant, { actorId: ownerB, actionType: "deal.update", createdAt: at(200) });
-    const second = await session.listActions({ limit: 2, cursor: first.nextCursor });
-    expect(second.items.map((item) => item.id)).toEqual([ids[2], ids[1]]);
-    const third = await session.listActions({ limit: 2, cursor: second.nextCursor });
-    // ids[0], then the B action from setup; nothing after it.
-    expect(third.items.map((item) => item.id)).toEqual([ids[0], expect.any(String)]);
-    expect(third.nextCursor).toBeNull();
+      [imageActorId, "images"], [outreachOperatorActorId, "outreach"], [(t: string) => derivedId(t, "outreach", "actor"), "outreach"],
+      [(t: string) => automationActorId(t, tokenId), "automation"],
+    ] as [(t: string) => string, string][]) expect(map.get(fn(env.a))).toEqual({ kind: "system", name });
+    for (const a of AGENT_KINDS) expect(map.get(agentActorId(env.a, a))).toEqual({ kind: "agent", agent: a });
   });
 
-  it("keeps rows with the same timestamp apart across a page boundary", async () => {
-    const tenant = tenantB;
-    const same = at(300);
-    const ids: string[] = [];
-    for (let i = 0; i < 4; i += 1) ids.push(await insertAction(tenant, { actorId: ownerB, actionType: "deal.tie", createdAt: same }));
-    const session = sessionFor(ownerB, tenant);
-    const seen: string[] = [];
+  it("pages newest first stably, keeps tied timestamps apart, and refuses bad cursors/limit", async () => {
+    const s = env.session(ownerB, env.b), ids: string[] = [], ties: string[] = [], seen: string[] = [];
+    for (let i = 0; i < 5; i += 1) ids.push(await ins(env.b, ownerB, "deal.update", 100 + i));
+    const p1 = await s.listActions({ limit: 2 });
+    await ins(env.b, ownerB, "deal.update", 200);
+    const p2 = await s.listActions({ limit: 2, cursor: p1.nextCursor }), p3 = await s.listActions({ limit: 2, cursor: p2.nextCursor });
+    expect([p1.items.map((i) => i.id), p2.items.map((i) => i.id), p3.items.map((i) => i.id), p3.nextCursor])
+      .toEqual([[ids[4], ids[3]], [ids[2], ids[1]], [ids[0], expect.any(String)], null]);
+    for (let i = 0; i < 4; i += 1) ties.push(await ins(env.b, ownerB, "deal.tie", 300));
     let cursor: string | null | undefined;
     do {
-      const next = await session.listActions({ limit: 1, ...(cursor ? { cursor } : {}) });
-      seen.push(...next.items.filter((item) => item.actionType === "deal.tie").map((item) => item.id));
-      cursor = next.items.some((item) => item.actionType === "deal.tie") ? next.nextCursor : null;
+      const n = await s.listActions({ limit: 1, ...(cursor ? { cursor } : {}) });
+      seen.push(...n.items.filter((i) => i.actionType === "deal.tie").map((i) => i.id));
+      cursor = n.items.some((i) => i.actionType === "deal.tie") ? n.nextCursor : null;
     } while (cursor);
-    expect(seen).toEqual([...ids].sort().reverse());
-  });
-
-  it("refuses another list's cursor and a bad limit", async () => {
-    const foreign = Buffer.from(JSON.stringify(["approvals.recent", "1", randomUUID()])).toString("base64url");
-    await expect(sessionFor(ownerA).listActions({ cursor: foreign })).rejects.toMatchObject({ code: "ValidationFailed" });
-    await expect(sessionFor(ownerA).listActions({ limit: "500" })).rejects.toMatchObject({ code: "ValidationFailed" });
-    // Before Postgres's first timestamp: bad input, not a server error.
-    const ancient = Buffer.from(JSON.stringify(["actions.recent", "-999999999999999999", randomUUID()])).toString("base64url");
-    await expect(sessionFor(ownerA).listActions({ cursor: ancient })).rejects.toMatchObject({ code: "ValidationFailed" });
+    expect(seen).toEqual([...ties].sort().reverse());
+    await expectAll([
+      { cursor: Buffer.from(JSON.stringify(["approvals.recent", "1", uid()])).toString("base64url") },
+      { cursor: Buffer.from(JSON.stringify(["actions.recent", "-999999999999999999", uid()])).toString("base64url") },
+      { limit: "500" },
+    ].map((q) => () => env.session(ownerA).listActions(q)), "ValidationFailed");
   });
 });

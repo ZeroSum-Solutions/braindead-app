@@ -1,118 +1,42 @@
-// In-process stand-in for an Activepieces instance's catch-webhook trigger, written in our own
-// words from how such a trigger behaves: each flow has a URL `/api/v1/webhooks/<flowId>` that
-// takes a POST and answers 200, and the flow then checks the Standard Webhooks signature with
-// the secret the owner pasted into it. It listens on 127.0.0.1 only; nothing leaves the process.
-// The signature check uses verifyResendWebhook, an implementation written apart from the
-// signer, so a mismatch between the two shows up here.
-import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+// In-process Activepieces catch-webhook stand-in (127.0.0.1 only), verified via verifyResendWebhook.
 import { verifyResendWebhook } from "../../src/index.js";
+import { readBody, replyJson, startHttpServer } from "../delivery/fakes.js";
 
-/**
- * What one request to a flow does, in script order; once the script is used up the flow accepts.
- * - accept: verify, record, answer 200;
- * - respond: answer this status without recording;
- * - drop: destroy the socket without answering;
- * - redirect: answer 307 to `location` (a receiver must never be followed there);
- * - delay: wait `delay` real milliseconds, then accept.
- */
-export type FlowBehaviour =
-  | "accept"
-  | "drop"
-  | { readonly respond: number }
-  | { readonly redirect: string }
-  | { readonly delay: number };
+export type FlowBehaviour = "accept" | "drop" | { respond: number } | { redirect: string } | { delay: number };
+type FlowEvent = { webhookId: string; type: string;
+  body: { id: string; type: string; tenantId: string; occurredAt: string; data: Record<string, unknown> } };
+type Secrets = { current: string; previous?: string };
+type FlowReq = { flowId: string; headers: Record<string, string | string[] | undefined>; raw: string };
 
-export interface FlowRequest {
-  readonly flowId: string;
-  readonly headers: IncomingHttpHeaders;
-  readonly raw: string;
-}
-export interface FlowEvent {
-  readonly webhookId: string;
-  readonly type: string;
-  readonly body: { id: string; type: string; tenantId: string; occurredAt: string; data: Record<string, unknown> };
-}
-
-export interface FakeActivepieces {
-  readonly baseUrl: string;
-  /** A flow's catch-webhook URL; the flow checks signatures with `secrets` (the pasted one, and a second during a rotation). */
-  flow(flowId: string, secrets: { current: string; previous?: string }): string;
-  setSecrets(flowId: string, secrets: { current: string; previous?: string }): void;
-  queue(flowId: string, ...behaviours: FlowBehaviour[]): void;
-  /** Every request a flow got, repeats and refusals included. */
-  readonly received: readonly FlowRequest[];
-  /** Events a flow accepted, once per webhook-id, as a receiver that drops repeats would. */
-  events(flowId: string): readonly FlowEvent[];
-  /** Requests whose signature no secret of the flow matched (answered 401). */
-  readonly unsigned: readonly FlowRequest[];
-  close(): Promise<void>;
-}
-
-export async function startFakeActivepieces(clock: { now(): Date }): Promise<FakeActivepieces> {
-  const flows = new Map<string, { secrets: { current: string; previous?: string }; script: FlowBehaviour[]; seen: Map<string, FlowEvent> }>();
-  const received: FlowRequest[] = [];
-  const unsigned: FlowRequest[] = [];
-
-  const readBody = (req: IncomingMessage) => new Promise<string>((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
-  });
-
-  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    const match = /^\/api\/v1\/webhooks\/([A-Za-z0-9_-]+)$/.exec(req.url ?? "");
-    const raw = await readBody(req);
+export async function startFakeActivepieces(clock: { now(): Date }) {
+  const flows = new Map<string, { secrets: Secrets; script: FlowBehaviour[]; seen: Map<string, FlowEvent> }>();
+  const [received, unsigned] = [[] as FlowReq[], [] as FlowReq[]];
+  const http = await startHttpServer(async (req, res) => {
+    const match = /^\/api\/v1\/webhooks\/([A-Za-z0-9_-]+)$/.exec(req.url ?? ""), raw = await readBody(req);
     const flow = match ? flows.get(match[1]!) : undefined;
-    if (!match || !flow || req.method !== "POST") {
-      res.writeHead(404, { "content-type": "application/json" }).end('{"message":"flow not found"}');
-      return;
-    }
-    const request: FlowRequest = { flowId: match[1]!, headers: req.headers, raw };
-    received.push(request);
-    const behaviour = flow.script.shift() ?? "accept";
-    if (behaviour === "drop") return void req.socket.destroy();
-    if (typeof behaviour === "object" && "respond" in behaviour) return void res.writeHead(behaviour.respond).end();
-    if (typeof behaviour === "object" && "redirect" in behaviour)
-      return void res.writeHead(307, { location: behaviour.redirect }).end();
-    if (typeof behaviour === "object" && "delay" in behaviour) await new Promise((resolve) => setTimeout(resolve, behaviour.delay));
-    const header = (name: string) => {
-      const value = req.headers[name];
-      return Array.isArray(value) ? value[0] : value;
-    };
-    const verified = verifyResendWebhook({
-      secrets: flow.secrets,
-      headers: { id: header("webhook-id"), timestamp: header("webhook-timestamp"), signature: header("webhook-signature") },
-      body: Buffer.from(raw),
-      now: clock.now(),
-    });
-    if (!verified.ok) {
-      unsigned.push(request);
-      return void res.writeHead(401).end();
-    }
-    const body = verified.payload as FlowEvent["body"];
-    if (!flow.seen.has(verified.id)) flow.seen.set(verified.id, { webhookId: verified.id, type: body.type, body });
-    res.writeHead(200, { "content-type": "application/json" }).end("{}");
+    if (!match || !flow || req.method !== "POST") return replyJson(res, 404, { message: "flow not found" });
+    const r: FlowReq = { flowId: match[1]!, headers: req.headers, raw }; received.push(r);
+    const b = flow.script.shift() ?? "accept";
+    if (b === "drop") return void req.socket.destroy();
+    if (typeof b === "object" && "respond" in b) return void res.writeHead(b.respond).end();
+    if (typeof b === "object" && "redirect" in b) return void res.writeHead(307, { location: b.redirect }).end();
+    if (typeof b === "object" && "delay" in b) await new Promise((done) => setTimeout(done, b.delay));
+    const hdr = (n: string) => { const v = req.headers[n]; return Array.isArray(v) ? v[0] : v; };
+    const v = verifyResendWebhook({ secrets: flow.secrets, now: clock.now(), body: Buffer.from(raw),
+      headers: { id: hdr("webhook-id"), timestamp: hdr("webhook-timestamp"), signature: hdr("webhook-signature") } });
+    if (!v.ok) { unsigned.push(r); return void res.writeHead(401).end(); }
+    const body = v.payload as FlowEvent["body"];
+    if (!flow.seen.has(v.id)) flow.seen.set(v.id, { webhookId: v.id, type: body.type, body });
+    replyJson(res, 200, {});
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${port}`;
-
   return {
-    baseUrl,
-    flow(flowId, secrets) {
-      flows.set(flowId, { secrets, script: [], seen: new Map() });
-      return `${baseUrl}/api/v1/webhooks/${flowId}`;
+    baseUrl: http.url, received: received as readonly FlowReq[], unsigned: unsigned as readonly FlowReq[],
+    flow: (id: string, secrets: Secrets) => {
+      flows.set(id, { secrets, script: [], seen: new Map() }); return `${http.url}/api/v1/webhooks/${id}`;
     },
-    setSecrets(flowId, secrets) { flows.get(flowId)!.secrets = secrets; },
-    queue(flowId, ...behaviours) { flows.get(flowId)!.script.push(...behaviours); },
-    received,
-    unsigned,
-    events: (flowId) => [...(flows.get(flowId)?.seen.values() ?? [])],
-    close: () => new Promise<void>((resolve) => {
-      server.closeAllConnections();
-      server.close(() => resolve());
-    }),
+    setSecrets: (id: string, secrets: Secrets) => { flows.get(id)!.secrets = secrets; },
+    queue: (id: string, ...items: FlowBehaviour[]) => { flows.get(id)!.script.push(...items); },
+    events: (id: string) => [...(flows.get(id)?.seen.values() ?? [])], close: http.close,
   };
 }
+export type FakeActivepieces = Awaited<ReturnType<typeof startFakeActivepieces>>;

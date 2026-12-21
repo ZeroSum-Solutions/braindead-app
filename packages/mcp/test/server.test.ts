@@ -2,793 +2,431 @@ import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { SignJWT } from "jose";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as S from "@zs/contracts";
+import { createTestDatabase, createTwoTenantFixture, endAuthSession, type TestDatabase, type TwoTenantFixture } from "@zs/db/testing";
 import {
-  apiErrorBodySchema,
-  approvalOutputSchema,
-  approvalPageSchema,
-  approvalRecordSchema,
-  bookingPageSchema,
-  followUpRunPageSchema,
-  followUpStatusOutputSchema,
-  followUpStatusSchema,
-  homeResultsSchema,
-  MESSAGE_SEND_REQUESTED,
-  replyOutputSchema,
-  setDealDetailsOutputSchema,
-  threadDetailSchema,
-  threadPageSchema,
-  contactPageSchema,
-  contactRecordSchema,
-  cancelBookingOutputSchema,
-  createBookingOutputSchema,
-  createDealOutputSchema,
-  createOrFindContactOutputSchema,
-  dealPageSchema,
-  moveDealStageOutputSchema,
-  observeSourceOutputSchema,
-  pipelineSummarySchema,
-  stageOutputSchema,
-  resourceSummarySchema,
-  setBookingOutcomeOutputSchema,
-  slotsResponseSchema,
-  sourceListSchema,
-} from "@zs/contracts";
-import {
-  createTestDatabase,
-  createTwoTenantFixture,
-  endAuthSession,
-  startAuthSession,
-  upsertAuthUser,
-  type TestDatabase,
-  type TwoTenantFixture,
-} from "@zs/db/testing";
-import { createHs256Verifier, createLocalStubSessionCheck, createSession, generateSealKeyPair, parseSealPublicKey, sealRefreshToken, type TokenVerifier } from "@zs/core";
+  createHs256Verifier, createLocalStubSessionCheck, createSession, generateSealKeyPair, parseSealPublicKey, sealRefreshToken,
+} from "@zs/core";
 import { createMcpServer, type AccessTokenSource } from "../src/server.js";
+import { signedInMember, signToken } from "./auth.js";
 
-const NOW = "2026-10-19T08:00:00.000Z";
-/** Synthetic HS256 key, built at runtime so secret scanners do not flag a literal. */
-const SECRET = ["mcp", "test", "secret", "x".repeat(32)].join("-");
-const clock = { now: () => new Date(NOW) };
-let database: TestDatabase;
-/** The member `client` acts as, for owner steps no MCP tool offers (approvals.md A-6). */
-let ownerId: string;
-let fixture: TwoTenantFixture;
-let client: Client;
-let other: Client;
-const tenant = { resourceId: randomUUID(), pipelineId: randomUUID(), stages: [randomUUID(), randomUUID()] as const };
+const NOW = "2026-10-19T08:00:00.000Z", SECRET = ["mcp", "test", "secret", "x".repeat(32)].join("-");
+const clock = { now: () => new Date(NOW) }, at = (hm: string, day = "2026-10-19") => `${day}T${hm}:00.000Z`;
+const T = { r: randomUUID(), p: randomUUID(), s: [randomUUID(), randomUUID()] as const };
+type Args = Record<string, unknown>;
+type Parse<R> = { parse(v: unknown): R };
 
-interface Member {
-  tenantId: string;
-  actorId: string;
-  sessionId: string;
-  memberId: string;
-  token: string;
-}
-
-/** A Supabase-shaped access token, as Supabase Auth issues it (one hour by default). */
-async function sign(
-  member: Pick<Member, "tenantId" | "actorId" | "sessionId">,
-  { secret = SECRET, at = clock, ttlSeconds = 3600 }: { secret?: string; at?: { now(): Date }; ttlSeconds?: number } = {},
-): Promise<string> {
-  const issuedAt = Math.floor(at.now().getTime() / 1000);
-  return new SignJWT({ role: "authenticated", session_id: member.sessionId, app_metadata: { tenant_id: member.tenantId } })
-    .setProtectedHeader({ alg: "HS256", typ: "JWT" })
-    .setSubject(member.actorId)
-    .setAudience("authenticated")
-    .setIssuedAt(issuedAt)
-    .setExpirationTime(issuedAt + ttlSeconds)
-    .sign(new TextEncoder().encode(secret));
-}
-
-/** An auth user with a live session and, unless role is null, a membership row; plus their token. */
-async function signedInMember(tenantId: string, role: "owner" | "staff" | null): Promise<Member> {
-  const memberId = randomUUID();
-  const email = `${role ?? "outsider"}-${memberId.slice(0, 8)}@example.com`;
-  const actorId = await upsertAuthUser(database.pool, { email, appMetadata: { tenant_id: tenantId } });
-  const sessionId = await startAuthSession(database.pool, actorId);
-  if (role)
-    await fixture.service((tx) => tx.query(
-      "INSERT INTO tenant_members (tenant_id,id,email,user_id,role,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$6)",
-      [tenantId, memberId, email, actorId, role, NOW],
-    ));
-  const member = { tenantId, actorId, sessionId, memberId };
-  return { ...member, token: await sign(member) };
-}
-
-/** A server acting with `accessToken`, verified like the API does, over an in-memory transport. */
-async function serve(
-  accessToken: AccessTokenSource,
-  { at = clock, verifier = createHs256Verifier(SECRET, { clock: at }), outreach }: { at?: { now(): Date }; verifier?: TokenVerifier; outreach?: { tenants: readonly string[] } } = {},
-): Promise<Client> {
+let db: TestDatabase, fx: TwoTenantFixture, TA: string, TB: string, ownerId: string, c: Client, o: Client;
+const mem = (tid: string, role: "owner" | "staff" | null = "owner", now = clock.now(), ttl = 3600) =>
+  signedInMember(db, fx, tid, role, SECRET, now, ttl);
+const q = <R extends Record<string, unknown> = Record<string, unknown>>(sql: string, p: unknown[] = []) =>
+  fx.service((tx) => tx.query<R>(sql, p));
+const actionsOf = (tid: string, aid: string) =>
+  q<{ action_type: string }>("SELECT action_type FROM actions WHERE tenant_id=$1 AND actor_id=$2 ORDER BY action_type", [tid, aid])
+    .then((r) => r.rows.map((x) => x.action_type));
+async function serve(accessToken: AccessTokenSource, opt: { at?: { now(): Date }; outreach?: { tenants: readonly string[] } } = {}) {
+  const clk = opt.at ?? clock;
   const server = createMcpServer({
-    db: database.db, clock: at, generateId: randomUUID, verifier, sessionCheck: createLocalStubSessionCheck(database.db, at), accessToken,
-    ...(outreach ? { outreach } : {}),
+    db: db.db, clock: clk, generateId: randomUUID, verifier: createHs256Verifier(SECRET, { clock: clk }),
+    sessionCheck: createLocalStubSessionCheck(db.db, clk), accessToken, ...(opt.outreach ? { outreach: opt.outreach } : {}),
   });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const connected = new Client({ name: "test", version: "0.0.0" });
-  await Promise.all([server.connect(serverTransport), connected.connect(clientTransport)]);
-  return connected;
+  const [ct, st] = InMemoryTransport.createLinkedPair(), cli = new Client({ name: "test", version: "0.0.0" });
+  await Promise.all([server.connect(st), cli.connect(ct)]);
+  return cli;
 }
-
-/** A signed-in member of the tenant and a server acting with their token. */
-async function connect(tenantId: string, role: "owner" | "staff" | null = "owner"): Promise<Client> {
-  return serve((await signedInMember(tenantId, role)).token);
+const connect = async (tid: string, role: "owner" | "staff" | null = "owner") => serve((await mem(tid, role)).token);
+const use = async <R>(cli: Client, fn: (t: Client) => Promise<R>) => { try { return await fn(cli); } finally { await cli.close(); } };
+const k = (idempotencyKey: string, a: Args = {}): Args => ({ idempotencyKey, ...a });
+async function call(t: Client, name: string, args: Args = {}) {
+  const raw = await t.callTool({ name, arguments: args }) as CallToolResult;
+  const value = JSON.parse(raw.content[0]?.type === "text" ? raw.content[0].text : "null") as unknown;
+  expect(raw.structuredContent).toEqual(value);
+  return { isError: raw.isError === true, value };
 }
+async function ok<R = unknown>(t: Client, name: string, args: Args = {}, schema?: Parse<R>): Promise<R> {
+  const r = await call(t, name, args);
+  expect(r.isError, JSON.stringify(r.value)).toBe(false);
+  return (schema ? schema.parse(r.value) : r.value) as R;
+}
+async function err(t: Client, name: string, args: Args = {}) {
+  const r = await call(t, name, args);
+  expect(r.isError).toBe(true);
+  return S.apiErrorBodySchema.parse(r.value).error;
+}
+const ecode = async (t: Client, name: string, args: Args = {}) => (await err(t, name, args)).code;
+const list = async (t: Client, name: string, args: Args = {}) => ((await ok(t, name, args)) as { items: unknown[] }).items;
+const book = (key: string, hm: string) => k(key, { resourceId: T.r, startsAt: at(hm) });
 
 beforeAll(async () => {
-  database = await createTestDatabase();
-  fixture = await createTwoTenantFixture(database);
-  await fixture.service(async (tx) => {
-    await tx.query(
-      `INSERT INTO booking_resources (tenant_id,id,name,time_zone,weekly,overrides,slot_length_minutes,slot_step_minutes,
-         buffer_before_minutes,buffer_after_minutes,minimum_notice_minutes,booking_horizon_minutes)
-       VALUES ($1,$2,'Showroom','UTC',$3::jsonb,'[]'::jsonb,60,60,0,0,0,20160)`,
-      [fixture.a.tenantId, tenant.resourceId, JSON.stringify([{ weekday: 1, windows: [{ startMinute: 540, endMinute: 1020 }] }])],
-    );
-    await tx.query("INSERT INTO crm_pipelines (tenant_id,id,name) VALUES ($1,$2,'Sales')", [fixture.a.tenantId, tenant.pipelineId]);
-    await tx.query(
-      `INSERT INTO crm_stages (tenant_id,id,pipeline_id,name,position,outcome)
-       VALUES ($1,$2,$3,'New',0,'open'),($1,$4,$3,'Won',1,'won')`,
-      [fixture.a.tenantId, tenant.stages[0], tenant.pipelineId, tenant.stages[1]],
-    );
+  db = await createTestDatabase();
+  fx = await createTwoTenantFixture(db);
+  TA = fx.a.tenantId; TB = fx.b.tenantId;
+  await fx.service(async (tx) => {
+    await tx.query("INSERT INTO booking_resources (tenant_id,id,name,time_zone,weekly,overrides,slot_length_minutes," +
+      "slot_step_minutes,buffer_before_minutes,buffer_after_minutes,minimum_notice_minutes,booking_horizon_minutes) " +
+      "VALUES ($1,$2,'Showroom','UTC',$3::jsonb,'[]'::jsonb,60,60,0,0,0,20160)",
+    [TA, T.r, JSON.stringify([{ weekday: 1, windows: [{ startMinute: 540, endMinute: 1020 }] }])]);
+    await tx.query("INSERT INTO crm_pipelines (tenant_id,id,name) VALUES ($1,$2,'Sales')", [TA, T.p]);
+    await tx.query("INSERT INTO crm_stages (tenant_id,id,pipeline_id,name,position,outcome) " +
+      "VALUES ($1,$2,$3,'New',0,'open'),($1,$4,$3,'Won',1,'won')", [TA, T.s[0], T.p, T.s[1]]);
   });
-  const owner = await signedInMember(fixture.a.tenantId, "owner");
+  const owner = await mem(TA, "owner");
   ownerId = owner.actorId;
-  client = await serve(owner.token);
-  other = await connect(fixture.b.tenantId);
+  [c, o] = await Promise.all([serve(owner.token), connect(TB)]);
 });
-afterAll(async () => {
-  await Promise.all([client?.close(), other?.close()]);
-  await database?.close();
-});
-
-async function callTool(target: Client, name: string, args: Record<string, unknown> = {}) {
-  const response = await target.callTool({ name, arguments: args }) as CallToolResult;
-  const text = response.content[0]?.type === "text" ? response.content[0].text : "null";
-  const value = JSON.parse(text) as unknown;
-  // Success and error alike carry one object, as JSON text and as structuredContent.
-  expect(response.structuredContent).toEqual(value);
-  return { isError: response.isError === true, value, raw: response };
-}
+afterAll(async () => { await Promise.all([c?.close(), o?.close()]); await db?.close(); });
 
 describe("MCP tools over an in-memory transport", () => {
-  let contactId = "";
-  let dealId = "";
+  let cid = "", did = "";
 
-  it("lists every write and read tool", async () => {
-    const names = (await client.listTools()).tools.map((tool) => tool.name).sort();
+  it("lists every tool and omits owner-only and decision tools (G-11)", async () => {
+    const names = (await c.listTools()).tools.map((t) => t.name).sort();
     expect(names).toEqual([
-      "archive_stage", "cancel_booking", "create_booking", "create_deal", "create_stage", "discard_reply", "draft_reply", "find_slots", "get_approval", "get_contact",
-      "get_followup_agent", "get_followup_run", "get_thread", "home_results", "list_approvals", "list_bookings", "list_contacts",
-      "list_deals", "list_followup_runs", "list_pipelines", "list_resources", "list_sources", "list_threads", "move_deal_stage",
-      "observe_source", "rename_stage", "reorder_stages", "request_approval", "restore_stage", "set_booking_outcome", "set_deal_details", "stop_followup_agent", "upsert_contact",
+      "archive_stage", "cancel_booking", "create_booking", "create_deal", "create_stage", "discard_reply", "draft_reply",
+      "find_slots", "get_approval", "get_contact", "get_followup_agent", "get_followup_run", "get_thread", "home_results",
+      "list_approvals", "list_bookings", "list_contacts", "list_deals", "list_followup_runs", "list_pipelines", "list_resources",
+      "list_sources", "list_threads", "move_deal_stage", "observe_source", "rename_stage", "reorder_stages", "request_approval",
+      "restore_stage", "set_booking_outcome", "set_deal_details", "stop_followup_agent", "upsert_contact",
     ]);
-    // Only an owner turns the agent on, resumes it or runs it (agents.md G-11).
-    expect(names.filter((name) => /resume|settings|run_followup/.test(name))).toEqual([]);
-    // Deciding stays with the owner in the dashboard or API: an agent cannot approve its own proposal.
-    expect(names.filter((name) => /approve|reject|revoke/.test(name))).toEqual([]);
+    expect(names.filter((n) => /resume|settings|run_followup|approve|reject|revoke/.test(n))).toEqual([]);
   });
 
-  it("upsert_contact creates, then matches by email", async () => {
-    const first = await callTool(client, "upsert_contact", { idempotencyKey: "c-1", displayName: "Maren", email: "maren@example.com" });
-    const again = await callTool(client, "upsert_contact", { idempotencyKey: "c-2", email: "MAREN@example.com" });
-    const created = createOrFindContactOutputSchema.parse(first.value).result;
-    expect(created.created).toBe(true);
-    expect(createOrFindContactOutputSchema.parse(again.value).result).toMatchObject({ created: false, contact: { id: created.contact.id } });
-    contactId = created.contact.id;
-  });
-
-  it("create_deal and move_deal_stage go through the action path", async () => {
-    const created = createDealOutputSchema.parse((await callTool(client, "create_deal", {
-      idempotencyKey: "d-1", contactId, pipelineId: tenant.pipelineId, stageId: tenant.stages[0], title: "Ring",
-    })).value).result;
-    dealId = created.id;
-    const moved = await callTool(client, "move_deal_stage", {
-      idempotencyKey: "m-1", dealId, pipelineId: tenant.pipelineId, stageId: tenant.stages[1], expectedRevision: 1,
-    });
-    expect(moveDealStageOutputSchema.parse(moved.value).result).toMatchObject({ stageId: tenant.stages[1], revision: 2 });
-    const stale = await callTool(client, "move_deal_stage", {
-      idempotencyKey: "m-2", dealId, pipelineId: tenant.pipelineId, stageId: tenant.stages[0], expectedRevision: 1,
-    });
-    expect(stale.isError).toBe(true);
-    expect(apiErrorBodySchema.parse(stale.value).error).toMatchObject({ code: "Conflict", details: { reason: "stale_revision" } });
-  });
-
-  it("find_slots and create_booking; a replayed key returns the same booking", async () => {
-    const slots = slotsResponseSchema.parse((await callTool(client, "find_slots", {
-      resourceId: tenant.resourceId, from: "2026-10-19T09:00:00.000Z", to: "2026-10-19T12:00:00.000Z",
-    })).value);
-    expect(slots.slots.map((slot) => slot.startsAt)).toEqual([
-      "2026-10-19T09:00:00.000Z", "2026-10-19T10:00:00.000Z", "2026-10-19T11:00:00.000Z",
-    ]);
-    const args = { idempotencyKey: "b-1", resourceId: tenant.resourceId, startsAt: "2026-10-19T09:00:00.000Z" };
-    const first = await callTool(client, "create_booking", args);
-    const replay = await callTool(client, "create_booking", args);
-    expect(createBookingOutputSchema.parse(first.value).result.status).toBe("confirmed");
-    expect(replay.value).toEqual(first.value);
-    const taken = await callTool(client, "create_booking", { ...args, idempotencyKey: "b-2" });
-    expect(apiErrorBodySchema.parse(taken.value).error.code).toBe("Conflict");
-  });
-
-  it("list tools return only the configured tenant's rows", async () => {
-    const contacts = contactPageSchema.parse((await callTool(client, "list_contacts", { limit: 10 })).value);
-    const deals = dealPageSchema.parse((await callTool(client, "list_deals")).value);
-    const bookings = bookingPageSchema.parse((await callTool(client, "list_bookings")).value);
-    expect(contacts.items.map((item) => item.id)).toEqual([contactId]);
-    expect(deals.items.map((item) => item.id)).toEqual([dealId]);
-    expect(bookings.items).toHaveLength(1);
-    const pipelines = ((await callTool(client, "list_pipelines")).value as { items: unknown[] }).items;
-    expect(pipelines.map((item) => pipelineSummarySchema.parse(item))).toEqual([{ id: tenant.pipelineId, name: "Sales", stages: [
-      { id: tenant.stages[0], name: "New", position: 0, outcome: "open" }, { id: tenant.stages[1], name: "Won", position: 1, outcome: "won" },
-    ], archivedStages: [] }]);
-    const resources = ((await callTool(client, "list_resources")).value as { items: unknown[] }).items;
-    expect(resources.map((item) => resourceSummarySchema.parse(item))).toEqual([
-      { id: tenant.resourceId, name: "Showroom", timeZone: "UTC", slotLengthMinutes: 60 },
-    ]);
-    for (const tool of ["list_contacts", "list_deals", "list_bookings", "list_pipelines", "list_resources"])
-      expect(((await callTool(other, tool)).value as { items: unknown[] }).items).toEqual([]);
-  });
-
-  it("get_contact and the read filters answer from SQL, for this tenant only", async () => {
-    const one = await callTool(client, "get_contact", { contactId });
-    expect(contactRecordSchema.parse(one.value)).toMatchObject({ id: contactId, displayName: "Maren" });
-    const hidden = await callTool(other, "get_contact", { contactId });
-    expect(apiErrorBodySchema.parse(hidden.value).error.code).toBe("NotFound");
-    const search = (args: Record<string, unknown>) => callTool(client, "list_contacts", args)
-      .then((response) => contactPageSchema.parse(response.value).items.map((item) => item.id));
-    expect(await search({ search: "AREN" })).toEqual([contactId]);
-    expect(await search({ search: "nobody" })).toEqual([]);
-    expect(await search({ ids: contactId, sort: "name" })).toEqual([contactId]);
-    const deals = dealPageSchema.parse((await callTool(client, "list_deals", { contactId })).value);
-    expect(deals.items).toEqual([{
-      id: dealId, tenantId: fixture.a.tenantId, contactId, pipelineId: tenant.pipelineId, stageId: tenant.stages[1], title: "Ring",
-      revision: 2, createdAt: NOW, updatedAt: NOW, value: null, leadSource: null, wonAt: NOW,
-    }]);
-    const range = (from: string, to: string) => callTool(client, "list_bookings", { from, to })
-      .then((response) => bookingPageSchema.parse(response.value).items.length);
-    expect(await range("2026-10-19T09:30:00.000Z", "2026-10-19T09:31:00.000Z")).toBe(1);
-    expect(await range("2026-10-19T10:00:00.000Z", "2026-10-20T00:00:00.000Z")).toBe(0);
-  });
-
-  it("request_approval creates a pending approval as the token's member; list_approvals and get_approval read it", async () => {
-    const staff = await signedInMember(fixture.a.tenantId, "staff");
-    const mcp = await serve(staff.token);
-    try {
-      const bookingId = randomUUID();
-      const action = {
-        actionType: "booking.create", target: { type: "booking", id: bookingId },
-        payload: { bookingId, resourceId: tenant.resourceId, startsAt: "2026-10-19T13:00:00.000Z" },
-      };
-      const args = { idempotencyKey: "ap-1", action, summary: "Book the showroom at 13:00" };
-      const requested = await callTool(mcp, "request_approval", args);
-      expect(requested.isError, JSON.stringify(requested.value)).toBe(false);
-      const approval = approvalOutputSchema.parse(requested.value).result;
-      expect(approval).toMatchObject({
-        tenantId: fixture.a.tenantId, actionType: "booking.create", target: { tenantId: fixture.a.tenantId, ...action.target },
-        payload: action.payload, summary: args.summary, status: "pending", standing: "pending", requestedBy: staff.actorId,
-        decidedBy: null, executedActionId: null,
-      });
-      // Seven days by default; nothing was booked.
-      expect(approval.expiresAt).toBe("2026-10-26T08:00:00.000Z");
-      expect((await callTool(mcp, "request_approval", args)).value).toEqual(requested.value);
-      expect(bookingPageSchema.parse((await callTool(client, "list_bookings", { from: "2026-10-19T13:00:00.000Z", to: "2026-10-19T14:00:00.000Z" })).value).items).toEqual([]);
-
-      const mine = approvalPageSchema.parse((await callTool(mcp, "list_approvals", { status: "pending" })).value);
-      expect(mine.items.map((item) => item.id)).toEqual([approval.id]);
-      const owners = approvalPageSchema.parse((await callTool(client, "list_approvals")).value);
-      expect(owners.items.map((item) => item.id)).toContain(approval.id);
-      expect(approvalRecordSchema.parse((await callTool(mcp, "get_approval", { approvalId: approval.id })).value)).toEqual(approval);
-
-      expect(approvalPageSchema.parse((await callTool(other, "list_approvals")).value).items).toEqual([]);
-      expect(apiErrorBodySchema.parse((await callTool(other, "get_approval", { approvalId: approval.id })).value).error.code).toBe("NotFound");
-      const rows = await fixture.service((tx) => tx.query<{ action_type: string }>(
-        "SELECT action_type FROM actions WHERE tenant_id=$1 AND actor_id=$2", [staff.tenantId, staff.actorId],
-      ));
-      expect(rows.rows.map((row) => row.action_type)).toEqual(["approval.request"]);
-      // approvals.md A-7: the run key approval:<id> is the server's, never a tool's.
-      const reserved = await callTool(mcp, "upsert_contact", { idempotencyKey: `approval:${approval.id}`, displayName: "Ada" });
-      expect(reserved.isError).toBe(true);
-    } finally {
-      await mcp.close();
+  it("upsert_contact, create_deal, move_deal_stage, bookings, lists, and SQL read filters", async () => {
+    const c1 = (await ok(c, "upsert_contact", k("c-1", { displayName: "Maren", email: "maren@example.com" }),
+      S.createOrFindContactOutputSchema)).result;
+    const c2 = (await ok(c, "upsert_contact", k("c-2", { email: "MAREN@example.com" }), S.createOrFindContactOutputSchema)).result;
+    expect(c1.created).toBe(true);
+    expect(c2).toMatchObject({ created: false, contact: { id: c1.contact.id } });
+    cid = c1.contact.id;
+    did = (await ok(c, "create_deal", k("d-1", { contactId: cid, pipelineId: T.p, stageId: T.s[0], title: "Ring" }),
+      S.createDealOutputSchema)).result.id;
+    const mv = (key: string, stageId: string, rev: number) => k(key, { dealId: did, pipelineId: T.p, stageId, expectedRevision: rev });
+    expect((await ok(c, "move_deal_stage", mv("m-1", T.s[1], 1), S.moveDealStageOutputSchema)).result)
+      .toMatchObject({ stageId: T.s[1], revision: 2 });
+    expect(await err(c, "move_deal_stage", mv("m-2", T.s[0], 1)))
+      .toMatchObject({ code: "Conflict", details: { reason: "stale_revision" } });
+    const slots = await ok(c, "find_slots", { resourceId: T.r, from: at("09:00"), to: at("12:00") }, S.slotsResponseSchema);
+    expect(slots.slots.map((s) => s.startsAt)).toEqual([at("09:00"), at("10:00"), at("11:00")]);
+    const b1 = await ok(c, "create_booking", book("b-1", "09:00"), S.createBookingOutputSchema);
+    expect([b1.result.status, await ok(c, "create_booking", book("b-1", "09:00"))]).toEqual(["confirmed", b1]);
+    expect(await ecode(c, "create_booking", book("b-2", "09:00"))).toBe("Conflict");
+    expect([(await ok(c, "list_contacts", { limit: 10 }, S.contactPageSchema)).items.map((i) => i.id),
+      (await ok(c, "list_deals", {}, S.dealPageSchema)).items.map((i) => i.id),
+      (await ok(c, "list_bookings", {}, S.bookingPageSchema)).items.length]).toEqual([[cid], [did], 1]);
+    const stages = [{ id: T.s[0], name: "New", position: 0, outcome: "open" }, { id: T.s[1], name: "Won", position: 1, outcome: "won" }];
+    expect((await list(c, "list_pipelines")).map((i) => S.pipelineSummarySchema.parse(i)))
+      .toEqual([{ id: T.p, name: "Sales", stages, archivedStages: [] }]);
+    expect((await list(c, "list_resources")).map((i) => S.resourceSummarySchema.parse(i)))
+      .toEqual([{ id: T.r, name: "Showroom", timeZone: "UTC", slotLengthMinutes: 60 }]);
+    for (const tool of ["list_contacts", "list_deals", "list_bookings", "list_pipelines", "list_resources"]) {
+      expect(await list(o, tool)).toEqual([]);
     }
+    expect(await ok(c, "get_contact", { contactId: cid }, S.contactRecordSchema)).toMatchObject({ id: cid, displayName: "Maren" });
+    expect(await ecode(o, "get_contact", { contactId: cid })).toBe("NotFound");
+    const srch = (a: Args) => ok(c, "list_contacts", a, S.contactPageSchema).then((p) => p.items.map((i) => i.id));
+    expect([await srch({ search: "AREN" }), await srch({ search: "nobody" }), await srch({ ids: cid, sort: "name" })])
+      .toEqual([[cid], [], [cid]]);
+    expect((await ok(c, "list_deals", { contactId: cid }, S.dealPageSchema)).items).toEqual([{ id: did, tenantId: TA, contactId: cid,
+      pipelineId: T.p, stageId: T.s[1], title: "Ring", revision: 2, createdAt: NOW, updatedAt: NOW,
+      value: null, leadSource: null, wonAt: NOW }]);
+    const cnt = (from: string, to: string) => ok(c, "list_bookings", { from, to }, S.bookingPageSchema).then((p) => p.items.length);
+    expect([await cnt(at("09:30"), at("09:31")), await cnt(at("10:00"), at("00:00", "2026-10-20"))]).toEqual([1, 0]);
   });
 
-  it("observe_source and list_sources round-trip for a contact, for this tenant only", async () => {
-    const observed = await callTool(client, "observe_source", {
-      idempotencyKey: "src-1", subject: { type: "contact", id: contactId }, source: "website",
-      sourceRef: "form/contact", observedAt: "2026-10-19T07:00:00.000Z", freshForMinutes: 120,
+  it("request_approval, observe_source, tenant isolation, input schema guards, and unknown tool (A-7)", async () => {
+    const staff = await mem(TA, "staff");
+    await use(await serve(staff.token), async (mcp) => {
+      const bid = randomUUID();
+      const action = { actionType: "booking.create", target: { type: "booking", id: bid },
+        payload: { bookingId: bid, resourceId: T.r, startsAt: at("13:00") } };
+      const args = k("ap-1", { action, summary: "Book the showroom at 13:00" });
+      const req = await ok(mcp, "request_approval", args, S.approvalOutputSchema), ap = req.result;
+      expect(ap).toMatchObject({ tenantId: TA, actionType: "booking.create", target: { tenantId: TA, ...action.target },
+        payload: action.payload, summary: args.summary, status: "pending", standing: "pending",
+        requestedBy: staff.actorId, decidedBy: null, executedActionId: null, expiresAt: "2026-10-26T08:00:00.000Z" });
+      expect(await ok(mcp, "request_approval", args)).toEqual(req);
+      expect((await ok(c, "list_bookings", { from: at("13:00"), to: at("14:00") }, S.bookingPageSchema)).items).toEqual([]);
+      expect((await ok(mcp, "list_approvals", { status: "pending" }, S.approvalPageSchema)).items.map((i) => i.id)).toEqual([ap.id]);
+      expect((await ok(c, "list_approvals", {}, S.approvalPageSchema)).items.map((i) => i.id)).toContain(ap.id);
+      expect(await ok(mcp, "get_approval", { approvalId: ap.id }, S.approvalRecordSchema)).toEqual(ap);
+      expect([(await ok(o, "list_approvals", {}, S.approvalPageSchema)).items,
+        await ecode(o, "get_approval", { approvalId: ap.id }), await actionsOf(TA, staff.actorId),
+        await ecode(mcp, "upsert_contact", k(`approval:${ap.id}`, { displayName: "Ada" }))])
+        .toEqual([[], "NotFound", ["approval.request"], "ValidationFailed"]);
     });
-    expect(observed.isError, JSON.stringify(observed.value)).toBe(false);
-    const { record, applied } = observeSourceOutputSchema.parse(observed.value).result;
+    const { record, applied } = (await ok(c, "observe_source", k("src-1", { subject: { type: "contact", id: cid },
+      source: "website", sourceRef: "form/contact", observedAt: at("07:00"), freshForMinutes: 120 }), S.observeSourceOutputSchema)).result;
     expect(applied).toBe(true);
-    expect(record).toMatchObject({
-      tenantId: fixture.a.tenantId, subject: { type: "contact", id: contactId }, source: "website", sourceRef: "form/contact",
-      observedAt: "2026-10-19T07:00:00.000Z", freshUntil: "2026-10-19T09:00:00.000Z", fresh: true, revision: 1,
-    });
-    const listed = sourceListSchema.parse((await callTool(client, "list_sources", { subjectType: "contact", subjectId: contactId })).value);
-    expect(listed.items).toEqual([record]);
-    const hidden = await callTool(other, "list_sources", { subjectType: "contact", subjectId: contactId });
-    expect(apiErrorBodySchema.parse(hidden.value).error.code).toBe("NotFound");
-  });
-
-  it("another tenant's server cannot move this tenant's deal", async () => {
-    const denied = await callTool(other, "move_deal_stage", {
-      idempotencyKey: "x-1", dealId, pipelineId: tenant.pipelineId, stageId: tenant.stages[0], expectedRevision: 2,
-    });
-    expect(apiErrorBodySchema.parse(denied.value).error.code).toBe("Forbidden");
-  });
-
-  it("refuses a signed-in user who is not a member of the token's tenant", async () => {
-    const stranger = await connect(fixture.a.tenantId, null);
-    try {
-      for (const [name, args] of [["list_contacts", {}], ["upsert_contact", { idempotencyKey: "s-1", email: "s@example.com" }]] as const) {
-        const denied = await callTool(stranger, name, args);
-        expect(denied.isError).toBe(true);
-        expect(apiErrorBodySchema.parse(denied.value).error.code).toBe("Forbidden");
+    expect(record).toMatchObject({ tenantId: TA, subject: { type: "contact", id: cid }, source: "website",
+      sourceRef: "form/contact", observedAt: at("07:00"), freshUntil: at("09:00"), fresh: true, revision: 1 });
+    const srcQ = { subjectType: "contact", subjectId: cid };
+    expect([(await ok(c, "list_sources", srcQ, S.sourceListSchema)).items, await ecode(o, "list_sources", srcQ)])
+      .toEqual([[record], "NotFound"]);
+    expect(await ecode(o, "move_deal_stage", k("x-1", { dealId: did, pipelineId: T.p, stageId: T.s[0], expectedRevision: 2 })))
+      .toBe("Forbidden");
+    await use(await connect(TA, null), async (stranger) => {
+      for (const [n, a] of [["list_contacts", {}], ["upsert_contact", k("s-1", { email: "s@example.com" })]] as const) {
+        expect(await ecode(stranger, n, a)).toBe("Forbidden");
       }
-    } finally {
-      await stranger.close();
-    }
-  });
-
-  it("rejects tenant or actor fields in tool input with the shared error body", async () => {
-    const response = await callTool(client, "upsert_contact", {
-      idempotencyKey: "t-1", email: "x@example.com", tenantId: fixture.b.tenantId,
     });
-    expect(response.isError).toBe(true);
-    const body = apiErrorBodySchema.parse(response.raw.structuredContent);
-    expect(body).toEqual(response.value);
-    expect(body.error.code).toBe("ValidationFailed");
-    expect(JSON.stringify(body.error.details)).toContain("tenantId");
-    expect(contactPageSchema.parse((await callTool(other, "list_contacts")).value).items).toEqual([]);
+    const inj = await err(c, "upsert_contact", k("t-1", { email: "x@example.com", tenantId: TB }));
+    expect([inj.code, JSON.stringify(inj.details).includes("tenantId"),
+      (await ok(o, "list_contacts", {}, S.contactPageSchema)).items]).toEqual(["ValidationFailed", true, []]);
+    const tool = (await c.listTools()).tools.find((x) => x.name === "upsert_contact");
+    expect([tool?.inputSchema.required?.includes("idempotencyKey"), "email" in (tool?.inputSchema.properties ?? {})]).toEqual([true, true]);
+    expect(tool?.inputSchema).toMatchObject({ additionalProperties: false });
+    await expect(c.callTool({ name: "drop_tables", arguments: {} })).rejects.toThrow(/-32602.*drop_tables not found/);
   });
 
   it.each([
-    ["upsert_contact", { idempotencyKey: "v-1", email: "bad" }, "email"],
-    ["upsert_contact", { email: "x@example.com" }, "idempotencyKey"],
-    ["create_booking", { idempotencyKey: "v-2", resourceId: "not-a-uuid", start: "soon" }, "resourceId"],
-    ["list_contacts", { limit: "many" }, "limit"],
+    ["upsert_contact", k("v-1", { email: "bad" }), "email"], ["upsert_contact", { email: "x@example.com" }, "idempotencyKey"],
+    ["create_booking", k("v-2", { resourceId: "not-a-uuid", start: "soon" }), "resourceId"], ["list_contacts", { limit: "many" }, "limit"],
     ["list_pipelines", { extra: true }, "extra"],
-    ["request_approval", { idempotencyKey: "v-3", summary: "x", action: { actionType: "booking.create" } }, "target"],
-    ["observe_source", { idempotencyKey: "v-4", subject: { type: "contact", id: randomUUID() }, source: "Not A Name" }, "source"],
+    ["request_approval", k("v-3", { summary: "x", action: { actionType: "booking.create" } }), "target"],
+    ["observe_source", k("v-4", { subject: { type: "contact", id: randomUUID() }, source: "Not A Name" }), "source"],
     ["list_sources", { subjectType: "planet", subjectId: randomUUID() }, "subjectType"],
   ])("normalizes malformed %s arguments into ValidationFailed", async (name, args, field) => {
-    const response = await callTool(client, name, args);
-    expect(response.isError).toBe(true);
-    const body = apiErrorBodySchema.parse(response.raw.structuredContent);
-    expect(body).toEqual(response.value);
-    expect(body.error.code).toBe("ValidationFailed");
-    expect(JSON.stringify(body.error.details)).toContain(field);
+    const e = await err(c, name, args);
+    expect([e.code, JSON.stringify(e.details).includes(field)]).toEqual(["ValidationFailed", true]);
   });
 
-  it("still advertises each tool's real input schema", async () => {
-    const tool = (await client.listTools()).tools.find((candidate) => candidate.name === "upsert_contact");
-    expect(tool?.inputSchema.required).toContain("idempotencyKey");
-    expect(tool?.inputSchema.properties).toHaveProperty("email");
-    expect(tool?.inputSchema).toMatchObject({ additionalProperties: false });
-  });
-
-  it("reports an unknown tool as a protocol error", async () => {
-    await expect(client.callTool({ name: "drop_tables", arguments: {} })).rejects.toThrow(/-32602.*drop_tables not found/);
-  });
-
-  it("set_deal_details sets value and lead source with the deal's revision", async () => {
+  it("set_deal_details, pipeline stage CRUD, draft_reply/approve/discard, and home_results (A-6)", async () => {
     const value = { amountMinor: 480_000, currency: "USD" };
-    const set = await callTool(client, "set_deal_details", { idempotencyKey: "dd-1", dealId, expectedRevision: 2, value, leadSource: "referral" });
-    expect(setDealDetailsOutputSchema.parse(set.value).result).toMatchObject({ id: dealId, revision: 3, value, leadSource: "referral", wonAt: NOW });
-    const stale = await callTool(client, "set_deal_details", { idempotencyKey: "dd-2", dealId, expectedRevision: 2, value: null, leadSource: null });
-    expect(apiErrorBodySchema.parse(stale.value).error).toMatchObject({
-      code: "Conflict", details: { reason: "stale_revision", currentRevision: 3 },
-    });
-    const foreign = await callTool(other, "set_deal_details", { idempotencyKey: "dd-3", dealId, expectedRevision: 3, value: null, leadSource: null });
-    expect(apiErrorBodySchema.parse(foreign.value).error.code).toBe("Forbidden");
-  });
-
-  it("edits a pipeline's stages: create, rename, reorder, archive, restore; a foreign tenant is refused", async () => {
-    const pipelineId = randomUUID();
-    const first = randomUUID();
-    await fixture.service(async (tx) => {
-      await tx.query("INSERT INTO crm_pipelines (tenant_id,id,name) VALUES ($1,$2,'Lessons')", [fixture.a.tenantId, pipelineId]);
-      await tx.query("INSERT INTO crm_stages (tenant_id,id,pipeline_id,name,position) VALUES ($1,$2,$3,'Enquiry',0)", [fixture.a.tenantId, first, pipelineId]);
-    });
-    const created = await callTool(client, "create_stage", { idempotencyKey: "st-1", pipelineId, name: "Trial lesson" });
-    const board = stageOutputSchema.parse(created.value).result;
-    expect(board.stages.map((stage) => stage.name)).toEqual(["Enquiry", "Trial lesson"]);
-    const trial = board.stages[1]!.id;
-    const renamed = stageOutputSchema.parse((await callTool(client, "rename_stage", { idempotencyKey: "st-2", stageId: trial, name: "Trial" })).value).result;
-    expect(renamed.stages[1]!.name).toBe("Trial");
-    const reordered = stageOutputSchema.parse((await callTool(client, "reorder_stages", { idempotencyKey: "st-3", pipelineId, stageIds: [trial, first] })).value).result;
-    expect(reordered.stages.map((stage) => stage.name)).toEqual(["Trial", "Enquiry"]);
-    const archived = stageOutputSchema.parse((await callTool(client, "archive_stage", { idempotencyKey: "st-4", stageId: first })).value).result;
-    expect(archived.archivedStages.map((stage) => stage.name)).toEqual(["Enquiry"]);
-    const restored = stageOutputSchema.parse((await callTool(client, "restore_stage", { idempotencyKey: "st-5", stageId: first })).value).result;
-    expect(restored.stages.map((stage) => stage.name)).toEqual(["Trial", "Enquiry"]);
-    const foreign = await callTool(other, "archive_stage", { idempotencyKey: "st-6", stageId: first });
-    expect(apiErrorBodySchema.parse(foreign.value).error.code).toBe("Forbidden");
-  });
-
-  it("draft_reply proposes the send; once an owner approves, one send request reaches the outbox", async () => {
-    const drafted = await callTool(client, "draft_reply", { idempotencyKey: "r-1", contactId, subject: "Your ring", body: "Your ring is ready." });
-    const reply = replyOutputSchema.parse(drafted.value).result;
-    expect(reply).toMatchObject({ contactId, subject: "Your ring", body: "Your ring is ready.", status: "draft" });
-    const threads = threadPageSchema.parse((await callTool(client, "list_threads")).value);
-    expect(threads.items).toEqual([{
-      id: `c_${contactId}`, kind: "customer", contactId, intakeItemId: null, name: "Maren", email: "maren@example.com",
+    const dd = (key: string, rev: number, v: unknown, ls: unknown) =>
+      k(key, { dealId: did, expectedRevision: rev, value: v, leadSource: ls });
+    expect((await ok(c, "set_deal_details", dd("dd-1", 2, value, "referral"), S.setDealDetailsOutputSchema)).result)
+      .toMatchObject({ id: did, revision: 3, value, leadSource: "referral", wonAt: NOW });
+    expect(await err(c, "set_deal_details", dd("dd-2", 2, null, null)))
+      .toMatchObject({ code: "Conflict", details: { reason: "stale_revision", currentRevision: 3 } });
+    expect(await ecode(o, "set_deal_details", dd("dd-3", 3, null, null))).toBe("Forbidden");
+    const pid = randomUUID(), first = randomUUID();
+    await q("INSERT INTO crm_pipelines (tenant_id,id,name) VALUES ($1,$2,'Lessons')", [TA, pid]);
+    await q("INSERT INTO crm_stages (tenant_id,id,pipeline_id,name,position) VALUES ($1,$2,$3,'Enquiry',0)", [TA, first, pid]);
+    const st = (n: string, a: Args) => ok(c, n, a, S.stageOutputSchema).then((r) => r.result);
+    const created = await st("create_stage", k("st-1", { pipelineId: pid, name: "Trial lesson" }));
+    const trial = created.stages[1]!.id;
+    expect([created.stages.map((s) => s.name),
+      (await st("rename_stage", k("st-2", { stageId: trial, name: "Trial" }))).stages[1]!.name,
+      (await st("reorder_stages", k("st-3", { pipelineId: pid, stageIds: [trial, first] }))).stages.map((s) => s.name),
+      (await st("archive_stage", k("st-4", { stageId: first }))).archivedStages.map((s) => s.name),
+      (await st("restore_stage", k("st-5", { stageId: first }))).stages.map((s) => s.name),
+      await ecode(o, "archive_stage", k("st-6", { stageId: first }))])
+      .toEqual([["Enquiry", "Trial lesson"], "Trial", ["Trial", "Enquiry"], ["Enquiry"], ["Trial", "Enquiry"], "Forbidden"]);
+    const reply = (await ok(c, "draft_reply", k("r-1", { contactId: cid, subject: "Your ring", body: "Your ring is ready." }),
+      S.replyOutputSchema)).result;
+    expect(reply).toMatchObject({ contactId: cid, subject: "Your ring", body: "Your ring is ready.", status: "draft" });
+    expect((await ok(c, "list_threads", {}, S.threadPageSchema)).items).toEqual([{
+      id: `c_${cid}`, kind: "customer", contactId: cid, intakeItemId: null, name: "Maren", email: "maren@example.com",
       preview: "Your ring is ready.", lastActivityAt: NOW, needsReply: false, needsReview: false, drafts: 1,
     }]);
-    const thread = threadDetailSchema.parse((await callTool(client, "get_thread", { threadId: `c_${contactId}` })).value);
-    expect(thread.entries).toEqual([{ type: "reply", at: NOW, reply }]);
-    // The draft waits as a pending approval; no MCP tool decides one (approvals.md A-6).
-    const pending = approvalPageSchema.parse((await callTool(client, "list_approvals", { status: "pending" })).value).items
-      .filter((approval) => approval.actionType === "inbox.reply.send");
-    expect(pending).toEqual([expect.objectContaining({
-      target: { tenantId: fixture.a.tenantId, type: "inbox_reply", id: reply.id }, payload: { replyId: reply.id, destination: "maren@example.com" },
-    })]);
-    const owner = createSession({ db: database.db, clock, generateId: randomUUID }, { tenantId: fixture.a.tenantId, actorId: ownerId });
-    const approved = await owner.approveReply(reply.id, {}, "ra-1");
-    expect(approved.result).toMatchObject({ id: reply.id, status: "approved", approvedAt: NOW });
-    const again = await callTool(client, "discard_reply", { idempotencyKey: "rd-1", replyId: reply.id });
-    expect(apiErrorBodySchema.parse(again.value).error).toMatchObject({ code: "Conflict", details: { reason: "not_draft", status: "approved" } });
-    const events = await fixture.service((tx) => tx.query<{ payload: unknown }>(
-      "SELECT payload FROM outbox WHERE tenant_id=$1 AND event_type=$2", [fixture.a.tenantId, MESSAGE_SEND_REQUESTED]));
-    expect(events.rows).toEqual([{ payload: {
-      messageId: reply.id, contactId, channel: "email", purpose: "transactional", subject: "Your ring", body: "Your ring is ready.", destination: "maren@example.com",
-    } }]);
-
-    const second = replyOutputSchema.parse((await callTool(client, "draft_reply", { idempotencyKey: "r-2", contactId, body: "Never mind." })).value).result;
-    expect(second.subject).toBe("Message from Tenant A");
-    expect(replyOutputSchema.parse((await callTool(client, "discard_reply", { idempotencyKey: "rd-2", replyId: second.id })).value).result.status)
-      .toBe("discarded");
-
-    // Another tenant sees no thread and cannot draft to, approve or discard this tenant's replies.
-    expect(threadPageSchema.parse((await callTool(other, "list_threads")).value).items).toEqual([]);
-    expect(apiErrorBodySchema.parse((await callTool(other, "get_thread", { threadId: `c_${contactId}` })).value).error.code).toBe("NotFound");
-    expect(apiErrorBodySchema.parse((await callTool(other, "draft_reply", { idempotencyKey: "x-r", contactId, body: "Hi" })).value).error.code)
-      .toBe("Forbidden");
-    const third = replyOutputSchema.parse((await callTool(client, "draft_reply", { idempotencyKey: "r-3", contactId, body: "Hello again." })).value).result;
-    expect(apiErrorBodySchema.parse((await callTool(other, "discard_reply", { idempotencyKey: "x-discard", replyId: third.id })).value).error.code)
-      .toBe("Forbidden");
-    const bad = await callTool(client, "get_thread", { threadId: "nope" });
-    expect(apiErrorBodySchema.parse(bad.value).error.code).toBe("ValidationFailed");
-  });
-
-  it("home_results counts this week against last week from the injected clock", async () => {
-    const results = homeResultsSchema.parse((await callTool(client, "home_results", { zone: "UTC" })).value);
-    expect(results).toEqual({
-      zone: "UTC", weekStart: "monday",
-      thisWeek: { from: "2026-10-19T00:00:00.000Z", to: "2026-10-26T00:00:00.000Z" },
-      lastWeek: { from: "2026-10-12T00:00:00.000Z", to: "2026-10-12T08:00:00.000Z" },
-      leads: { thisWeek: 1, lastWeek: 0, bySource: [
-        { source: "website", thisWeek: 0, lastWeek: 0 }, { source: "manual", thisWeek: 1, lastWeek: 0 },
-      ] },
-      bookings: { thisWeek: 1, lastWeek: 0, bySource: [
-        { source: "website", thisWeek: 0, lastWeek: 0 }, { source: "owner", thisWeek: 1, lastWeek: 0 },
-      ] },
-      wonDeals: { thisWeek: 1, lastWeek: 0 },
-      revenue: [{ currency: "USD", thisWeek: 480_000, lastWeek: 0, bySource: [{ source: "referral", thisWeek: 480_000, lastWeek: 0 }] }],
+    expect((await ok(c, "get_thread", { threadId: `c_${cid}` }, S.threadDetailSchema)).entries)
+      .toEqual([{ type: "reply", at: NOW, reply }]);
+    const pending = (await ok(c, "list_approvals", { status: "pending" }, S.approvalPageSchema)).items
+      .filter((a) => a.actionType === "inbox.reply.send");
+    expect(pending).toEqual([expect.objectContaining({ target: { tenantId: TA, type: "inbox_reply", id: reply.id },
+      payload: { replyId: reply.id, destination: "maren@example.com" } })]);
+    const owner = createSession({ db: db.db, clock, generateId: randomUUID }, { tenantId: TA, actorId: ownerId });
+    expect((await owner.approveReply(reply.id, {}, "ra-1")).result).toMatchObject({ id: reply.id, status: "approved", approvedAt: NOW });
+    expect(await err(c, "discard_reply", k("rd-1", { replyId: reply.id })))
+      .toMatchObject({ code: "Conflict", details: { reason: "not_draft", status: "approved" } });
+    const ev = await q<{ payload: unknown }>("SELECT payload FROM outbox WHERE tenant_id=$1 AND event_type=$2",
+      [TA, S.MESSAGE_SEND_REQUESTED]);
+    expect(ev.rows).toEqual([{ payload: { messageId: reply.id, contactId: cid, channel: "email", purpose: "transactional",
+      subject: "Your ring", body: "Your ring is ready.", destination: "maren@example.com" } }]);
+    const r2 = (await ok(c, "draft_reply", k("r-2", { contactId: cid, body: "Never mind." }), S.replyOutputSchema)).result;
+    const r3 = (await ok(c, "draft_reply", k("r-3", { contactId: cid, body: "Hello again." }), S.replyOutputSchema)).result;
+    expect([r2.subject, (await ok(c, "discard_reply", k("rd-2", { replyId: r2.id }), S.replyOutputSchema)).result.status,
+      (await ok(o, "list_threads", {}, S.threadPageSchema)).items, await ecode(o, "get_thread", { threadId: `c_${cid}` }),
+      await ecode(o, "draft_reply", k("x-r", { contactId: cid, body: "Hi" })),
+      await ecode(o, "discard_reply", k("x-discard", { replyId: r3.id })), await ecode(c, "get_thread", { threadId: "nope" })])
+      .toEqual(["Message from Tenant A", "discarded", [], "NotFound", "Forbidden", "Forbidden", "ValidationFailed"]);
+    const src = (s: string, w: number) => ({ source: s, thisWeek: w, lastWeek: 0 });
+    expect(await ok(c, "home_results", { zone: "UTC" }, S.homeResultsSchema)).toEqual({
+      zone: "UTC", weekStart: "monday", thisWeek: { from: at("00:00"), to: at("00:00", "2026-10-26") },
+      lastWeek: { from: at("00:00", "2026-10-12"), to: at("08:00", "2026-10-12") },
+      leads: { thisWeek: 1, lastWeek: 0, bySource: [src("website", 0), src("manual", 1)] },
+      bookings: { thisWeek: 1, lastWeek: 0, bySource: [src("website", 0), src("owner", 1)] }, wonDeals: { thisWeek: 1, lastWeek: 0 },
+      revenue: [{ currency: "USD", thisWeek: 480_000, lastWeek: 0, bySource: [src("referral", 480_000)] }],
     });
-    const bad = await callTool(client, "home_results", { weekStart: "friday" });
-    expect(apiErrorBodySchema.parse(bad.value).error.code).toBe("ValidationFailed");
+    expect(await ecode(c, "home_results", { weekStart: "friday" })).toBe("ValidationFailed");
   });
 });
 
 describe("authorization on every tool call, like the HTTP API", () => {
-  /** The error code of a failed call; fails the test if the call succeeded. */
-  async function errorCode(target: Client, name: string, args: Record<string, unknown> = {}) {
-    const response = await callTool(target, name, args);
-    expect(response.isError).toBe(true);
-    return apiErrorBodySchema.parse(response.value).error.code;
-  }
-  async function succeeds(target: Client, name: string, args: Record<string, unknown> = {}) {
-    const response = await callTool(target, name, args);
-    expect(response.isError, JSON.stringify(response.value)).toBe(false);
-    return response.value;
-  }
-  async function using<T>(target: Client, work: (target: Client) => Promise<T>): Promise<T> {
-    try {
-      return await work(target);
-    } finally {
-      await target.close();
-    }
-  }
-
-  it("refuses the next call once the member signs out mid-process", async () => {
-    const member = await signedInMember(fixture.a.tenantId, "owner");
-    await using(await serve(member.token), async (mcp) => {
-      await succeeds(mcp, "list_contacts");
-      await endAuthSession(database.pool, member.sessionId);
-      expect(await errorCode(mcp, "list_contacts")).toBe("Unauthorized");
-      expect(await errorCode(mcp, "upsert_contact", { idempotencyKey: "out-1", email: "out@example.com" })).toBe("Unauthorized");
+  it("refuses calls after sign-out, removal, expiry, bad/forged token, and reads dynamic token source", async () => {
+    const out = await mem(TA, "owner");
+    await use(await serve(out.token), async (mcp) => {
+      await ok(mcp, "list_contacts");
+      await endAuthSession(db.pool, out.sessionId);
+      expect([await ecode(mcp, "list_contacts"), await ecode(mcp, "upsert_contact", k("out-1", { email: "out@example.com" }))])
+        .toEqual(["Unauthorized", "Unauthorized"]);
     });
-  });
-
-  it("refuses the next call once the member is removed from the tenant", async () => {
-    const member = await signedInMember(fixture.a.tenantId, "staff");
-    await using(await serve(member.token), async (mcp) => {
-      await succeeds(mcp, "list_resources");
-      await fixture.service((tx) => tx.query("DELETE FROM tenant_members WHERE tenant_id=$1 AND id=$2", [member.tenantId, member.memberId]));
-      expect(await errorCode(mcp, "list_resources")).toBe("Forbidden");
-      expect(await errorCode(mcp, "create_booking", {
-        idempotencyKey: "rm-1", resourceId: tenant.resourceId, startsAt: "2026-10-19T15:00:00.000Z",
-      })).toBe("Forbidden");
+    const rm = await mem(TA, "staff");
+    await use(await serve(rm.token), async (mcp) => {
+      await ok(mcp, "list_resources");
+      await q("DELETE FROM tenant_members WHERE tenant_id=$1 AND id=$2", [TA, rm.memberId]);
+      expect([await ecode(mcp, "list_resources"), await ecode(mcp, "create_booking", book("rm-1", "15:00"))])
+        .toEqual(["Forbidden", "Forbidden"]);
     });
-  });
-
-  it("stops accepting the token once the injected clock passes its exp", async () => {
     let now = Date.parse(NOW);
-    const at = { now: () => new Date(now) };
-    const member = await signedInMember(fixture.a.tenantId, "owner");
-    await using(await serve(await sign(member, { at, ttlSeconds: 600 }), { at }), async (mcp) => {
-      await succeeds(mcp, "list_pipelines");
+    const clk = { now: () => new Date(now) }, m = await mem(TA, "owner", clk.now(), 600);
+    await use(await serve(m.token, { at: clk }), async (mcp) => {
+      await ok(mcp, "list_pipelines");
       now += 599_000;
-      await succeeds(mcp, "list_pipelines");
+      await ok(mcp, "list_pipelines");
       now += 2_000;
-      expect(await errorCode(mcp, "list_pipelines")).toBe("Unauthorized");
+      expect(await ecode(mcp, "list_pipelines")).toBe("Unauthorized");
     });
-  });
-
-  it("reads a function token source on every call", async () => {
-    const member = await signedInMember(fixture.a.tenantId, "owner");
-    let current = member.token;
-    await using(await serve(() => current), async (mcp) => {
-      await succeeds(mcp, "list_contacts");
-      current = "not-a-token";
-      expect(await errorCode(mcp, "list_contacts")).toBe("Unauthorized");
-      current = await sign(member, { ttlSeconds: 1800 });
-      await succeeds(mcp, "list_contacts");
+    let cur = m.token;
+    await use(await serve(() => cur), async (mcp) => {
+      await ok(mcp, "list_contacts");
+      cur = "not-a-token";
+      expect(await ecode(mcp, "list_contacts")).toBe("Unauthorized");
+      cur = await signToken(m, SECRET, clock.now(), 1800);
+      await ok(mcp, "list_contacts");
     });
-  });
-
-  it("refuses a forged token (another key) and a malformed one", async () => {
-    const member = await signedInMember(fixture.a.tenantId, "owner");
-    const forged = await sign(member, { secret: "forged-".padEnd(32, "x") });
-    for (const token of [forged, "", "Bearer x", `${member.token.split(".").slice(0, 2).join(".")}.`]) {
-      await using(await serve(token), async (mcp) => {
-        expect(await errorCode(mcp, "list_contacts")).toBe("Unauthorized");
-        expect(await errorCode(mcp, "upsert_contact", { idempotencyKey: "f-1", email: "f@example.com" })).toBe("Unauthorized");
-      });
+    const forged = await signToken(m, "forged-".padEnd(32, "x"), clock.now());
+    for (const tok of [forged, "", "Bearer x", `${m.token.split(".").slice(0, 2).join(".")}.`]) {
+      await use(await serve(tok), async (mcp) => expect([await ecode(mcp, "list_contacts"),
+        await ecode(mcp, "upsert_contact", k("f-1", { email: "f@example.com" }))]).toEqual(["Unauthorized", "Unauthorized"]));
     }
+    await use(await serve("garbage"), async (mcp) => expect(await ecode(mcp, "upsert_contact", { email: "bad" })).toBe("Unauthorized"));
   });
 
-  it("authenticates before parsing input, so an unauthenticated call learns nothing", async () => {
-    await using(await serve("garbage"), async (mcp) => {
-      expect(await errorCode(mcp, "upsert_contact", { email: "bad" })).toBe("Unauthorized");
-    });
-  });
-
-  it("runs as the token's staff member: calendar and customer tools work, actions record that actor", async () => {
-    const staff = await signedInMember(fixture.a.tenantId, "staff");
-    await using(await serve(staff.token), async (mcp) => {
-      const booked = createBookingOutputSchema.parse(await succeeds(mcp, "create_booking", {
-        idempotencyKey: "staff-b-1", resourceId: tenant.resourceId, startsAt: "2026-10-19T14:00:00.000Z",
-      }));
-      expect(booked.result.status).toBe("confirmed");
-      await succeeds(mcp, "upsert_contact", { idempotencyKey: "staff-c-1", email: "staff-contact@example.com" });
-      const actions = await fixture.service((tx) => tx.query<{ action_type: string }>(
-        "SELECT action_type FROM actions WHERE tenant_id=$1 AND actor_id=$2 ORDER BY action_type", [staff.tenantId, staff.actorId],
-      ));
-      expect(actions.rows.map((row) => row.action_type)).toEqual(["booking.create", "crm.contact.create-or-find"]);
-    });
-  });
-
-  it("lets staff draft replies, proposing each send, but refuses them home_results", async () => {
-    const staff = await signedInMember(fixture.a.tenantId, "staff");
-    await using(await serve(staff.token), async (mcp) => {
-      const contact = createOrFindContactOutputSchema.parse(await succeeds(mcp, "upsert_contact", {
-        idempotencyKey: "staff-c-2", displayName: "Tobias", email: "tobias@example.com",
-      })).result.contact;
-      const reply = replyOutputSchema.parse(await succeeds(mcp, "draft_reply", {
-        idempotencyKey: "staff-r-1", contactId: contact.id, body: "We have your bands ready.",
-      })).result;
+  it("checks staff actor, own-proposal revoke (A-8), follow-up kill, non-member, and forged tenant claim", async () => {
+    const staff = await mem(TA, "staff");
+    await use(await serve(staff.token), async (mcp) => {
+      expect((await ok(mcp, "create_booking", book("staff-b-1", "14:00"), S.createBookingOutputSchema)).result.status).toBe("confirmed");
+      const contact = (await ok(mcp, "upsert_contact", k("staff-c-1", { displayName: "Tobias", email: "tobias@example.com" }),
+        S.createOrFindContactOutputSchema)).result.contact;
+      expect(await actionsOf(TA, staff.actorId)).toEqual(["booking.create", "crm.contact.create-or-find"]);
+      const reply = (await ok(mcp, "draft_reply", k("staff-r-1", { contactId: contact.id, body: "We have your bands ready." }),
+        S.replyOutputSchema)).result;
       expect(reply.draftedBy.userId).toBe(staff.actorId);
-      await succeeds(mcp, "list_threads");
-      const mine = approvalPageSchema.parse(await succeeds(mcp, "list_approvals", { status: "pending" })).items;
-      expect(mine.filter((approval) => approval.target.id === reply.id)).toEqual([expect.objectContaining({ requestedBy: staff.actorId })]);
-      expect(await errorCode(mcp, "home_results")).toBe("Forbidden");
-      await succeeds(mcp, "discard_reply", { idempotencyKey: "staff-rd-1", replyId: reply.id });
-      // Discarding withdrew the staff member's own pending proposal (approvals.md A-8).
-      expect(approvalPageSchema.parse(await succeeds(mcp, "list_approvals", {})).items
-        .find((approval) => approval.target.id === reply.id)).toMatchObject({ status: "revoked" });
+      await ok(mcp, "list_threads");
+      expect((await ok(mcp, "list_approvals", { status: "pending" }, S.approvalPageSchema)).items.filter((a) => a.target.id === reply.id))
+        .toEqual([expect.objectContaining({ requestedBy: staff.actorId })]);
+      expect(await ecode(mcp, "home_results")).toBe("Forbidden");
+      await ok(mcp, "discard_reply", k("staff-rd-1", { replyId: reply.id }));
+      expect((await ok(mcp, "list_approvals", {}, S.approvalPageSchema)).items.find((a) => a.target.id === reply.id))
+        .toMatchObject({ status: "revoked" });
+      expect(await ok(mcp, "get_followup_agent", {}, S.followUpStatusSchema)).toMatchObject({ killed: null, canDraft: false });
+      const stopped = await ok(mcp, "stop_followup_agent", k("staff-kill-1", { note: "Pause" }), S.followUpStatusOutputSchema);
+      expect(stopped.result).toMatchObject({ killed: { by: staff.actorId, note: "Pause" }, canDraft: false });
+      expect([(await ok(mcp, "list_followup_runs", {}, S.followUpRunPageSchema)).items,
+        await ecode(mcp, "get_followup_run", { runId: randomUUID() }),
+        await ecode(mcp, "stop_followup_agent", k("agent:start:x"))]).toEqual([[], "NotFound", "ValidationFailed"]);
     });
-  });
-
-  it("lets staff read and stop the follow-up agent, for their own tenant only", async () => {
-    const staff = await signedInMember(fixture.a.tenantId, "staff");
-    await using(await serve(staff.token), async (mcp) => {
-      expect(followUpStatusSchema.parse(await succeeds(mcp, "get_followup_agent"))).toMatchObject({ killed: null, canDraft: false });
-      const stopped = followUpStatusOutputSchema.parse(await succeeds(mcp, "stop_followup_agent", { idempotencyKey: "staff-kill-1", note: "Pause" })).result;
-      expect(stopped).toMatchObject({ killed: { by: staff.actorId, note: "Pause" }, canDraft: false });
-      expect(followUpRunPageSchema.parse(await succeeds(mcp, "list_followup_runs")).items).toEqual([]);
-      expect(await errorCode(mcp, "get_followup_run", { runId: randomUUID() })).toBe("NotFound");
-      expect(await errorCode(mcp, "stop_followup_agent", { idempotencyKey: "agent:start:x" })).toBe("ValidationFailed");
+    expect((await ok(o, "get_followup_agent", {}, S.followUpStatusSchema)).killed).toBeNull();
+    await use(await connect(TA, null), async (mcp) => expect(await ecode(mcp, "create_booking", book("nm-1", "16:00"))).toBe("Forbidden"));
+    const mb = await mem(TB, "owner");
+    await use(await serve(mb.token), async (mcp) => {
+      expect([await ecode(mcp, "create_booking", book("xb-1", "16:00")),
+        await list(mcp, "list_bookings"), await list(mcp, "list_resources")]).toEqual(["Forbidden", [], []]);
+      const claimsA = await signToken({ ...mb, tenantId: TA }, SECRET, clock.now());
+      await use(await serve(claimsA), async (forged) => expect(await ecode(forged, "list_contacts")).toBe("Forbidden"));
     });
-    expect(followUpStatusSchema.parse((await callTool(other, "get_followup_agent")).value).killed).toBeNull();
-  });
-
-  it("refuses a signed-in non-member even for calendar work", async () => {
-    await using(await connect(fixture.a.tenantId, null), async (mcp) => {
-      expect(await errorCode(mcp, "create_booking", {
-        idempotencyKey: "nm-1", resourceId: tenant.resourceId, startsAt: "2026-10-19T16:00:00.000Z",
-      })).toBe("Forbidden");
-    });
-  });
-
-  it("takes the tenant from the token: a tenant B member cannot touch tenant A rows", async () => {
-    const memberB = await signedInMember(fixture.b.tenantId, "owner");
-    await using(await serve(memberB.token), async (mcp) => {
-      expect(await errorCode(mcp, "create_booking", {
-        idempotencyKey: "xb-1", resourceId: tenant.resourceId, startsAt: "2026-10-19T16:00:00.000Z",
-      })).toBe("Forbidden");
-      expect(((await succeeds(mcp, "list_bookings")) as { items: unknown[] }).items).toEqual([]);
-      expect(((await succeeds(mcp, "list_resources")) as { items: unknown[] }).items).toEqual([]);
-      // A token claiming tenant A for this tenant B member is refused: membership is per tenant.
-      const claimsA = await sign({ ...memberB, tenantId: fixture.a.tenantId });
-      await using(await serve(claimsA), async (forgedTenant) => {
-        expect(await errorCode(forgedTenant, "list_contacts")).toBe("Forbidden");
-      });
-    });
-    const slots = slotsResponseSchema.parse(await succeeds(client, "find_slots", {
-      resourceId: tenant.resourceId, from: "2026-10-19T16:00:00.000Z", to: "2026-10-19T17:00:00.000Z",
-    }));
-    expect(slots.slots.map((slot) => slot.startsAt)).toEqual(["2026-10-19T16:00:00.000Z"]);
+    expect((await ok(c, "find_slots", { resourceId: T.r, from: at("16:00"), to: at("17:00") }, S.slotsResponseSchema))
+      .slots.map((s) => s.startsAt)).toEqual([at("16:00")]);
   });
 });
 
-describe("outreach tools (outreach-sequencer.md OS-22)", () => {
+describe("outreach tools (OS-22) and trailing booking mutations", () => {
   const seal = parseSealPublicKey(generateSealKeyPair().publicKey);
-  let allowed: Client;
-  let staff: Client;
-  let outsider: Client;
-  let bare: Client;
-  let mailboxId: string;
-  let campaignId = "";
+  let allowed: Client, staff: Client, outsider: Client, bare: Client, mailboxId: string, campaignId = "";
+  const camp = () => k(`oc-${randomUUID()}`, { name: "MCP campaign", window: { start: "08:00", end: "10:30" },
+    steps: [{ subject: "Idea for {{company}}", body: "Hi {{first_name}}, a quick idea.", delayBusinessDays: 0 }],
+    dailyCapPerMailbox: 5, mailboxIds: [mailboxId] });
 
   beforeAll(async () => {
     mailboxId = randomUUID();
-    await fixture.service(async (tx) => {
-      await tx.query(
-        `UPDATE business_profiles SET time_zone='America/Los_Angeles', legal_name='Zero Sum Solutions LLC',
-           postal_address='{"line1":"1 Market St","city":"San Francisco","region":"CA","postalCode":"94105","country":"US"}'::jsonb WHERE tenant_id=$1`, [fixture.a.tenantId]);
-      await tx.query(
-        `INSERT INTO outreach_mailboxes (tenant_id,id,email,display_name,status,sealed_refresh_token,granted_scopes,daily_limit,created_at,updated_at)
-         VALUES ($1,$2,'owner-a@zerosum-solutions.com','Sam Sender','active',$3,'{}',20,now(),now())`,
-        [fixture.a.tenantId, mailboxId, sealRefreshToken(seal, { tenantId: fixture.a.tenantId, connectionId: mailboxId }, "fake-refresh")]);
-    });
-    const tokens = { owner: await signedInMember(fixture.a.tenantId, "owner"), staff: await signedInMember(fixture.a.tenantId, "staff"), out: await signedInMember(fixture.b.tenantId, "owner") };
-    const outreach = { tenants: [fixture.a.tenantId] };
-    allowed = await serve(tokens.owner.token, { outreach });
-    staff = await serve(tokens.staff.token, { outreach });
-    outsider = await serve(tokens.out.token, { outreach });
-    bare = await serve(tokens.owner.token);
+    const addr = JSON.stringify({ line1: "1 Market St", city: "San Francisco", region: "CA", postalCode: "94105", country: "US" });
+    await q("UPDATE business_profiles SET time_zone='America/Los_Angeles', legal_name='Zero Sum Solutions LLC', " +
+      "postal_address=$2::jsonb WHERE tenant_id=$1", [TA, addr]);
+    await q("INSERT INTO outreach_mailboxes (tenant_id,id,email,display_name,status,sealed_refresh_token,granted_scopes,daily_limit," +
+      "created_at,updated_at) VALUES ($1,$2,'owner-a@zerosum-solutions.com','Sam Sender','active',$3,'{}',20,now(),now())",
+    [TA, mailboxId, sealRefreshToken(seal, { tenantId: TA, connectionId: mailboxId }, "fake-refresh")]);
+    const [ow, st, out] = await Promise.all([mem(TA, "owner"), mem(TA, "staff"), mem(TB, "owner")]);
+    const outreach = { tenants: [TA] };
+    [allowed, staff, outsider, bare] = await Promise.all([
+      serve(ow.token, { outreach }), serve(st.token, { outreach }), serve(out.token, { outreach }), serve(ow.token),
+    ]);
   });
-  afterAll(async () => { await Promise.all([allowed?.close(), staff?.close(), outsider?.close(), bare?.close()]); });
+  afterAll(() => Promise.all([allowed?.close(), staff?.close(), outsider?.close(), bare?.close()]));
 
-  const campaign = () => ({
-    idempotencyKey: `oc-${randomUUID()}`, name: "MCP campaign",
-    steps: [{ subject: "Idea for {{company}}", body: "Hi {{first_name}}, a quick idea.", delayBusinessDays: 0 }],
-    window: { start: "08:00", end: "10:30" }, dailyCapPerMailbox: 5, mailboxIds: [mailboxId],
-  });
-
-  it("is absent without an allowlist, and has no approve tool", async () => {
-    const names = (await bare.listTools()).tools.map((tool) => tool.name);
-    expect(names.filter((name) => /outreach/.test(name))).toEqual([]);
-    const withOutreach = (await allowed.listTools()).tools.map((tool) => tool.name).filter((name) => /outreach/.test(name)).sort();
-    expect(withOutreach).toEqual([
+  it("gates outreach tools by allowlist, covers lifecycle, and rejects missing key/staff/foreign tenant", async () => {
+    expect((await bare.listTools()).tools.map((t) => t.name).filter((n) => /outreach/.test(n))).toEqual([]);
+    const names = (await allowed.listTools()).tools.map((t) => t.name).filter((n) => /outreach/.test(n)).sort();
+    expect([names, names.filter((n) => /approve|reject|revoke|send/.test(n))]).toEqual([[
       "create_outreach_campaign", "get_outreach_campaign", "import_outreach_prospects", "list_outreach_campaigns",
       "pause_outreach_campaign", "request_outreach_activation", "stop_outreach_prospect",
-    ]);
-    expect(withOutreach.filter((name) => /approve|reject|revoke|send/.test(name))).toEqual([]);
+    ], []]);
+    const created = await ok<{ result: { id: string; status: string } }>(allowed, "create_outreach_campaign", camp());
+    campaignId = created.result.id;
+    expect(created.result.status).toBe("draft");
+    expect(await ok(allowed, "import_outreach_prospects", k("oi-1", { campaignId, prospects: [
+      { email: "pat@acme.example", firstName: "Pat", company: "Acme", opener: "Read your note on boilers." },
+      { email: "bad", firstName: "X", company: "Y" },
+    ] }))).toMatchObject({ result: { imported: 1, rejected: [{ index: 1, reason: "invalid_email" }] } });
+    const asked = await ok<{ approvalId: unknown }>(allowed, "request_outreach_activation", k("oa-1", { campaignId }));
+    expect(typeof asked.approvalId).toBe("string");
+    expect(await ok(allowed, "get_outreach_campaign", { campaignId }))
+      .toMatchObject({ campaign: { id: campaignId, status: "draft" }, prospectCounts: { pending: 1 } });
+    expect(((await list(allowed, "list_outreach_campaigns")) as { id: string }[]).map((i) => i.id)).toContain(campaignId);
+    expect(await ok(allowed, "pause_outreach_campaign", k("op-1", { campaignId })))
+      .toMatchObject({ result: { id: campaignId, status: "draft" } });
+    const fresh = (await ok<{ result: { id: string } }>(allowed, "create_outreach_campaign", camp())).result.id;
+    await ok(allowed, "import_outreach_prospects", k("oi-2", { campaignId: fresh,
+      prospects: [{ email: "lee@globex.example", firstName: "Lee", company: "Globex" }] }));
+    const rows = (await q<{ id: string }>("SELECT id FROM outreach_prospects WHERE tenant_id=$1 AND campaign_id=$2", [TA, fresh])).rows;
+    expect(await ok(allowed, "stop_outreach_prospect", k("os-1", { prospectId: rows[0]!.id })))
+      .toMatchObject({ result: { status: "stopped" } });
+    const { idempotencyKey: _, ...noKey } = camp();
+    expect([(await call(allowed, "create_outreach_campaign", noKey)).isError,
+      await ecode(staff, "list_outreach_campaigns"), await ecode(outsider, "get_outreach_campaign", { campaignId }),
+      (await call(outsider, "pause_outreach_campaign", k("op-x", { campaignId }))).isError])
+      .toEqual([true, "Forbidden", "NotFound", true]);
   });
 
-  it("creates, imports, asks for activation, reads, stops a prospect and pauses", async () => {
-    const created = await callTool(allowed, "create_outreach_campaign", campaign());
-    expect(created.isError).toBe(false);
-    campaignId = (created.value as { result: { id: string; status: string } }).result.id;
-    expect((created.value as { result: { status: string } }).result.status).toBe("draft");
-
-    const imported = await callTool(allowed, "import_outreach_prospects", {
-      idempotencyKey: "oi-1", campaignId,
-      prospects: [{ email: "pat@acme.example", firstName: "Pat", company: "Acme", opener: "Read your note on boilers." }, { email: "bad", firstName: "X", company: "Y" }],
-    });
-    expect(imported.value).toMatchObject({ result: { imported: 1, rejected: [{ index: 1, reason: "invalid_email" }] } });
-
-    const asked = await callTool(allowed, "request_outreach_activation", { idempotencyKey: "oa-1", campaignId });
-    expect(asked.isError).toBe(false);
-    expect(typeof (asked.value as { approvalId: unknown }).approvalId).toBe("string");
-
-    const detail = await callTool(allowed, "get_outreach_campaign", { campaignId });
-    expect(detail.value).toMatchObject({ campaign: { id: campaignId, status: "draft" }, prospectCounts: { pending: 1 } });
-    const list = await callTool(allowed, "list_outreach_campaigns");
-    expect((list.value as { items: { id: string }[] }).items.map((item) => item.id)).toContain(campaignId);
-
-    const paused = await callTool(allowed, "pause_outreach_campaign", { idempotencyKey: "op-1", campaignId });
-    expect(paused.isError).toBe(false);
-    // A draft has nothing to pause: the answer is the campaign as it is.
-    expect(paused.value).toMatchObject({ result: { id: campaignId, status: "draft" } });
-  });
-
-  it("stops one prospect", async () => {
-    const fresh = (await callTool(allowed, "create_outreach_campaign", campaign())).value as { result: { id: string } };
-    await callTool(allowed, "import_outreach_prospects", { idempotencyKey: "oi-2", campaignId: fresh.result.id, prospects: [{ email: "lee@globex.example", firstName: "Lee", company: "Globex" }] });
-    const rows = await fixture.service(async (tx) => (await tx.query<{ id: string }>("SELECT id FROM outreach_prospects WHERE tenant_id=$1 AND campaign_id=$2", [fixture.a.tenantId, fresh.result.id])).rows);
-    const stopped = await callTool(allowed, "stop_outreach_prospect", { idempotencyKey: "os-1", prospectId: rows[0]!.id });
-    expect(stopped.value).toMatchObject({ result: { status: "stopped" } });
-  });
-
-  it("rejects a missing key, staff, and another tenant's campaign", async () => {
-    const { idempotencyKey: _key, ...noKey } = campaign();
-    expect((await callTool(allowed, "create_outreach_campaign", noKey)).isError).toBe(true);
-
-    const denied = await callTool(staff, "list_outreach_campaigns");
-    expect(denied.isError).toBe(true);
-    expect(apiErrorBodySchema.parse(denied.value).error.code).toBe("Forbidden");
-
-    const hidden = await callTool(outsider, "get_outreach_campaign", { campaignId });
-    expect(hidden.isError).toBe(true);
-    expect(apiErrorBodySchema.parse(hidden.value).error.code).toBe("NotFound");
-    expect((await callTool(outsider, "pause_outreach_campaign", { idempotencyKey: "op-x", campaignId })).isError).toBe(true);
-  });
-
-  // Last: it creates bookings, and home_results above counts the bookings taken this week.
-  it("cancel_booking frees the slot; a replayed key returns the same result and a foreign ID is not found", async () => {
-    const args = { idempotencyKey: "cx-1", resourceId: tenant.resourceId, startsAt: "2026-10-19T12:00:00.000Z" };
-    const booking = createBookingOutputSchema.parse((await callTool(client, "create_booking", args)).value).result;
-    const cancelArgs = { idempotencyKey: "cx-2", bookingId: booking.id, reason: "Customer called" };
-    const first = await callTool(client, "cancel_booking", cancelArgs);
-    expect(cancelBookingOutputSchema.parse(first.value).result).toMatchObject({
-      booking: { id: booking.id, status: "cancelled" }, reason: "Customer called", customerNotice: "no_customer",
-    });
-    expect((await callTool(client, "cancel_booking", cancelArgs)).value).toEqual(first.value);
-    const rebooked = await callTool(client, "create_booking", { ...args, idempotencyKey: "cx-3" });
-    const again = createBookingOutputSchema.parse(rebooked.value).result;
-    expect(again.status).toBe("confirmed");
-    // Leave no confirmed booking behind: later tests count the calendar.
-    await callTool(client, "cancel_booking", { idempotencyKey: "cx-6", bookingId: again.id });
-    const missing = await callTool(client, "cancel_booking", { idempotencyKey: "cx-4", bookingId: randomUUID() });
-    expect(apiErrorBodySchema.parse(missing.value).error.code).toBe("NotFound");
-    const bad = await callTool(client, "cancel_booking", { idempotencyKey: "cx-5", bookingId: booking.id, reason: "x".repeat(501) });
-    expect(bad.isError).toBe(true);
-  });
-  it("set_booking_outcome marks a started booking; a replayed key returns the same result and refusals carry their reason", async () => {
-    const insert = async (tenantId: string, startsAt: string, endsAt: string) => {
+  // Last: creates bookings after home_results above counted this week.
+  it("cancel_booking and set_booking_outcome replay idempotently and enforce guards", async () => {
+    const b = (await ok(c, "create_booking", book("cx-1", "12:00"), S.createBookingOutputSchema)).result;
+    const cx = k("cx-2", { bookingId: b.id, reason: "Customer called" });
+    const cx1 = await ok(c, "cancel_booking", cx, S.cancelBookingOutputSchema);
+    expect(cx1.result).toMatchObject({ booking: { id: b.id, status: "cancelled" }, reason: "Customer called",
+      customerNotice: "no_customer" });
+    expect(await ok(c, "cancel_booking", cx)).toEqual(cx1);
+    const b2 = (await ok(c, "create_booking", book("cx-3", "12:00"), S.createBookingOutputSchema)).result;
+    expect(b2.status).toBe("confirmed");
+    await ok(c, "cancel_booking", k("cx-6", { bookingId: b2.id }));
+    expect([await ecode(c, "cancel_booking", k("cx-4", { bookingId: randomUUID() })),
+      (await call(c, "cancel_booking", k("cx-5", { bookingId: b.id, reason: "x".repeat(501) }))).isError]).toEqual(["NotFound", true]);
+    const ins = async (starts: string, ends: string) => {
       const id = randomUUID();
-      await fixture.service((tx) => tx.query(
-        `INSERT INTO bookings (tenant_id,id,resource_id,starts_at,ends_at,occupied_starts_at,occupied_ends_at,
-           buffer_before_minutes,buffer_after_minutes,status,created_at)
-         VALUES ($1,$2,$3,$4,$5,$4,$5,0,0,'confirmed',$6)`, [tenantId, id, tenant.resourceId, startsAt, endsAt, NOW]));
+      await q("INSERT INTO bookings (tenant_id,id,resource_id,starts_at,ends_at,occupied_starts_at,occupied_ends_at," +
+        "buffer_before_minutes,buffer_after_minutes,status,created_at) VALUES ($1,$2,$3,$4,$5,$4,$5,0,0,'confirmed',$6)",
+      [TA, id, T.r, starts, ends, NOW]);
       return id;
     };
-    // Started a month before the fixed clock, so home_results (this week) does not count it.
-    const id = await insert(fixture.a.tenantId, "2026-09-14T09:00:00.000Z", "2026-09-14T10:00:00.000Z");
-    const args = { idempotencyKey: "oc-1", bookingId: id, outcome: "completed" };
-    const first = await callTool(client, "set_booking_outcome", args);
-    expect(setBookingOutcomeOutputSchema.parse(first.value).result).toMatchObject({
-      booking: { id, status: "confirmed" }, outcome: "completed", outcomeAt: NOW, changed: true,
-    });
-    expect((await callTool(client, "set_booking_outcome", args)).value).toEqual(first.value);
-    const replaced = await callTool(client, "set_booking_outcome", { idempotencyKey: "oc-2", bookingId: id, outcome: "no_show" });
-    expect(setBookingOutcomeOutputSchema.parse(replaced.value).result).toMatchObject({ outcome: "no_show", changed: true });
-    const same = await callTool(client, "set_booking_outcome", { idempotencyKey: "oc-3", bookingId: id, outcome: "no_show" });
-    expect(setBookingOutcomeOutputSchema.parse(same.value).result).toMatchObject({ changed: false });
-    const listed = bookingPageSchema.parse((await callTool(client, "list_bookings", {
-      from: "2026-09-14T00:00:00.000Z", to: "2026-09-15T00:00:00.000Z",
-    })).value);
-    expect(listed.items.find((item) => item.id === id)).toMatchObject({ outcome: "no_show" });
-
-    // A booking that starts after the clock is refused with its reason; nothing is written.
-    const future = await insert(fixture.a.tenantId, "2026-12-07T09:00:00.000Z", "2026-12-07T10:00:00.000Z");
-    const early = await callTool(client, "set_booking_outcome", { idempotencyKey: "oc-4", bookingId: future, outcome: "completed" });
-    expect(early.isError).toBe(true);
-    expect(apiErrorBodySchema.parse(early.value).error).toMatchObject({ code: "Conflict", details: { reason: "booking_not_started" } });
-    await fixture.service((tx) => tx.query("DELETE FROM bookings WHERE tenant_id=$1 AND id=$2", [fixture.a.tenantId, future]));
-
-    // A foreign or unknown ID is not found; a bad body is refused.
-    const foreign = await callTool(other, "set_booking_outcome", { idempotencyKey: "oc-5", bookingId: id, outcome: "completed" });
-    expect(apiErrorBodySchema.parse(foreign.value).error.code).toBe("NotFound");
-    const missing = await callTool(client, "set_booking_outcome", { idempotencyKey: "oc-6", bookingId: randomUUID(), outcome: "completed" });
-    expect(apiErrorBodySchema.parse(missing.value).error.code).toBe("NotFound");
-    expect((await callTool(client, "set_booking_outcome", { idempotencyKey: "oc-7", bookingId: id, outcome: "unknown" })).isError).toBe(true);
+    const id = await ins(at("09:00", "2026-09-14"), at("10:00", "2026-09-14"));
+    const oc = (key: string, bookingId: string, outcome: string) => k(key, { bookingId, outcome });
+    const o1 = await ok(c, "set_booking_outcome", oc("oc-1", id, "completed"), S.setBookingOutcomeOutputSchema);
+    expect(o1.result).toMatchObject({ booking: { id, status: "confirmed" }, outcome: "completed", outcomeAt: NOW, changed: true });
+    expect(await ok(c, "set_booking_outcome", oc("oc-1", id, "completed"))).toEqual(o1);
+    expect((await ok(c, "set_booking_outcome", oc("oc-2", id, "no_show"), S.setBookingOutcomeOutputSchema)).result)
+      .toMatchObject({ outcome: "no_show", changed: true });
+    expect((await ok(c, "set_booking_outcome", oc("oc-3", id, "no_show"), S.setBookingOutcomeOutputSchema)).result)
+      .toMatchObject({ changed: false });
+    const listArgs = { from: at("00:00", "2026-09-14"), to: at("00:00", "2026-09-15") };
+    expect((await ok(c, "list_bookings", listArgs, S.bookingPageSchema)).items.find((i) => i.id === id))
+      .toMatchObject({ outcome: "no_show" });
+    const fut = await ins(at("09:00", "2026-12-07"), at("10:00", "2026-12-07"));
+    expect(await err(c, "set_booking_outcome", oc("oc-4", fut, "completed")))
+      .toMatchObject({ code: "Conflict", details: { reason: "booking_not_started" } });
+    await q("DELETE FROM bookings WHERE tenant_id=$1 AND id=$2", [TA, fut]);
+    expect([await ecode(o, "set_booking_outcome", oc("oc-5", id, "completed")),
+      await ecode(c, "set_booking_outcome", oc("oc-6", randomUUID(), "completed")),
+      (await call(c, "set_booking_outcome", oc("oc-7", id, "unknown"))).isError]).toEqual(["NotFound", "NotFound", true]);
   });
 });

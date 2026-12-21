@@ -1,49 +1,37 @@
+import { createDemoActions } from "./demo/actions";
 import { createDemoAdapter, type DemoControls } from "./demo/adapter";
+import { createDemoDocumentIntake } from "./demo/document-intake";
 import { createDemoMedia, type DemoMediaControls } from "./demo/media";
 import { createDemoSites, type DemoSiteControls } from "./demo/sites";
-import { createDemoDocumentIntake } from "./demo/document-intake";
 import { createDemoTranscripts } from "./demo/transcripts";
-import { createDemoActions } from "./demo/actions";
 import { createHttpClient } from "./http-client";
 import type { ZsApi } from "./types";
 
 export * from "./errors";
 export type * from "./types";
-export { ACTION_PAGE_SIZE, bookingCustomerName, byContactName, CONTACT_IDS_PER_CALL, CONTACT_PAGE_SIZE, matchesSearch, normalizePhone, RUN_PAGE_SIZE, THREAD_PAGE_SIZE } from "./types";
-
-/** Where the browser sends API calls in live mode: the same-origin proxy in app/api. */
-export const API_PROXY_PATH = "/api";
-
-export interface ApiRuntimeConfig {
-  mode?: string | undefined;
-}
+export {
+  ACTION_PAGE_SIZE, bookingCustomerName, byContactName, CONTACT_IDS_PER_CALL, CONTACT_PAGE_SIZE,
+  matchesSearch, normalizePhone, RUN_PAGE_SIZE, THREAD_PAGE_SIZE,
+} from "./types";
 
 export interface ApiRuntime {
-  api: ZsApi;
-  mode: "live" | "demo";
-  /** Only set in demo mode: acts as a second person, to show conflicts. */
-  demo: (DemoControls & DemoSiteControls & DemoMediaControls) | null;
+  api: ZsApi; mode: "live" | "demo"; demo: (DemoControls & DemoSiteControls & DemoMediaControls) | null;
 }
+/** next.config.ts sets NEXT_PUBLIC_API_MODE="live" when ZS_API_URL is set; it carries no URL or token. */
+export const readEnvConfig = () => ({ mode: process.env.NEXT_PUBLIC_API_MODE });
 
-/** next.config.ts sets NEXT_PUBLIC_API_MODE to "live" when the build has ZS_API_URL. It carries no URL or token. */
-export function readEnvConfig(): ApiRuntimeConfig {
-  return { mode: process.env.NEXT_PUBLIC_API_MODE };
-}
-
-/** The only place that picks HTTP or demo. Components use `useApi()`, never an adapter. */
-export function createApi(config: ApiRuntimeConfig = readEnvConfig()): ApiRuntime {
+export function createApi(config: { mode?: string | undefined } = readEnvConfig()): ApiRuntime {
   if (config.mode !== "live") {
-    const demo = createDemoAdapter({ latencyMs: 180 });
-    const sites = createDemoSites({ latencyMs: 180 });
-    const media = createDemoMedia({ latencyMs: 180 });
+    const opts = { latencyMs: 180 };
+    const [demo, sites, media] = [createDemoAdapter(opts), createDemoSites(opts), createDemoMedia(opts)];
     return {
-      api: { ...demo, ...sites.api, ...media.api, ...createDemoTranscripts({ latencyMs: 180 }), ...createDemoActions({ latencyMs: 180 }), ...createDemoDocumentIntake({ latencyMs: 180 }) },
+      api: {
+        ...demo, ...sites.api, ...media.api,
+        ...createDemoTranscripts(opts), ...createDemoActions(opts), ...createDemoDocumentIntake(opts),
+      },
       mode: "demo",
       demo: { ...demo, ...sites.controls, ...media.controls },
     };
   }
-  // No token here: the proxy adds it on the server.
-  const http = createHttpClient({ baseUrl: API_PROXY_PATH });
-  // Live mode reads only the API: no area falls back to the demo workspace.
-  return { api: http, mode: "live", demo: null };
+  return { api: createHttpClient({ baseUrl: "/api" }), mode: "live", demo: null };
 }

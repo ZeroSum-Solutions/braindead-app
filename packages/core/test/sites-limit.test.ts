@@ -2,22 +2,17 @@ import { describe, expect, it } from "vitest";
 import { forEachLimited } from "../src/sites/limit.js";
 
 describe("forEachLimited", () => {
-  it("runs every item with at most the limit in flight", async () => {
-    let inFlight = 0;
-    let peak = 0;
-    const done: number[] = [];
-    await forEachLimited(Array.from({ length: 40 }, (_, index) => index), 12, async (item) => {
-      inFlight += 1;
-      peak = Math.max(peak, inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 2));
+  it("caps concurrency at the limit and rejects with the first error", async () => {
+    let inFlight = 0, peak = 0;
+    const done: number[] = [], items = Array.from({ length: 40 }, (_, i) => i);
+    await forEachLimited(items, 12, async (item) => {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise((r) => setTimeout(r, 2));
       inFlight -= 1;
       done.push(item);
     });
     expect(peak).toBe(12);
-    expect(done.sort((a, b) => a - b)).toEqual(Array.from({ length: 40 }, (_, index) => index));
-  });
-
-  it("rejects with the first error", async () => {
-    await expect(forEachLimited([1, 2, 3], 2, async (item) => { if (item === 2) throw new Error("two"); })).rejects.toThrow("two");
+    expect(done.sort((a, b) => a - b)).toEqual(items);
+    await expect(forEachLimited([1, 2, 3], 2, async (i) => { if (i === 2) throw new Error("two"); })).rejects.toThrow("two");
   });
 });

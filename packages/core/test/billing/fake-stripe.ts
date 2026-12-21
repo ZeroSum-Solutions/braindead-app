@@ -1,275 +1,142 @@
-// In-process stand-in for Stripe's POST /v1/checkout/sessions (docs/requirements/stripe.md,
-// "Provider behaviour"), written from the public behaviour in our own words. It listens on
-// 127.0.0.1 only, reads the form body, checks the Bearer key, remembers idempotency keys for 24
-// hours on an injected clock and plays scripted answers so tests can force every outcome the
-// client classifies. Nothing leaves the process.
+// Loopback fake for Stripe POST /v1/checkout/sessions plus shared mock-HTTP helpers for fake-stripe-plans.ts.
 import { randomBytes } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-export const FAKE_STRIPE_WINDOW_MS = 24 * 60 * 60 * 1000;
-
-/**
- * What one request does, in script order; once the script is used up the fallback runs
- * (normally "accept").
- * - accept: what Stripe does: auth, idempotency, validate, create a session, answer 200;
- * - lose-reply: as accept, then destroy the socket instead of answering;
- * - drop: destroy the socket without processing anything;
- * - respond: answer this status and JSON body (or raw text); nothing is created or remembered;
- * - error: shorthand for respond with Stripe's error envelope `{ error: { type, code?, message } }`;
- * - huge: answer a JSON body of exactly `huge` bytes (with a valid `id` and `url`); nothing is created;
- * - hold: call `reached`, then wait for the promise before acting as `then` (default accept).
- *   A held accept counts as "in flight" for its key from the moment it arrives, so a concurrent
- *   request with the same key answers 409 like Stripe does.
- */
+export const FAKE_STRIPE_WINDOW_MS = 86_400_000;
 export type FakeStripeBehaviour =
-  | "accept"
-  | "lose-reply"
-  | "drop"
+  | "accept" | "lose-reply" | "drop"
   | { readonly respond: number; readonly body?: unknown; readonly raw?: string; readonly headers?: Readonly<Record<string, string>> }
   | { readonly error: number; readonly type: string; readonly code?: string }
   | { readonly huge: number; readonly status?: number }
   | { readonly hold: Promise<void>; readonly then?: FakeStripeBehaviour; readonly reached?: () => void };
-
-export interface FakeStripeRequest {
-  readonly method: string;
-  readonly path: string;
-  readonly headers: IncomingHttpHeaders;
-  readonly raw: string;
-  /** The form body as ordered pairs, exactly as sent. */
-  readonly entries: ReadonlyArray<readonly [string, string]>;
-  /** The form body as a flat record (last value wins). */
-  readonly form: Readonly<Record<string, string>>;
-  /** The injected clock when the request arrived. */
-  readonly at: number;
+export interface MockRequest {
+  readonly method: string; readonly path: string; readonly headers: IncomingHttpHeaders;
+  readonly raw: string; readonly entries: ReadonlyArray<readonly [string, string]>; readonly form: Readonly<Record<string, string>>;
 }
-
+export interface FakeStripeRequest extends MockRequest { readonly at: number }
 export interface FakeStripeSession {
-  readonly id: string;
-  readonly object: "checkout.session";
-  readonly url: string;
-  readonly livemode: boolean;
-  readonly mode: string;
-  readonly status: "open";
-  readonly payment_status: "unpaid";
-  readonly amount_total: number;
-  readonly currency: string;
-  readonly client_reference_id: string | null;
-  readonly expires_at: number;
-  readonly metadata: Readonly<Record<string, string>>;
-  readonly success_url: string;
-  readonly cancel_url: string;
+  readonly id: string; readonly object: "checkout.session"; readonly url: string; readonly livemode: boolean; readonly mode: string;
+  readonly status: "open"; readonly payment_status: "unpaid"; readonly amount_total: number; readonly currency: string;
+  readonly client_reference_id: string | null; readonly expires_at: number; readonly metadata: Readonly<Record<string, string>>;
+  readonly success_url: string; readonly cancel_url: string;
 }
-
 export interface FakeStripe {
-  /** Base URL to give the client, `http://127.0.0.1:<port>`. */
-  readonly url: string;
-  /** Every request, repeats and refusals included. */
-  readonly received: readonly FakeStripeRequest[];
-  /** Sessions Stripe would have created: one per accepted key (or per accepted keyless request). */
-  readonly sessions: readonly FakeStripeSession[];
-  queue(...behaviours: FakeStripeBehaviour[]): void;
-  /** What a request does once the script is used up. */
-  setFallback(behaviour: FakeStripeBehaviour): void;
-  close(): Promise<void>;
+  readonly url: string; readonly received: readonly FakeStripeRequest[]; readonly sessions: readonly FakeStripeSession[];
+  queue(...b: FakeStripeBehaviour[]): void; setFallback(b: FakeStripeBehaviour): void; close(): Promise<void>;
 }
 
-type KeyRecord =
-  | { readonly state: "processing"; readonly raw: string; readonly at: number }
-  | { readonly state: "done"; readonly raw: string; readonly at: number; readonly status: number; readonly response: unknown };
-
-const stripeError = (type: string, message: string, extra: Readonly<Record<string, string>> = {}) =>
+export const stripeErr = (type: string, message: string, extra: Readonly<Record<string, string>> = {}) =>
   ({ error: { type, message, ...extra } });
-
-function readBody(req: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
-  });
-}
-
-function reply(res: ServerResponse, status: number, body: unknown, headers: Readonly<Record<string, string>> = {}): void {
+export const replyJson = (res: ServerResponse, status: number, body: unknown, headers: Readonly<Record<string, string>> = {}) => {
   if (res.destroyed || res.writableEnded) return;
-  const text = typeof body === "string" ? body : JSON.stringify(body ?? null);
   res.writeHead(status, { "content-type": "application/json", ...headers });
-  res.end(text);
-}
-
-const alnum = (length: number) => randomBytes(length).toString("base64").replace(/[^A-Za-z0-9]/g, "").padEnd(length, "x").slice(0, length);
-
-/** A session-shaped JSON object of exactly `bytes` bytes (at least the size of its frame). */
-function hugeBody(bytes: number): string {
-  const id = `cs_test_${alnum(24)}`;
-  const head = `{"id":"${id}","url":"https://checkout.stripe.test/c/pay/${id}","pad":"`;
-  return `${head}${"a".repeat(Math.max(0, bytes - head.length - 2))}"}`;
-}
-
-export async function startFakeStripe(options: {
-  readonly secretKey: string;
-  readonly clock: { now(): Date };
-  readonly windowMs?: number;
-}): Promise<FakeStripe> {
-  const windowMs = options.windowMs ?? FAKE_STRIPE_WINDOW_MS;
-  const livemode = /^(sk|rk)_live_/.test(options.secretKey);
-  const now = () => options.clock.now().getTime();
-  const received: FakeStripeRequest[] = [];
-  const sessions: FakeStripeSession[] = [];
-  const keys = new Map<string, KeyRecord>();
-  const script: FakeStripeBehaviour[] = [];
-  let fallback: FakeStripeBehaviour = "accept";
-
-  /** The refusal Stripe gives before it looks at the key, or null. */
-  function refusal(request: FakeStripeRequest): { status: number; body: unknown } | null {
-    if (request.path !== "/v1/checkout/sessions")
-      return { status: 404, body: stripeError("invalid_request_error", "Unrecognized request URL.") };
-    if (request.method !== "POST")
-      return { status: 404, body: stripeError("invalid_request_error", "Unrecognized request URL (method).") };
-    const auth = request.headers.authorization;
-    if (!auth) return { status: 401, body: stripeError("invalid_request_error", "You did not provide an API key.") };
-    if (auth !== `Bearer ${options.secretKey}`)
-      return { status: 401, body: stripeError("invalid_request_error", "Invalid API Key provided.") };
-    if (!String(request.headers["content-type"] ?? "").startsWith("application/x-www-form-urlencoded"))
-      return { status: 400, body: stripeError("invalid_request_error", "Invalid request body encoding.") };
-    return null;
-  }
-
-  /** Parameter checks after the key: what a fresh request with bad parameters is told. */
-  function invalid(request: FakeStripeRequest): { status: number; body: unknown } | null {
-    const form = request.form;
-    for (const required of ["mode", "success_url", "line_items[0][price_data][currency]", "line_items[0][price_data][unit_amount]"])
-      if (!(required in form))
-        return { status: 400, body: stripeError("invalid_request_error", `Missing required param: ${required}.`, { code: "parameter_missing", param: required }) };
-    if (!/^\d+$/.test(form["line_items[0][price_data][unit_amount]"]!))
-      return { status: 400, body: stripeError("invalid_request_error", "Invalid integer.", { code: "parameter_invalid_integer", param: "unit_amount" }) };
-    if ("expires_at" in form) {
-      const ahead = Number(form.expires_at) * 1000 - now();
-      if (!/^\d+$/.test(form.expires_at!) || ahead < 30 * 60 * 1000 || ahead > 24 * 60 * 60 * 1000)
-        return { status: 400, body: stripeError("invalid_request_error", "expires_at must be 30 minutes to 24 hours ahead.", { param: "expires_at" }) };
-    }
-    return null;
-  }
-
-  function createSession(request: FakeStripeRequest): FakeStripeSession {
-    const form = request.form;
-    const id = `cs_${livemode ? "live" : "test"}_${alnum(24)}`;
-    const metadata: Record<string, string> = {};
-    for (const [key, value] of request.entries) {
-      const match = /^metadata\[([^\]]+)\]$/.exec(key);
-      if (match) metadata[match[1]!] = value;
-    }
-    const quantity = Number(form["line_items[0][quantity]"] ?? "1");
-    const session: FakeStripeSession = {
-      id,
-      object: "checkout.session",
-      url: `https://checkout.stripe.test/c/pay/${id}`,
-      livemode,
-      mode: form.mode!,
-      status: "open",
-      payment_status: "unpaid",
-      amount_total: Number(form["line_items[0][price_data][unit_amount]"]) * quantity,
-      currency: form["line_items[0][price_data][currency]"]!,
-      client_reference_id: form.client_reference_id ?? null,
-      expires_at: form.expires_at === undefined ? Math.floor(now() / 1000) + 24 * 3600 : Number(form.expires_at),
-      metadata,
-      success_url: form.success_url!,
-      cancel_url: form.cancel_url ?? "",
-    };
-    sessions.push(session);
-    return session;
-  }
-
-  async function accept(request: FakeStripeRequest, res: ServerResponse, waits: Promise<void>[], loseReply: boolean): Promise<void> {
-    const answer = async (status: number, body: unknown, headers: Readonly<Record<string, string>> = {}) => {
-      await Promise.all(waits);
-      if (loseReply) res.socket?.destroy();
-      else reply(res, status, body, headers);
-    };
-    const refused = refusal(request);
-    if (refused) return answer(refused.status, refused.body);
-    const header = request.headers["idempotency-key"];
-    const key = typeof header === "string" ? header : null;
-    if (key !== null) {
-      const found = keys.get(key);
-      if (found && now() - found.at > windowMs) keys.delete(key);
-      const record = keys.get(key);
-      if (record?.state === "processing")
-        return answer(409, stripeError("idempotency_error", "There is currently another in-progress request using this Idempotency Key.", { code: "idempotency_key_in_use" }));
-      if (record?.state === "done") {
-        if (record.raw === request.raw) return answer(record.status, record.response, { "idempotent-replayed": "true" });
-        return answer(400, stripeError("idempotency_error", "Keys for idempotent requests can only be used with the same parameters they were first used with."));
-      }
-      keys.set(key, { state: "processing", raw: request.raw, at: request.at });
-    }
-    try {
-      await Promise.all(waits);
-    } catch (cause) {
-      if (key !== null) keys.delete(key);
-      throw cause;
-    }
-    // Like Stripe, a validation failure is also remembered for its key and replayed.
-    const bad = invalid(request);
-    const status = bad ? bad.status : 200;
-    const response = bad ? bad.body : createSession(request);
-    if (key !== null) keys.set(key, { state: "done", raw: request.raw, at: request.at, status, response });
-    if (loseReply) res.socket?.destroy();
-    else reply(res, status, response);
-  }
-
-  async function act(behaviour: FakeStripeBehaviour, request: FakeStripeRequest, res: ServerResponse, waits: Promise<void>[]): Promise<void> {
-    if (behaviour === "accept" || behaviour === "lose-reply") return accept(request, res, waits, behaviour === "lose-reply");
-    if (behaviour === "drop") {
-      await Promise.all(waits);
-      res.socket?.destroy();
-      return;
-    }
-    if ("hold" in behaviour) {
-      behaviour.reached?.();
-      return act(behaviour.then ?? "accept", request, res, [...waits, behaviour.hold]);
-    }
-    await Promise.all(waits);
-    if ("huge" in behaviour) return reply(res, behaviour.status ?? 200, hugeBody(behaviour.huge));
-    if ("error" in behaviour)
-      return reply(res, behaviour.error, stripeError(behaviour.type, "Scripted failure.", behaviour.code === undefined ? {} : { code: behaviour.code }));
-    return reply(res, behaviour.respond, behaviour.raw ?? behaviour.body ?? "", behaviour.headers);
-  }
-
+  res.end(typeof body === "string" ? body : JSON.stringify(body ?? null));
+};
+const readBody = (req: IncomingMessage) => new Promise<string>((res, rej) => {
+  const chunks: Buffer[] = [];
+  req.on("data", (c: Buffer) => chunks.push(c));
+  req.on("end", () => res(Buffer.concat(chunks).toString("utf8")));
+  req.on("error", rej);
+});
+export async function listenMockServer(handler: (req: MockRequest, res: ServerResponse) => void | Promise<void>) {
   const server = createServer((req, res) => {
     res.on("error", () => {});
     void (async () => {
-      const raw = await readBody(req);
-      const entries = [...new URLSearchParams(raw).entries()] as Array<[string, string]>;
-      const request: FakeStripeRequest = {
-        method: req.method ?? "",
-        path: (req.url ?? "/").split("?")[0] ?? "/",
-        headers: req.headers,
-        raw,
-        entries,
-        form: Object.fromEntries(entries),
-        at: now(),
-      };
-      received.push(request);
-      await act(script.shift() ?? fallback, request, res, []);
+      const raw = await readBody(req), entries = [...new URLSearchParams(raw).entries()] as Array<[string, string]>;
+      await handler({ method: req.method ?? "", path: (req.url ?? "/").split("?")[0] ?? "/",
+        headers: req.headers, raw, entries, form: Object.fromEntries(entries) }, res);
     })().catch(() => { res.socket?.destroy(); });
   });
-  // A client that gives up mid-answer resets its socket; that is the client's business.
-  server.on("connection", (socket) => socket.on("error", () => {}));
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-  const { port } = server.address() as AddressInfo;
-
+  server.on("connection", (s) => s.on("error", () => {}));
+  await new Promise<void>((res, rej) => { server.once("error", rej); server.listen(0, "127.0.0.1", () => res()); });
   return {
-    url: `http://127.0.0.1:${port}`,
-    received,
-    sessions,
-    queue(...behaviours) { script.push(...behaviours); },
-    setFallback(behaviour) { fallback = behaviour; },
-    close() {
-      server.closeAllConnections();
-      return new Promise<void>((resolve) => server.close(() => resolve()));
-    },
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    close: () => { server.closeAllConnections(); return new Promise<void>((r) => server.close(() => r())); },
   };
+}
+
+const alnum = (n: number) => randomBytes(n).toString("base64").replace(/[^A-Za-z0-9]/g, "").padEnd(n, "x").slice(0, n);
+const hugeBody = (bytes: number) => {
+  const id = `cs_test_${alnum(24)}`, head = `{"id":"${id}","url":"https://checkout.stripe.test/c/pay/${id}","pad":"`;
+  return `${head}${"a".repeat(Math.max(0, bytes - head.length - 2))}"}`;
+};
+const bad = (msg: string, extra?: Record<string, string>) => ({ status: 400, body: stripeErr("invalid_request_error", msg, extra) });
+
+export async function startFakeStripe(opts: {
+  readonly secretKey: string; readonly clock: { now(): Date }; readonly windowMs?: number;
+}): Promise<FakeStripe> {
+  const windowMs = opts.windowMs ?? FAKE_STRIPE_WINDOW_MS, livemode = /^(sk|rk)_live_/.test(opts.secretKey);
+  const now = () => opts.clock.now().getTime();
+  const received: FakeStripeRequest[] = [], sessions: FakeStripeSession[] = [], script: FakeStripeBehaviour[] = [];
+  const keys = new Map<string, { state: "processing" | "done"; raw: string; at: number; status?: number; response?: unknown }>();
+  let fallback: FakeStripeBehaviour = "accept";
+
+  const refusal = (r: FakeStripeRequest) => {
+    if (r.path !== "/v1/checkout/sessions" || r.method !== "POST")
+      return { status: 404, body: stripeErr("invalid_request_error", "Unrecognized request URL.") };
+    if (r.headers.authorization !== `Bearer ${opts.secretKey}`)
+      return { status: 401, body: stripeErr("invalid_request_error", "Invalid API Key provided.") };
+    return String(r.headers["content-type"] ?? "").startsWith("application/x-www-form-urlencoded")
+      ? null : bad("Invalid request body encoding.");
+  };
+  const invalid = (f: Readonly<Record<string, string>>) => {
+    for (const k of ["mode", "success_url", "line_items[0][price_data][currency]", "line_items[0][price_data][unit_amount]"])
+      if (!(k in f)) return bad(`Missing required param: ${k}.`, { code: "parameter_missing", param: k });
+    if (!/^\d+$/.test(f["line_items[0][price_data][unit_amount]"]!))
+      return bad("Invalid integer.", { code: "parameter_invalid_integer", param: "unit_amount" });
+    if ("expires_at" in f) {
+      const ahead = Number(f.expires_at) * 1000 - now();
+      if (!/^\d+$/.test(f.expires_at!) || ahead < 1_800_000 || ahead > 86_400_000)
+        return bad("expires_at out of range.", { param: "expires_at" });
+    }
+    return null;
+  };
+  const makeSession = (r: FakeStripeRequest): FakeStripeSession => {
+    const f = r.form, id = `cs_${livemode ? "live" : "test"}_${alnum(24)}`;
+    const metadata = Object.fromEntries(r.entries.flatMap(([k, v]) => /^metadata\[([^\]]+)\]$/.test(k) ? [[k.slice(9, -1), v]] : []));
+    const s: FakeStripeSession = { id, object: "checkout.session", url: `https://checkout.stripe.test/c/pay/${id}`, livemode,
+      mode: f.mode!, status: "open", payment_status: "unpaid", currency: f["line_items[0][price_data][currency]"]!,
+      amount_total: Number(f["line_items[0][price_data][unit_amount]"]) * Number(f["line_items[0][quantity]"] ?? "1"),
+      client_reference_id: f.client_reference_id ?? null, success_url: f.success_url!, cancel_url: f.cancel_url ?? "",
+      expires_at: f.expires_at === undefined ? Math.floor(now() / 1000) + 86_400 : Number(f.expires_at), metadata };
+    sessions.push(s); return s;
+  };
+  async function accept(r: FakeStripeRequest, res: ServerResponse, waits: Promise<void>[], loseReply: boolean): Promise<void> {
+    const send = async (st: number, body: unknown, hdrs: Readonly<Record<string, string>> = {}) => {
+      await Promise.all(waits); if (loseReply) res.socket?.destroy(); else replyJson(res, st, body, hdrs);
+    };
+    const refused = refusal(r);
+    if (refused) return send(refused.status, refused.body);
+    const key = typeof r.headers["idempotency-key"] === "string" ? r.headers["idempotency-key"] : null;
+    if (key !== null) {
+      const prev = keys.get(key); if (prev && now() - prev.at > windowMs) keys.delete(key);
+      const rec = keys.get(key);
+      if (rec?.state === "processing")
+        return send(409, stripeErr("idempotency_error", "Idempotency key in use.", { code: "idempotency_key_in_use" }));
+      if (rec?.state === "done") return rec.raw === r.raw
+        ? send(rec.status!, rec.response, { "idempotent-replayed": "true" })
+        : send(400, stripeErr("idempotency_error", "Idempotency key reused with different parameters."));
+      keys.set(key, { state: "processing", raw: r.raw, at: r.at });
+    }
+    try { await Promise.all(waits); } catch (e) { if (key !== null) keys.delete(key); throw e; }
+    const err = invalid(r.form), [status, response] = err ? [err.status, err.body] : [200, makeSession(r)];
+    if (key !== null) keys.set(key, { state: "done", raw: r.raw, at: r.at, status, response });
+    if (loseReply) res.socket?.destroy(); else replyJson(res, status, response);
+  }
+  async function act(b: FakeStripeBehaviour, r: FakeStripeRequest, res: ServerResponse, waits: Promise<void>[]): Promise<void> {
+    if (b === "accept" || b === "lose-reply") return accept(r, res, waits, b === "lose-reply");
+    if (b === "drop") { await Promise.all(waits); res.socket?.destroy(); return; }
+    if ("hold" in b) { b.reached?.(); return act(b.then ?? "accept", r, res, [...waits, b.hold]); }
+    await Promise.all(waits);
+    if ("huge" in b) return replyJson(res, b.status ?? 200, hugeBody(b.huge));
+    if ("error" in b) return replyJson(res, b.error, stripeErr(b.type, "Scripted failure.", b.code ? { code: b.code } : {}));
+    return replyJson(res, b.respond, b.raw ?? b.body ?? "", b.headers);
+  }
+  const server = await listenMockServer(async (req, res) => {
+    const full: FakeStripeRequest = { ...req, at: now() };
+    received.push(full);
+    await act(script.shift() ?? fallback, full, res, []);
+  });
+  return { url: server.url, received, sessions, queue(...b) { script.push(...b); }, setFallback(b) { fallback = b; }, close: server.close };
 }

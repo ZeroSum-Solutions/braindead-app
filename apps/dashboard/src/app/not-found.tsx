@@ -3,7 +3,6 @@ import Link from "next/link";
 import { PageHeader } from "@/components/ui/page-header";
 
 export const metadata: Metadata = { title: "Page not found" };
-
 export default function NotFound() {
   return (
     <div className="py-16">

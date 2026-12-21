@@ -7,19 +7,12 @@ import { THEME_SCRIPT } from "@/lib/theme-script";
 import { Providers } from "./providers";
 import "./globals.css";
 
-// Manrope (SIL OFL 1.1, fonts/Manrope-OFL.txt), Direction A's one typeface: the latin variable
-// file from @fontsource-variable/manrope 5.3.0, kept in the repo so a build never fetches from
-// Google (a failed fetch broke a CI build on 2026-10-22). The service worker does not cache
-// fonts, so a cold offline open falls back to the system font.
+// Bundled locally so builds never depend on Google Fonts; SW skips fonts so offline falls back to system sans.
 const manrope = localFont({
   src: "./fonts/manrope-latin-wght-normal.woff2",
-  display: "swap",
-  variable: "--font-manrope",
-  weight: "200 800",
-  fallback: ["ui-sans-serif", "system-ui", "sans-serif"],
+  display: "swap", variable: "--font-manrope", weight: "200 800", fallback: ["ui-sans-serif", "system-ui", "sans-serif"],
 });
 
-// Static metadata is the same for every business, so it names the product, not a tenant.
 export const metadata: Metadata = {
   title: { default: PRODUCT_NAME, template: `%s | ${PRODUCT_NAME}` },
   description: "Run your business from your phone: results, inbox, calendar, customers, site and agents.",
@@ -33,27 +26,15 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  width: "device-width",
-  initialScale: 1,
-  viewportFit: "cover",
-  themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
-    { media: "(prefers-color-scheme: dark)", color: "#ffffff" },
-  ],
+  width: "device-width", initialScale: 1, viewportFit: "cover",
+  themeColor: [{ media: "(prefers-color-scheme: light)", color: "#ffffff" }, { media: "(prefers-color-scheme: dark)", color: "#ffffff" }],
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    // The theme script may set data-theme before React hydrates, hence the suppressed warning.
     <html lang="en-US" className={manrope.variable} data-theme="light" suppressHydrationWarning>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
-      </head>
-      <body>
-        <Providers>
-          <AppShell>{children}</AppShell>
-        </Providers>
-      </body>
+      <head><script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} /></head>
+      <body><Providers><AppShell>{children}</AppShell></Providers></body>
     </html>
   );
 }

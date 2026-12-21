@@ -1,62 +1,57 @@
 import { expect, test, type Page } from "@playwright/test";
+import { btn, clickBtn } from "./helpers";
 
-const pageColor = (page: Page) => page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
-const barColor = (page: Page) => page.locator('meta[name="theme-color"]').first();
-
-/** Hydration mismatches and other page errors, collected for the whole test. */
-function collectErrors(page: Page) {
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  page.on("console", (message) => { if (message.type() === "error" && /hydrat|Minified React error #(418|422|423|425)/i.test(message.text())) errors.push(message.text()); });
-  return errors;
-}
+const bg = (page: Page) => page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+const bar = (page: Page) => page.locator('meta[name="theme-color"]').first();
+const expectDark = async (page: Page) => {
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(bar(page)).toHaveAttribute("content", "#0e0e11");
+};
 
 test.describe("theme", () => {
   test("light is the default, and Dark in Settings sticks across a reload", async ({ page }) => {
-    const errors = collectErrors(page);
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => {
+      if (m.type() === "error" && /hydrat|Minified React error #(418|422|423|425)/i.test(m.text())) errors.push(m.text());
+    });
     await page.goto("/account/settings");
-    const html = page.locator("html");
-    await expect(html).toHaveAttribute("data-theme", "light");
-    expect(await pageColor(page)).toBe("rgb(255, 255, 255)");
-
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    expect(await bg(page)).toBe("rgb(255, 255, 255)");
     const theme = page.getByRole("group", { name: "Theme" });
-    await theme.getByRole("button", { name: "Dark" }).click();
-    await expect(html).toHaveAttribute("data-theme", "dark");
-    expect(await pageColor(page)).toBe("rgb(14, 14, 17)");
-    await expect(barColor(page)).toHaveAttribute("content", "#0e0e11");
-
+    await clickBtn(theme, "Dark");
+    await expectDark(page);
+    expect(await bg(page)).toBe("rgb(14, 14, 17)");
     await page.reload();
-    await expect(theme.getByRole("button", { name: "Dark" })).toHaveAttribute("aria-pressed", "true");
-    await expect(barColor(page)).toHaveAttribute("content", "#0e0e11");
+    await expect(btn(theme, "Dark")).toHaveAttribute("aria-pressed", "true");
+    await expect(bar(page)).toHaveAttribute("content", "#0e0e11");
     expect(errors).toEqual([]);
   });
 
   test("the saved theme is on the page before any script of ours runs", async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem("zs-theme", "dark"));
-    // Block the app bundles: only the inline head script can set the theme now.
     await page.route(/\/_next\/static\/.*\.js$/, (route) => route.abort());
     await page.goto("/");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    expect(await pageColor(page)).toBe("rgb(14, 14, 17)");
+    expect(await bg(page)).toBe("rgb(14, 14, 17)");
   });
 
   test("a choice made in another tab applies here too", async ({ page, context }) => {
     await page.goto("/");
     const other = await context.newPage();
     await other.goto("/account/settings");
-    await other.getByRole("group", { name: "Theme" }).getByRole("button", { name: "Dark" }).click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    await expect(barColor(page)).toHaveAttribute("content", "#0e0e11");
+    await clickBtn(other.getByRole("group", { name: "Theme" }), "Dark");
+    await expectDark(page);
   });
 
   test("Match device follows the system colour scheme, browser bars included", async ({ page }) => {
     await page.emulateMedia({ colorScheme: "dark" });
     await page.addInitScript(() => localStorage.setItem("zs-theme", "system"));
     await page.goto("/");
-    expect(await pageColor(page)).toBe("rgb(14, 14, 17)");
-    await expect(barColor(page)).toHaveAttribute("content", "#0e0e11");
+    expect(await bg(page)).toBe("rgb(14, 14, 17)");
+    await expect(bar(page)).toHaveAttribute("content", "#0e0e11");
     await page.emulateMedia({ colorScheme: "light" });
-    expect(await pageColor(page)).toBe("rgb(255, 255, 255)");
-    await expect(barColor(page)).toHaveAttribute("content", "#ffffff");
+    expect(await bg(page)).toBe("rgb(255, 255, 255)");
+    await expect(bar(page)).toHaveAttribute("content", "#ffffff");
   });
 });

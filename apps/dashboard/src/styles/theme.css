@@ -1,50 +1,36 @@
 /*
- * Theme: the one place design tokens live.
- * Values from Direction A, "light tray" (design/directions/a-light-tray, chosen at G3 on
- * 2026-10-22): a white page, grey trays that hold white cards, Manrope, cobalt for where you
- * are, links, focus and the primary action, and an ink pill for the navigation.
- * Light is the default. Dark is the owner's choice in Settings (`data-theme` on <html>: light,
- * dark, or system, set before first paint by lib/theme-script.ts); it is A's roles moved onto
- * ink, with the trays darker than the cards as in light.
- * Components use the Tailwind names in @theme below, never raw hex.
+ * Design tokens (Direction A, "light tray"): white page, grey trays, white cards, Manrope,
+ * cobalt accent, ink floating nav. Light default; `data-theme` switches dark/system before paint.
  */
 :root {
   color-scheme: light;
-  /* Surface: white page, grey trays, white cards inside them */
   --bg: #ffffff;
   --surface: #ffffff;
   --surface-warm: #eeeef1;
   --tray: #eeeef1;
   --tray-deep: #e6e6ea;
-  /* A recessed panel inside a card (sub-tasks, a matched customer, a draft) */
   --inset: #f6f6f8;
-  /* Foreground */
   --fg: #141418;
   --fg-2: #33333b;
-  --muted: #55555f; /* 7.3:1 on white, 6.4:1 on a tray */
-  --meta: #62626c; /* 6.1:1 on white, 5.3:1 on a tray */
-  --faint: #8a8a93; /* large text only (dimmed cents) */
-  /* Border */
+  --muted: #55555f;
+  --meta: #62626c;
+  --faint: #8a8a93;
   --border: #e3e3e8;
   --border-soft: #ececf0;
-  --border-strong: #8e8e97; /* component edges, 3.3:1 on white */
-  /* Primary: the cobalt action fill (Send, Link, New) */
+  --border-strong: #8e8e97;
   --primary: #3047f0;
   --primary-on: #ffffff;
   --primary-hover: #2639d8;
   --primary-active: #1f2fbc;
-  /* Ink: the quiet solid action (Reconnect) and counts */
   --ink: #141418;
   --ink-on: #ffffff;
   --ink-hover: #2a2a31;
-  /* Accent: cobalt for the current place, links, focus, progress and selection */
   --accent: #3047f0;
   --accent-on: #ffffff;
   --accent-hover: #2639d8;
   --accent-active: #1f2fbc;
   --accent-tint: #ebeeff;
   --accent-ink: #2236c9;
-  /* Semantic: text colour and its tint (chips, icon tiles). Good news is cobalt. */
   --success: #2236c9;
   --success-tint: #e8ecff;
   --info: #0a5875;
@@ -53,21 +39,16 @@
   --warn-tint: #fff2d4;
   --danger: #a83020;
   --danger-tint: #fdebe8;
-  /* Destructive button: a solid red with a light label in both themes */
   --danger-solid: #a83020;
   --danger-on: #ffffff;
-  /* Floating navigation: an ink pill with a lit (accent) current item */
   --nav: #17171c;
   --nav-fg: #c9c9d2;
   --nav-fg-strong: #ffffff;
   --nav-focus: #9fb0ff;
-  /* Lighter than the accent: 3.95:1 against the bar, 4.52:1 for its white label */
-  --nav-lit: #5065ff;
-  /* Typography: fonts */
+  --nav-lit: #5065ff; /* 3.95:1 on bar, 4.52:1 under white label */
   --font-display: var(--font-manrope), ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-body: var(--font-manrope), ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  /* Typography: scale. Body copy is 15px; form fields stay 16px so phones do not zoom. */
   --text-xs: 12px;
   --text-caption: 13px;
   --text-sm: 14px;
@@ -78,11 +59,9 @@
   --text-2xl: 32px;
   --text-3xl: 40px;
   --text-4xl: 56px;
-  /* Typography: leading and tracking */
   --leading-body: 1.5;
   --leading-tight: 1.15;
   --tracking-display: -0.03em;
-  /* Spacing (4px base) */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -92,64 +71,44 @@
   --space-8: 32px;
   --space-10: 40px;
   --space-12: 48px;
-  /* Radius: tray 28, card 20, inner panel 14, pill */
   --radius-sm: 10px;
   --radius-md: 14px;
   --radius-lg: 20px;
   --radius-tray: 28px;
   --radius-pill: 9999px;
-  /* Elevation */
   --elev-flat: none;
   --elev-ring: 0 0 0 1px var(--border);
   --elev-card: 0 0 0 1px rgba(20, 20, 24, 0.05), 0 1px 2px rgba(20, 20, 24, 0.05), 0 6px 16px -8px rgba(20, 20, 24, 0.1);
   --elev-card-hover: 0 0 0 1px rgba(20, 20, 24, 0.07), 0 2px 4px rgba(20, 20, 24, 0.06), 0 14px 28px -12px rgba(20, 20, 24, 0.18);
-  /* Menus, sheets, the floating nav and toasts */
   --elev-raised: 0 14px 34px -10px rgba(20, 20, 24, 0.45), 0 3px 8px rgba(20, 20, 24, 0.18);
-  /* Card fill: flat white in A (the name is kept so older call sites still resolve). */
   --surface-lit: var(--surface);
-  /* Recessed wells for inputs */
   --elev-well: inset 0 0 0 1px var(--border);
-  /* Text fields: an edge that meets 3:1 against the card (WCAG 1.4.11). */
   --elev-field: inset 0 0 0 1px var(--border-strong);
-  /* Avatar initials: how much ink is mixed into the pop so it reads on the fill */
   --avatar-ink: 60%;
   --avatar-drop: rgb(20 20 24 / 0.08);
-  /* Dims the page behind a dialog. */
   --overlay: rgb(20 20 24 / 0.35);
-  /* Switch thumb and the selected segment: lifted controls that sit on a track. */
   --control-thumb: #ffffff;
   --control-on: #ffffff;
   --control-off: #d4d5dc;
-  /* Fill for inputs. */
   --well: #f7f7f9;
-  /* Segmented control: the track and its edge; the selected segment is --control-on, outlined
-     3:1 against the track. */
   --segment-track: #e6e6ea;
   --segment-edge: #e6e6ea;
   --segment-ring: #74747e;
-  /* Loading placeholders: visible on the page, a tray and a card. */
   --skeleton: #e6e6ea;
-  /* Focus: inner gap in the page colour, outer ring in the accent */
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
-  /* Motion (strong ease-out, under 300ms) */
   --motion-press: 110ms;
   --motion-fast: 140ms;
   --motion-base: 200ms;
   --motion-spring: 520ms;
   --ease-standard: cubic-bezier(0.23, 1, 0.32, 1);
-  /* A real spring (stiffness ~180, damping ~12) sampled for CSS: overshoots about 6% and settles. */
   --ease-spring: linear(0, 0.06 2.4%, 0.23 5%, 0.66 10.6%, 0.88 14.6%, 1.01 19.2%, 1.06 23.4%, 1.065 26%, 1.05 30.6%, 1.01 39%, 0.995 47%, 0.998 60%, 1);
-  /* Layout */
   --container-max: 1360px;
   --container-gutter-desktop: 40px;
   --container-gutter-phone: 16px;
+  --tabbar-height: 80px;
+  --topbar-height: 68px;
 }
 
-/*
- * Dark: A's roles on ink. Trays sit below the cards as in light; text, pops and tints are
- * lifted until each meets AA on the card, the tray and its own tint. The block is repeated for
- * `system` under a dark preference: CSS cannot share one block between a selector and a query.
- */
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #0e0e11;
@@ -168,8 +127,7 @@
   --border-strong: #787883;
   --primary: #4d62ff;
   --primary-on: #ffffff;
-  /* Hover deepens rather than lifts: a lighter fill drops the white label under 4.5:1. */
-  --primary-hover: #4459f5;
+  --primary-hover: #4459f5; /* deeper so white label keeps >= 4.5:1 */
   --primary-active: #3f53e6;
   --ink: #f4f4f6;
   --ink-on: #141418;
@@ -281,19 +239,13 @@
   }
 }
 
-/* Dashboard layout. The phone dock is 64px tall and floats 16px off the bottom edge. */
-:root {
-  --tabbar-height: 80px;
-  --topbar-height: 68px;
-}
-
 @theme inline {
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-surface-warm: var(--surface-warm);
   --color-tray: var(--tray);
   --color-tray-deep: var(--tray-deep);
-  /* Background only: as a colour, `inset` also turned `ring-inset` into "ring colour: inset". */
+  /* Background only so `ring-inset` keeps its ring colour. */
   --background-color-inset: var(--inset);
   --color-control-thumb: var(--control-thumb);
   --color-control-on: var(--control-on);

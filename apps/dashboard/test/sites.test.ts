@@ -4,144 +4,85 @@ import { createDemoSites, DEMO_SITE_ID } from "../src/lib/api/demo/sites";
 import { ApiError, isStaleRelease } from "../src/lib/api/errors";
 import { createHttpClient } from "../src/lib/api/http-client";
 
-const SPEC = { kind: "plain", title: "Halden & Rowe", tagline: "Rings <and> repairs", sections: [{ heading: "Visit", body: "Tuesday to Saturday." }] };
-let keys = 0;
-const key = () => ({ idempotencyKey: `00000000-0000-4000-8000-${String(++keys).padStart(12, "0")}` });
+const SPEC = {
+  kind: "plain", title: "Halden & Rowe", tagline: "Rings <and> repairs", sections: [{ heading: "Visit", body: "Tuesday to Saturday." }],
+};
+const BASE = "https://api.example.test";
+let seq = 0;
+const key = () => ({ idempotencyKey: `00000000-0000-4000-8000-${String(++seq).padStart(12, "0")}` });
 const clock = { now: () => new Date("2026-10-20T12:00:00.000Z") };
-
-function client(responses: Response[]) {
-  const calls: { url: string; init: RequestInit }[] = [];
-  const api = createHttpClient({
-    baseUrl: "https://api.example.test/",
-    getToken: () => "dev-token",
-    fetch: async (input, init) => {
-      calls.push({ url: String(input), init: init ?? {} });
-      const next = responses.shift();
-      if (!next) throw new Error("no response queued");
-      return next;
-    },
-  });
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const idem = (init: RequestInit) => ((init.headers ?? {}) as Record<string, string>)["Idempotency-Key"];
+const client = (responses: Response[]) => { const calls: { url: string; init: RequestInit }[] = [];
+  const api = createHttpClient({ baseUrl: `${BASE}/`, getToken: () => "dev-token",
+    fetch: async (input, init) => { calls.push({ url: String(input), init: init ?? {} }); return responses.shift()!; }, });
   return { api, calls };
-}
-const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-const headers = (init: RequestInit) => (init.headers ?? {}) as Record<string, string>;
+};
 
-describe("demo sites", () => {
-  it("publishes a release that goes live, and rolls back to the release the caller saw replaced", async () => {
-    const { api } = createDemoSites({ clock });
-    const [site] = await api.listSites();
-    expect(site!.id).toBe(DEMO_SITE_ID);
-    const before = await api.listSiteReleases(site!.id);
-    expect(before).toHaveLength(2);
-    expect(site!.currentReleaseId).toBe(before[0]!.id);
-
-    const published = await api.publishSite({ siteId: site!.id, spec: SPEC, expectedCurrentReleaseId: site!.currentReleaseId }, key());
-    expect(published.result.release.number).toBe(3);
-    expect(siteReleaseResponseSchema.parse(published)).toEqual(published);
-    expect(published.edge).toBe("synced");
-    expect(published.result.site.currentReleaseId).toBe(published.result.release.id);
-    expect(published.result.site.pointerVersion).toBe(site!.pointerVersion + 1);
-    const detail = await api.getSiteRelease(site!.id, published.result.release.id);
-    expect(detail.spec).toEqual(SPEC);
-    // The demo computes the digest the way the server checks it.
-    expect(detail.digest).toBe(await siteReleaseDigest(detail.files));
-
-    const back = await api.activateSiteRelease(
-      { siteId: site!.id, releaseId: before[1]!.id, expectedCurrentReleaseId: published.result.release.id }, key());
-    expect(back.result.site.currentReleaseId).toBe(before[1]!.id);
-    expect((await api.listSiteReleases(site!.id)).map((release) => release.number)).toEqual([3, 2, 1]);
-  });
-
-  it("answers stale_release when another release went live, and replays a retried write", async () => {
+describe("demo and http sites", () => {
+  it("publishes with schema/digest, rolls back, previews escaped HTML, syncs edge, rejects bad spec", async () => {
     const { api, controls } = createDemoSites({ clock });
     const [site] = await api.listSites();
-    const releases = await api.listSiteReleases(site!.id);
+    const before = await api.listSiteReleases(site!.id);
+    expect([site!.id, before.length, site!.currentReleaseId]).toEqual([DEMO_SITE_ID, 2, before[0]!.id]);
+    const pubIn = (expectedCurrentReleaseId: string | null) => ({ siteId: site!.id, spec: SPEC, expectedCurrentReleaseId });
+    const pub = await api.publishSite(pubIn(site!.currentReleaseId), key());
+    expect([pub.result.release.number, pub.edge, pub.result.site.currentReleaseId, pub.result.site.pointerVersion])
+      .toEqual([3, "synced", pub.result.release.id, site!.pointerVersion + 1]);
+    expect(siteReleaseResponseSchema.parse(pub)).toEqual(pub);
+    const detail = await api.getSiteRelease(site!.id, pub.result.release.id);
+    expect([detail.spec, detail.digest]).toEqual([SPEC, await siteReleaseDigest(detail.files)]);
+    const actIn = { siteId: site!.id, releaseId: before[1]!.id, expectedCurrentReleaseId: pub.result.release.id };
+    expect((await api.activateSiteRelease(actIn, key())).result.site.currentReleaseId).toBe(before[1]!.id);
+    expect((await api.listSiteReleases(site!.id)).map((r) => r.number)).toEqual([3, 2, 1]);
+    expect((await api.previewSite(DEMO_SITE_ID, SPEC)).entryHtml).toContain("Rings &lt;and&gt; repairs");
+    expect(await api.listSiteReleases(DEMO_SITE_ID)).toHaveLength(3);
+    controls.setSiteEdgeDown(true); const [cur] = await api.listSites();
+    expect((await api.publishSite(pubIn(cur!.currentReleaseId), key())).edge).toBe("pending");
+    expect((await api.syncSite(DEMO_SITE_ID)).edge).toBe("pending");
+    controls.setSiteEdgeDown(false); expect((await api.syncSite(DEMO_SITE_ID)).edge).toBe("synced");
+    const bad = await api.previewSite(DEMO_SITE_ID, { kind: "plain", title: "" }).catch((e: unknown) => e);
+    expect([bad instanceof ApiError, (bad as ApiError).code]).toEqual([true, "ValidationFailed"]);
+  });
+
+  it("handles stale_release conflicts, concurrent idempotency replay, and HTTP client keys/errors", async () => {
+    const { api, controls } = createDemoSites({ clock });
+    const [site] = await api.listSites(); const rel = await api.listSiteReleases(site!.id);
     controls.rollBackElsewhere();
-    const error = await api.activateSiteRelease(
-      { siteId: site!.id, releaseId: releases[1]!.id, expectedCurrentReleaseId: site!.currentReleaseId }, key()).catch((caught: unknown) => caught);
-    expect(isStaleRelease(error)).toBe(true);
-
-    // A publish started from the version this page showed is stale too, and nothing is added.
-    const stale = await api.publishSite({ siteId: site!.id, spec: SPEC, expectedCurrentReleaseId: site!.currentReleaseId }, key())
-      .catch((caught: unknown) => caught);
-    expect(isStaleRelease(stale)).toBe(true);
-    expect(await api.listSiteReleases(site!.id)).toHaveLength(2);
-
+    const exp = site!.currentReleaseId;
+    const [aErr, pErr] = await Promise.all([
+      api.activateSiteRelease({ siteId: site!.id, releaseId: rel[1]!.id, expectedCurrentReleaseId: exp }, key()).catch((e: unknown) => e),
+      api.publishSite({ siteId: site!.id, spec: SPEC, expectedCurrentReleaseId: exp }, key()).catch((e: unknown) => e), ]);
+    expect([isStaleRelease(aErr), isStaleRelease(pErr), (await api.listSiteReleases(site!.id)).length]).toEqual([true, true, 2]);
     const [now] = await api.listSites();
     const input = { siteId: site!.id, spec: SPEC, expectedCurrentReleaseId: now!.currentReleaseId };
     const once = key();
-    // Two tries with one key, the second sent before the first answered: one release.
     const [first, again] = await Promise.all([api.publishSite(input, once), api.publishSite(input, once)]);
-    expect(again).toEqual(first);
-    expect(await api.listSiteReleases(site!.id)).toHaveLength(3);
-    const reused = await api.publishSite({ ...input, spec: { ...SPEC, title: "Other" } }, once).catch((caught: unknown) => caught);
-    expect(reused).toBeInstanceOf(ApiError);
-    expect((reused as ApiError).reason).toBe("idempotency_key_reused");
-  });
+    expect([again, (await api.listSiteReleases(site!.id)).length]).toEqual([first, 3]);
+    const reused = await api.publishSite({ ...input, spec: { ...SPEC, title: "Other" } }, once).catch((e: unknown) => e);
+    expect([reused instanceof ApiError, (reused as ApiError).reason]).toEqual([true, "idempotency_key_reused"]);
 
-  it("previews escaped HTML without publishing, and reports pending while the edge is down", async () => {
-    const { api, controls } = createDemoSites({ clock });
-    const preview = await api.previewSite(DEMO_SITE_ID, SPEC);
-    expect(preview.entryHtml).toContain("Rings &lt;and&gt; repairs");
-    expect(await api.listSiteReleases(DEMO_SITE_ID)).toHaveLength(2);
-    controls.setSiteEdgeDown(true);
-    const [site] = await api.listSites();
-    expect((await api.publishSite({ siteId: DEMO_SITE_ID, spec: SPEC, expectedCurrentReleaseId: site!.currentReleaseId }, key())).edge).toBe("pending");
-    expect((await api.syncSite(DEMO_SITE_ID)).edge).toBe("pending");
-    controls.setSiteEdgeDown(false);
-    expect((await api.syncSite(DEMO_SITE_ID)).edge).toBe("synced");
-  });
-
-  it("rejects a spec the plain compiler cannot build", async () => {
-    const { api } = createDemoSites({ clock });
-    const error = await api.previewSite(DEMO_SITE_ID, { kind: "plain", title: "" }).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(ApiError);
-    expect((error as ApiError).code).toBe("ValidationFailed");
-  });
-});
-
-describe("http client sites", () => {
-  it("sends publish and rollback with the caller's key, and preview and sync without one", async () => {
-    const demo = createDemoSites({ clock }).api;
-    const [site] = await demo.listSites();
-    const published = await demo.publishSite({ siteId: site!.id, spec: SPEC, expectedCurrentReleaseId: site!.currentReleaseId }, key());
-    const preview = await demo.previewSite(site!.id, SPEC);
-    const { api, calls } = client([
-      json(200, preview),
-      json(201, published),
-      json(200, published),
-      json(200, { site: published.result.site, edge: "synced" }),
+    const preview = await api.previewSite(site!.id, SPEC);
+    const http = client([
+      json(200, preview), json(201, first), json(200, first), json(200, { site: first.result.site, edge: "synced" }),
+      json(409, { error: { code: "Conflict", message: "stale", details: { reason: "stale_release" } } }), ]);
+    const pk = key(); const relId = first.result.release.id;
+    expect((await http.api.previewSite(site!.id, SPEC)).entryHtml).toBe(preview.entryHtml);
+    expect((await http.api.publishSite(input, pk)).edge).toBe("synced");
+    await http.api.activateSiteRelease({ siteId: site!.id, releaseId: relId, expectedCurrentReleaseId: now!.currentReleaseId }, key());
+    expect((await http.api.syncSite(site!.id)).edge).toBe("synced");
+    expect(http.calls.map((c) => c.url)).toEqual([ `${BASE}/v1/sites/${site!.id}/preview`, `${BASE}/v1/sites/${site!.id}/releases`,
+      `${BASE}/v1/sites/${site!.id}/releases/${relId}/activate`, `${BASE}/v1/sites/${site!.id}/sync`, ]);
+    expect(http.calls.map((c) => idem(c.init))).toEqual([undefined, pk.idempotencyKey, expect.any(String), undefined]);
+    expect(http.calls.slice(0, 3).map((c) => JSON.parse(String(c.init.body)))).toEqual([
+      { spec: SPEC }, { spec: SPEC, expectedCurrentReleaseId: now!.currentReleaseId }, { expectedCurrentReleaseId: now!.currentReleaseId },
     ]);
-
-    expect((await api.previewSite(site!.id, SPEC)).entryHtml).toBe(preview.entryHtml);
-    expect(calls[0]!.url).toBe(`https://api.example.test/v1/sites/${site!.id}/preview`);
-    expect(headers(calls[0]!.init)["Idempotency-Key"]).toBeUndefined();
-    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ spec: SPEC });
-
-    const publishKey = key();
-    expect((await api.publishSite({ siteId: site!.id, spec: SPEC, expectedCurrentReleaseId: site!.currentReleaseId }, publishKey)).edge).toBe("synced");
-    expect(calls[1]!.url).toBe(`https://api.example.test/v1/sites/${site!.id}/releases`);
-    expect(JSON.parse(String(calls[1]!.init.body))).toEqual({ spec: SPEC, expectedCurrentReleaseId: site!.currentReleaseId });
-    expect(headers(calls[1]!.init)["Idempotency-Key"]).toBe(publishKey.idempotencyKey);
-
-    const input = { siteId: site!.id, releaseId: published.result.release.id, expectedCurrentReleaseId: site!.currentReleaseId };
-    await api.activateSiteRelease(input, key());
-    expect(calls[2]!.url).toBe(`https://api.example.test/v1/sites/${site!.id}/releases/${input.releaseId}/activate`);
-    expect(JSON.parse(String(calls[2]!.init.body))).toEqual({ expectedCurrentReleaseId: site!.currentReleaseId });
-    expect(headers(calls[2]!.init)["Idempotency-Key"]).toBeTruthy();
-
-    expect((await api.syncSite(site!.id)).edge).toBe("synced");
-    expect(calls[3]!.url).toBe(`https://api.example.test/v1/sites/${site!.id}/sync`);
-    expect(calls[3]!.init.method).toBe("POST");
-    expect(headers(calls[3]!.init)["Idempotency-Key"]).toBeUndefined();
-  });
-
-  it("refuses a publish without a caller-owned key, and maps a stale_release 409", async () => {
-    const { api, calls } = client([json(409, { error: { code: "Conflict", message: "stale", details: { reason: "stale_release" } } })]);
-    await expect(api.publishSite({ siteId: DEMO_SITE_ID, spec: SPEC, expectedCurrentReleaseId: null }, {} as never)).rejects.toThrow(TypeError);
-    expect(calls).toHaveLength(0);
-    const error = await api.activateSiteRelease(
-      { siteId: DEMO_SITE_ID, releaseId: DEMO_SITE_ID, expectedCurrentReleaseId: null }, key()).catch((caught: unknown) => caught);
-    expect(isStaleRelease(error)).toBe(true);
+    expect(http.calls[3]!.init.method).toBe("POST");
+    await expect(http.api.publishSite({ siteId: DEMO_SITE_ID, spec: SPEC, expectedCurrentReleaseId: null }, {} as never))
+      .rejects.toThrow(TypeError);
+    expect(http.calls).toHaveLength(4);
+    const stale = { siteId: DEMO_SITE_ID, releaseId: DEMO_SITE_ID, expectedCurrentReleaseId: null };
+    expect(isStaleRelease(await http.api.activateSiteRelease(stale, key()).catch((e: unknown) => e))).toBe(true);
   });
 });

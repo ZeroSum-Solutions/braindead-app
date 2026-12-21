@@ -1,27 +1,22 @@
-// TwiML for the voice webhooks (docs/requirements/twilio.md T-10..T-13). Original code. Every
-// text and URL is escaped, so a business name or a caller-supplied value cannot add a verb.
-
+// TwiML builders (T-10..T-13); every text and attribute is escaped.
 const ESCAPES: Readonly<Record<string, string>> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" };
-// XML 1.0 forbids most control characters; they are dropped, not escaped.
 // eslint-disable-next-line no-control-regex
-const FORBIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
+const FORBIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
 
-export const escapeXml = (text: string): string => text.replace(FORBIDDEN, "").replace(/[&<>"']/g, (char) => ESCAPES[char]!);
+export const escapeXml = (s: string): string => s.replace(FORBIDDEN, "").replace(/[&<>"']/g, (c) => ESCAPES[c]!);
+const attrs = (v: Readonly<Record<string, string | number>>) =>
+  Object.entries(v).map(([k, val]) => ` ${k}="${escapeXml(String(val))}"`).join("");
 
-const attributes = (values: Readonly<Record<string, string | number>>) =>
-  Object.entries(values).map(([name, value]) => ` ${name}="${escapeXml(String(value))}"`).join("");
-
-export const say = (text: string): string => `<Say>${escapeXml(text)}</Say>`;
-export const hangup = (): string => "<Hangup/>";
-export const dial = (number: string, options: { readonly timeout: number; readonly action?: string }): string =>
-  `<Dial${attributes({ timeout: options.timeout, ...(options.action === undefined ? {} : { action: options.action }) })}>${escapeXml(number)}</Dial>`;
-export const gather = (inner: string, options: { readonly action: string; readonly timeout: number }): string =>
-  `<Gather${attributes({ input: "dtmf", numDigits: 1, timeout: options.timeout, action: options.action })}>${inner}</Gather>`;
-export const record = (options: { readonly action: string; readonly statusCallback: string; readonly maxLength: number; readonly timeout: number }): string =>
-  `<Record${attributes({
-    maxLength: options.maxLength, timeout: options.timeout, playBeep: "true", action: options.action,
-    recordingStatusCallback: options.statusCallback,
-  })}/>`;
-
-export const voiceResponse = (...verbs: readonly string[]): string =>
+export const say = (text: string) => `<Say>${escapeXml(text)}</Say>`;
+export const hangup = () => "<Hangup/>";
+export const dial = (num: string, o: { readonly timeout: number; readonly action?: string }) =>
+  `<Dial${attrs({ timeout: o.timeout, ...(o.action === undefined ? {} : { action: o.action }) })}>${escapeXml(num)}</Dial>`;
+export const gather = (inner: string, o: { readonly action: string; readonly timeout: number }) =>
+  `<Gather${attrs({ input: "dtmf", numDigits: 1, timeout: o.timeout, action: o.action })}>${inner}</Gather>`;
+export const record = (o: {
+  readonly action: string; readonly statusCallback: string; readonly maxLength: number; readonly timeout: number;
+}) => `<Record${attrs({
+  maxLength: o.maxLength, timeout: o.timeout, playBeep: "true", action: o.action, recordingStatusCallback: o.statusCallback,
+})}/>`;
+export const voiceResponse = (...verbs: readonly string[]) =>
   `<?xml version="1.0" encoding="UTF-8"?><Response>${verbs.join("")}</Response>`;

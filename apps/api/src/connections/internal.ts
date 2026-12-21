@@ -1,46 +1,22 @@
-// POST /internal/connections/<operation> (docs/requirements/connections.md C-3): the worker's five signed
-// operations. Order of refusals, none of which says why beyond a status: no worker config -> 404; a query
-// string -> 400; an unknown operation or method -> 404; an unsigned, stale, wrong-environment, wrong-host,
-// replayed or forged request -> 401 (the signature check runs on the raw body, and the nonce is taken only
-// after the tag verified); a body that does not fit the operation's strict schema -> 400. Domain outcomes
-// are 200 with an `outcome` (core's handleConnectorOperation). Logs carry the operation and a reason code,
-// never a body, a signature or a header.
+// Signed POST /internal/connections/<op> and /internal/shopify/<op> (connections.md C-3, C-21..C-24, C-30).
 import { Hono, type Context } from "hono";
 import {
-  apiErrorBody,
-  CONNECTOR_NONCE_TTL_MS,
-  handleConnectorOperation,
-  handleShopifyOperation,
-  isConnectorOperation,
-  isShopifyOperation,
-  verifyConnectorRequest,
-  type ConnectionsWorker,
-  type ConnectorEnv,
-  type ShopifyWorkerOps,
+  apiErrorBody, CONNECTOR_NONCE_TTL_MS, handleConnectorOperation, handleShopifyOperation,
+  isConnectorOperation, isShopifyOperation, verifyConnectorRequest,
+  type ConnectionsWorker, type ConnectorEnv, type ShopifyWorkerOps,
 } from "@zs/core";
 import { responseHeaders } from "../response-headers.js";
 
-/** Request bodies are small (an order query); anything larger is not ours. */
-const MAX_BODY_BYTES = 64 * 1024;
-/** The API gives up at 7 seconds (C-10); the function is stopped at 30. */
-const OPERATION_BUDGET_MS = 25_000;
+const MAX_BODY_BYTES = 64 * 1024, OPERATION_BUDGET_MS = 25_000, READ_BUDGET_MS = 5_000;
 
-/** The API sends a small signed body at once; one that takes longer than this is not ours. */
-const READ_BUDGET_MS = 5_000;
-
-/**
- * B-6: reads at most `max` bytes as they arrive and stops at the cap, so an unsigned chunked body is refused
- * without being buffered. Null when the body is larger than `max`. The read also ends (it throws) when `signal`
- * aborts: the caller went away or the read budget ran out, so a body that trickles in cannot hold the function.
- */
+/** Reads at most `max` bytes; returns null on overflow and throws on abort/timeout. */
 export async function readCapped(stream: ReadableStream<Uint8Array> | null, max: number, signal: AbortSignal): Promise<Uint8Array | null> {
   if (stream === null) return new Uint8Array(0);
   const reader = stream.getReader();
-  let onAbort: () => void = () => {};
+  let onAbort = () => {};
   const stopped = new Promise<never>((_, reject) => {
     onAbort = () => reject(new Error("The body read stopped"));
-    if (signal.aborted) onAbort();
-    else signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort(); else signal.addEventListener("abort", onAbort, { once: true });
   });
   stopped.catch(() => undefined);
   const chunks: Uint8Array[] = [];
@@ -50,117 +26,82 @@ export async function readCapped(stream: ReadableStream<Uint8Array> | null, max:
       const { done, value } = await Promise.race([reader.read(), stopped]);
       if (done) break;
       total += value.byteLength;
-      if (total > max) {
-        await reader.cancel().catch(() => undefined);
-        return null;
-      }
+      if (total > max) { await reader.cancel().catch(() => undefined); return null; }
       chunks.push(value);
     }
-  } catch (error) {
-    await reader.cancel().catch(() => undefined);
-    throw error;
-  } finally {
-    signal.removeEventListener("abort", onAbort);
-  }
+  } catch (e) { await reader.cancel().catch(() => undefined); throw e; }
+  finally { signal.removeEventListener("abort", onAbort); }
   const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength; }
+  for (let i = 0, off = 0; i < chunks.length; off += chunks[i++]!.byteLength) out.set(chunks[i]!, off);
   return out;
 }
 
+export async function readRequestBytes(
+  c: Context, max: number, timeoutMs: number | undefined, tooLarge: 400 | 413,
+): Promise<Uint8Array | Response> {
+  const declared = Number(c.req.header("content-length"));
+  if (Number.isFinite(declared) && declared > max) return c.json(apiErrorBody("ValidationFailed", "Request too large"), tooLarge);
+  try {
+    const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(timeoutMs ?? READ_BUDGET_MS)]);
+    const bytes = await readCapped(c.req.raw.body, max, signal);
+    return bytes === null ? c.json(apiErrorBody("ValidationFailed", "Request too large"), tooLarge) : bytes;
+  } catch { return c.json(apiErrorBody("ValidationFailed", "Invalid request body"), 400); }
+}
+
 export function connectionsInternalRoutes(config: {
-  /** Null when the worker is not configured: every route is 404. */
   readonly worker: Pick<ConnectionsWorker, "link" | "complete" | "cancel" | "run" | "disconnect" | "takeNonce"> | null;
-  /** The native Shopify tier's nine operations under /internal/shopify/<operation> (C-21 to C-24, C-30); null when it is off. */
-  readonly native?: ShopifyWorkerOps | null;
-  readonly env: ConnectorEnv;
-  readonly secrets: { readonly current: string; readonly previous?: string };
-  readonly clock: { now(): Date };
-  readonly onRefused?: (operation: string, reason: string) => void;
-  readonly onError?: (error: unknown) => void;
-  /** How long a request body may take to arrive (tests shorten it). */
+  readonly native?: ShopifyWorkerOps | null; readonly env: ConnectorEnv;
+  readonly secrets: { readonly current: string; readonly previous?: string }; readonly clock: { now(): Date };
+  readonly onRefused?: (op: string, reason: string) => void; readonly onError?: (e: unknown) => void;
   readonly readTimeoutMs?: number;
 }) {
-  const app = new Hono();
-  app.use("*", responseHeaders);
-  const notFound = (c: { json: (body: unknown, status: 404) => Response }) => c.json(apiErrorBody("NotFound", "Route not found"), 404);
+  const app = new Hono().use("*", responseHeaders);
+  const notFound = (c: Context) => c.json(apiErrorBody("NotFound", "Route not found"), 404);
+  const unavailable = (c: Context) => c.json(apiErrorBody("Unavailable", "Connections are unavailable"), 503);
+  const badBody = (c: Context) => c.json(apiErrorBody("ValidationFailed", "Invalid request body"), 400);
 
-  /**
-   * The shared front of both signed routes: no query string, a capped body read, the signature check on the raw bytes
-   * (the nonce is taken only after the tag verified). A Response means the request ended here.
-   */
-  async function signedBody(c: Context, operation: string, worker: Pick<ConnectionsWorker, "takeNonce">): Promise<{ readonly body: string } | Response> {
+  async function dispatch(
+    c: Context, label: string, worker: Pick<ConnectionsWorker, "takeNonce">,
+    exec: (body: string, signal: AbortSignal) => Promise<Response>,
+  ): Promise<Response> {
     c.header("Cache-Control", "no-store");
     const url = new URL(c.req.url);
     if (url.search !== "") return c.json(apiErrorBody("ValidationFailed", "No query string is accepted"), 400);
-    const declared = Number(c.req.header("content-length"));
-    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return c.json(apiErrorBody("ValidationFailed", "Request too large"), 400);
+    const bytes = await readRequestBytes(c, MAX_BODY_BYTES, config.readTimeoutMs, 400);
+    if (bytes instanceof Response) return bytes;
     let body: string;
-    try {
-      const bytes = await readCapped(c.req.raw.body, MAX_BODY_BYTES, AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(config.readTimeoutMs ?? READ_BUDGET_MS)]));
-      if (bytes === null) return c.json(apiErrorBody("ValidationFailed", "Request too large"), 400);
-      body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      return c.json(apiErrorBody("ValidationFailed", "Invalid request body"), 400);
-    }
-    const now = config.clock.now();
+    try { body = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return badBody(c); }
     const verified = await verifyConnectorRequest({
-      secrets: config.secrets,
-      env: config.env,
-      host: c.req.header("host") ?? url.host,
-      method: c.req.method,
-      path: url.pathname,
-      headers: c.req.raw.headers,
-      body,
-      now,
+      secrets: config.secrets, env: config.env, host: c.req.header("host") ?? url.host,
+      method: c.req.method, path: url.pathname, headers: c.req.raw.headers, body, now: config.clock.now(),
       takeNonce: (jti, expiresAt) => worker.takeNonce(jti, expiresAt),
-    }).catch((error: unknown) => {
-      config.onError?.(error);
-      return null;
-    });
-    if (verified === null) return c.json(apiErrorBody("Unavailable", "Connections are unavailable"), 503);
+    }).catch((e: unknown) => { config.onError?.(e); return null; });
+    if (verified === null) return unavailable(c);
     if (!verified.ok) {
-      config.onRefused?.(operation, verified.reason);
+      config.onRefused?.(label, verified.reason);
       return c.json(apiErrorBody("Unauthorized", "Invalid internal credentials"), 401);
     }
-    return { body };
+    try { return await exec(body, AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(OPERATION_BUDGET_MS)])); }
+    catch (e) { config.onError?.(e); return unavailable(c); }
   }
 
-  app.post("/internal/connections/:operation", async (c) => {
-    const worker = config.worker;
-    const operation = c.req.param("operation");
-    if (!worker || !isConnectorOperation(operation)) return notFound(c);
-    const signed = await signedBody(c, operation, worker);
-    if (signed instanceof Response) return signed;
-    try {
-      // B-6: a caller that goes away (the API gave up at 7 s) stops the Composio calls too.
-      const out = await handleConnectorOperation(worker, operation, signed.body, AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(OPERATION_BUDGET_MS)]));
-      return c.json(out.body, out.status, out.headers);
-    } catch (error) {
-      config.onError?.(error);
-      return c.json(apiErrorBody("Unavailable", "Connections are unavailable"), 503);
-    }
-  });
-
-  // C-21 to C-24: the native Shopify tier. Same signature, same refusals; the operations never see a Shopify token.
-  app.post("/internal/shopify/:operation", async (c) => {
-    const worker = config.worker;
-    const native = config.native;
-    const operation = c.req.param("operation");
-    if (!worker || !native || !isShopifyOperation(operation)) return notFound(c);
-    const signed = await signedBody(c, `shopify:${operation}`, worker);
-    if (signed instanceof Response) return signed;
-    try {
-      // B-6: only `orders` takes the signal; a caller that goes away stops its Shopify calls too.
-      const out = await handleShopifyOperation(native, operation, signed.body, AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(OPERATION_BUDGET_MS)]));
-      return c.json(out.body, out.status);
-    } catch (error) {
-      config.onError?.(error);
-      return c.json(apiErrorBody("Unavailable", "Connections are unavailable"), 503);
-    }
-  });
-  app.notFound((c) => notFound(c));
-  return app;
+  return app
+    .post("/internal/connections/:operation", async (c) => {
+      const { worker } = config, op = c.req.param("operation");
+      if (!worker || !isConnectorOperation(op)) return notFound(c);
+      return dispatch(c, op, worker, async (b, s) => {
+        const out = await handleConnectorOperation(worker, op, b, s);
+        return c.json(out.body, out.status, out.headers);
+      });
+    })
+    .post("/internal/shopify/:operation", async (c) => {
+      const { worker, native } = config, op = c.req.param("operation");
+      if (!worker || !native || !isShopifyOperation(op)) return notFound(c);
+      return dispatch(c, `shopify:${op}`, worker, async (b, s) => {
+        const out = await handleShopifyOperation(native, op, b, s);
+        return c.json(out.body, out.status);
+      });
+    })
+    .notFound(notFound);
 }
-
 export { CONNECTOR_NONCE_TTL_MS };

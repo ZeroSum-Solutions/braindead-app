@@ -3,8 +3,6 @@
 
 @layer base {
   html {
-    /* Keep scrolled-to and focused content clear of the phone's floating dock; from lg up
-       the navigation sits in the header. */
     scroll-padding-top: 8px;
     scroll-padding-bottom: calc(var(--tabbar-height) + env(safe-area-inset-bottom) + 8px);
     background: var(--bg);
@@ -14,16 +12,9 @@
     -webkit-tap-highlight-color: transparent;
   }
   @media (min-width: 64rem) {
-    html {
-      scroll-padding-top: 0;
-      scroll-padding-bottom: 0;
-    }
+    html { scroll-padding-top: 0; scroll-padding-bottom: 0; }
   }
-  /* Fieldsets default to min-inline-size: min-content, so a sideways-scrolling row inside
-     one (the booking Day chips) widened the sheet body and shifted it off its padding. */
-  fieldset {
-    min-width: 0;
-  }
+  fieldset { min-width: 0; }
   body {
     min-height: 100dvh;
     font-size: var(--text-body);
@@ -32,135 +23,59 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
-  h1, h2, h3 {
-    line-height: var(--leading-tight);
-    font-weight: 700;
-    letter-spacing: -0.015em;
-    color: var(--fg);
-  }
-  /* An outline, not a box-shadow: it survives forced-colors mode. Rows inside clipped lists
-     use focus-inset so overflow never cuts the ring off. */
-  :focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-  ::selection {
-    background: color-mix(in oklab, var(--accent), transparent 75%);
-  }
+  h1, h2, h3 { line-height: var(--leading-tight); font-weight: 700; letter-spacing: -0.015em; color: var(--fg); }
+  /* Outline (not box-shadow) survives forced-colors mode. */
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  ::selection { background: color-mix(in oklab, var(--accent), transparent 75%); }
 }
 
-@utility focus-inset {
-  &:focus-visible {
-    outline-offset: -2px;
-  }
-}
-
-/* Card fill: the surface with a faint top light (theme --surface-lit). */
-@utility bg-lit {
-  background: var(--surface-lit);
-}
-
-@utility tabular {
-  font-variant-numeric: tabular-nums;
-}
-
-@utility pb-safe {
-  padding-bottom: env(safe-area-inset-bottom);
-}
-
+@utility focus-inset { &:focus-visible { outline-offset: -2px; } }
+@utility tabular { font-variant-numeric: tabular-nums; }
+@utility pb-safe { padding-bottom: env(safe-area-inset-bottom); }
 @utility transition-quick {
   transition-property: color, background-color, border-color, box-shadow, opacity, transform;
   transition-duration: var(--motion-fast);
   transition-timing-function: var(--ease-standard);
 }
-
-/* Hover on a pointer device: a deeper shadow and a 1px lift. Reduced motion keeps the
-   shadow and drops the lift. */
 @utility card-live {
-  /* Positioned so a badge inside can sit on the card's edge. */
   position: relative;
   isolation: isolate;
   transition: transform var(--motion-base) var(--ease-standard), box-shadow var(--motion-base) var(--ease-standard);
-  @media (hover: hover) {
-    &:hover {
-      box-shadow: var(--elev-card-hover);
-    }
-  }
-  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-    &:hover {
-      transform: translateY(-1px);
-    }
-  }
+  @media (hover: hover) { &:hover { box-shadow: var(--elev-card-hover); } }
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) { &:hover { transform: translateY(-1px); } }
 }
-
-/* Direction A: a grey tray that holds white cards, with its header inside. */
 @utility tray {
   background: var(--tray);
   border-radius: var(--radius-tray);
   padding: 6px;
-  @media (min-width: 64rem) {
-    padding: 8px;
-  }
+  @media (min-width: 64rem) { padding: 8px; }
 }
-
-/* A white card inside a tray (or on the page). */
-@utility card {
-  background: var(--surface);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--elev-card);
-}
-
-/* Press feedback for buttons and links that act like them. */
+@utility card { background: var(--surface); border-radius: var(--radius-lg); box-shadow: var(--elev-card); }
+/* All callers pair `press` with `transition-quick` for timing. */
 @utility press {
-  transition-property: color, background-color, border-color, box-shadow, opacity, transform;
-  transition-duration: var(--motion-fast);
-  transition-timing-function: var(--ease-standard);
   @media (prefers-reduced-motion: no-preference) {
-    &:active:not(:disabled):not([aria-disabled="true"]) {
-      transform: scale(0.97);
-    }
+    &:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(0.97); }
   }
 }
 
-@keyframes enter {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: none; }
-}
+@keyframes enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes pulse-soft { 50% { opacity: 0.55; } }
+@keyframes live { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
 
-@utility animate-enter {
-  animation: enter var(--motion-base) var(--ease-standard) both;
-}
-
-@keyframes pulse-soft {
-  50% { opacity: 0.55; }
-}
-
-@keyframes live {
-  0%, 100% { opacity: 0.35; }
-  50% { opacity: 1; }
-}
-
+@utility animate-enter { animation: enter var(--motion-base) var(--ease-standard) both; }
 @utility animate-live {
   animation: live 1.15s ease-in-out infinite;
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
+  @media (prefers-reduced-motion: reduce) { animation: none; }
 }
-
 @utility skeleton {
   background: var(--skeleton);
   border-radius: var(--radius-sm);
   animation: pulse-soft 1.4s ease-in-out infinite;
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
+  @media (prefers-reduced-motion: reduce) { animation: none; }
 }
 
-/* All motion off when the viewer asks for less. */
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion="full"]) *,
   :root:not([data-motion="full"]) *::before,
-  :root:not([data-motion="full"]) *::after {
-    scroll-behavior: auto !important;
-  }
+  :root:not([data-motion="full"]) *::after { scroll-behavior: auto !important; }
 }

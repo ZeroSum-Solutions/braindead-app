@@ -1,30 +1,27 @@
-// The owner's browser task API (BT-3, BT-9, BT-12): writes go through the dispatcher as the member,
-// reads re-check the member's permission in the same transaction. Kept out of edge/session.ts so
-// the shared file only gains the handlers and permissions.
+// Owner's browser task API (BT-3, BT-9, BT-12): writes via dispatcher, reads under RLS.
 import {
-  NotFound, idempotencyKeySchema, uuidSchema,
-  browserRunOutputSchema, browserStatusOutputSchema, browserTargetOutputSchema,
-  killBrowserRequestSchema, requestBrowserRunRequestSchema, resumeBrowserRequestSchema, saveBrowserTargetRequestSchema,
-  updateBrowserSettingsRequestSchema,
-  type BrowserRunDetail, type BrowserRunList, type BrowserRunOutput, type BrowserStatus, type BrowserStatusOutput, type BrowserTargetOutput, type Permission,
+  NotFound, browserRunOutputSchema, browserStatusOutputSchema, browserTargetOutputSchema,
+  idempotencyKeySchema, killBrowserRequestSchema, requestBrowserRunRequestSchema, resumeBrowserRequestSchema,
+  saveBrowserTargetRequestSchema, updateBrowserSettingsRequestSchema, uuidSchema,
+  type BrowserStatus, type Permission,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
+import type { ZodType } from "zod";
+import { agentCommand } from "../agents/shared.js";
 import { readClock } from "../booking/slots.js";
+import { toJson } from "../edge/dispatch-util.js";
 import { derivedId } from "../edge/ids.js";
 import { directDispatch, memberAuthorize, parseInput, type EdgeDependencies, type Principal } from "../edge/session.js";
 import { requireMember } from "../members/access.js";
 import type { BrowserConfig } from "./config.js";
 import {
-  BROWSER_KILL_ACTION, BROWSER_RESUME_ACTION, BROWSER_RUN_REQUEST_ACTION, BROWSER_SETTINGS_ACTION, BROWSER_TARGET_SAVE_ACTION,
+  BROWSER_KILL_ACTION, BROWSER_RESUME_ACTION, BROWSER_RUN_REQUEST_ACTION,
+  BROWSER_SETTINGS_ACTION, BROWSER_TARGET_SAVE_ACTION,
 } from "./handlers.js";
 import { browserStatus, getArtifactKey, getBrowserRunDetail, listBrowserRuns } from "./rows.js";
-import type { BrowserArtifactStore } from "./store.js";
-import { toJson } from "../edge/dispatch-util.js";
+import type { BrowserArtifactStore } from "./profile.js";
 
-export interface BrowserSessionOptions {
-  readonly config: BrowserConfig;
-  readonly artifacts: BrowserArtifactStore;
-}
+export interface BrowserSessionOptions { readonly config: BrowserConfig; readonly artifacts: BrowserArtifactStore }
 
 export function createBrowserSession(deps: EdgeDependencies, principal: Principal, options: BrowserSessionOptions) {
   const tenantId = uuidSchema.parse(principal.tenantId);
@@ -32,69 +29,40 @@ export function createBrowserSession(deps: EdgeDependencies, principal: Principa
   const run = directDispatch(deps, tenantId, actorId, memberAuthorize(tenantId, actorId), { browser: options.config });
   const read = <T>(permission: Permission, work: (tx: Transaction) => Promise<T>) =>
     deps.db.tenant(tenantId, async (tx) => { await requireMember(tx, tenantId, actorId, permission); return work(tx); });
-  const key = (raw: unknown) => parseInput(idempotencyKeySchema, raw, "Idempotency-Key");
-  const approval = (idempotencyKey: string) => ({ tenantId, id: derivedId(tenantId, idempotencyKey, "approval") });
-  const settingsEnvelope = (raw: unknown) => {
-    const idempotencyKey = key(raw);
-    return { target: { tenantId, type: "browser_settings", id: tenantId }, approvalReference: approval(idempotencyKey), idempotencyKey };
+  const send = async <O>(
+    action: string, reqSchema: ZodType, outSchema: ZodType<O>, body: unknown, rawKey: unknown,
+    type: "browser_settings" | "browser_target" | "browser_run",
+    targetId: (req: Record<string, unknown>, key: string) => string = () => tenantId,
+  ): Promise<O> => {
+    const req = parseInput(reqSchema, body);
+    const key = parseInput(idempotencyKeySchema, rawKey, "Idempotency-Key");
+    return parseInput(outSchema, await run(agentCommand(tenantId, action, key, type,
+      targetId(req as Record<string, unknown>, key), toJson(req) as Record<string, unknown>)), "result");
   };
-  const now = () => new Date(readClock(deps.clock));
+  const cfg = <O>(action: string, s: ZodType, out: ZodType<O>, type: "browser_settings" | "browser_target" | "browser_run",
+    targetId?: (req: Record<string, unknown>, key: string) => string) => (body: unknown, key: unknown) =>
+    send(action, s, out, body, key, type, targetId);
 
   return {
-    /** BT-12: the kill state and caps. Staff may read it, since they may stop the tasks. */
-    getStatus: (): Promise<BrowserStatus> => read("inbox.drafts", (tx) => browserStatus(tx, tenantId, now())),
-    async updateSettings(body: unknown, rawKey: unknown): Promise<BrowserStatusOutput> {
-      const request = parseInput(updateBrowserSettingsRequestSchema, body);
-      return parseInput(browserStatusOutputSchema,
-        await run({ actionType: BROWSER_SETTINGS_ACTION, ...settingsEnvelope(rawKey), payload: toJson(request) }), "result");
-    },
-    /** BT-12: any member who drafts may stop the tasks at once. */
-    async kill(body: unknown, rawKey: unknown): Promise<BrowserStatusOutput> {
-      const request = parseInput(killBrowserRequestSchema, body);
-      return parseInput(browserStatusOutputSchema,
-        await run({ actionType: BROWSER_KILL_ACTION, ...settingsEnvelope(rawKey), payload: toJson(request) }), "result");
-    },
-    async resume(body: unknown, rawKey: unknown): Promise<BrowserStatusOutput> {
-      const request = parseInput(resumeBrowserRequestSchema, body);
-      return parseInput(browserStatusOutputSchema,
-        await run({ actionType: BROWSER_RESUME_ACTION, ...settingsEnvelope(rawKey), payload: toJson(request) }), "result");
-    },
-    /** BT-3: create (no targetId) or change a target, compare-and-set on its revision. */
-    async saveTarget(body: unknown, rawKey: unknown): Promise<BrowserTargetOutput> {
-      const request = parseInput(saveBrowserTargetRequestSchema, body);
-      const idempotencyKey = key(rawKey);
-      const id = request.targetId ?? derivedId(tenantId, idempotencyKey, "browser_target");
-      return parseInput(browserTargetOutputSchema, await run({
-        actionType: BROWSER_TARGET_SAVE_ACTION, target: { tenantId, type: "browser_target", id },
-        approvalReference: approval(idempotencyKey), idempotencyKey, payload: toJson(request),
-      }), "result");
-    },
-    /** BT-9: queue a run. The runner claims it later. */
-    async requestRun(body: unknown, rawKey: unknown): Promise<BrowserRunOutput> {
-      const request = parseInput(requestBrowserRunRequestSchema, body);
-      const idempotencyKey = key(rawKey);
-      return parseInput(browserRunOutputSchema, await run({
-        actionType: BROWSER_RUN_REQUEST_ACTION, target: { tenantId, type: "browser_run", id: derivedId(tenantId, idempotencyKey, "browser_run") },
-        approvalReference: approval(idempotencyKey), idempotencyKey, payload: toJson(request),
-      }), "result");
-    },
-    listRuns: (): Promise<BrowserRunList> => read("agents", async (tx) => ({ items: await listBrowserRuns(tx, tenantId) })),
-    getRun: (runId: unknown): Promise<BrowserRunDetail> => {
-      const id = parseInput(uuidSchema, runId, "run ID");
-      return read("agents", async (tx) => {
-        const found = await getBrowserRunDetail(tx, tenantId, id);
-        if (!found) throw new NotFound();
-        return found;
-      });
-    },
-    /** BT-6, BT-13: one file of a run. The row is read under the tenant's RLS, so another tenant's file is not found. */
-    async getArtifact(runId: unknown, artifactId: unknown): Promise<{ name: string; kind: "invoice_pdf" | "screenshot"; bytes: Uint8Array; contentType: string }> {
-      const run = parseInput(uuidSchema, runId, "run ID");
-      const artifact = parseInput(uuidSchema, artifactId, "artifact ID");
-      const found = await read("agents", (tx) => getArtifactKey(tx, tenantId, run, artifact));
+    getStatus: (): Promise<BrowserStatus> => read("inbox.drafts", (tx) => browserStatus(tx, tenantId, new Date(readClock(deps.clock)))),
+    updateSettings: cfg(BROWSER_SETTINGS_ACTION, updateBrowserSettingsRequestSchema, browserStatusOutputSchema, "browser_settings"),
+    kill: cfg(BROWSER_KILL_ACTION, killBrowserRequestSchema, browserStatusOutputSchema, "browser_settings"),
+    resume: cfg(BROWSER_RESUME_ACTION, resumeBrowserRequestSchema, browserStatusOutputSchema, "browser_settings"),
+    saveTarget: cfg(BROWSER_TARGET_SAVE_ACTION, saveBrowserTargetRequestSchema, browserTargetOutputSchema, "browser_target",
+      (req, k) => (req.targetId as string | undefined) ?? derivedId(tenantId, k, "browser_target")),
+    requestRun: cfg(BROWSER_RUN_REQUEST_ACTION, requestBrowserRunRequestSchema, browserRunOutputSchema, "browser_run",
+      (_req, k) => derivedId(tenantId, k, "browser_run")),
+    listRuns: () => read("agents", async (tx) => ({ items: await listBrowserRuns(tx, tenantId) })),
+    getRun: (runId: unknown) => read("agents", async (tx) => {
+      const found = await getBrowserRunDetail(tx, tenantId, parseInput(uuidSchema, runId, "run ID"));
       if (!found) throw new NotFound();
-      const object = await options.artifacts.get(found.key);
-      if (!object) throw new NotFound();
+      return found;
+    }),
+    async getArtifact(runId: unknown, artifactId: unknown) {
+      const found = await read("agents", (tx) =>
+        getArtifactKey(tx, tenantId, parseInput(uuidSchema, runId, "run ID"), parseInput(uuidSchema, artifactId, "artifact ID")));
+      const object = found ? await options.artifacts.get(found.key) : null;
+      if (!found || !object) throw new NotFound();
       return { name: found.name, kind: found.kind, bytes: object.bytes, contentType: object.contentType };
     },
   };

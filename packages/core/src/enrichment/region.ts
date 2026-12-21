@@ -1,118 +1,65 @@
-// enrichment.md E-7: no enrichment of EU, EEA or UK contacts before a GDPR review. The list below is
-// the single source: country codes, E.164 calling prefixes and ccTLDs are derived from it.
+// enrichment.md E-7: EU/EEA/UK refusal list (single source for codes, prefixes, ccTLDs, names).
 export interface RefusedCountry {
-  readonly code: string;
-  readonly name: string;
-  /** Other spellings a free-text location may use, lowercase. */
-  readonly aliases: readonly string[];
-  readonly prefixes: readonly string[];
-  readonly tlds: readonly string[];
+  readonly code: string; readonly name: string; readonly aliases: readonly string[];
+  readonly prefixes: readonly string[]; readonly tlds: readonly string[];
 }
-const c = (code: string, name: string, prefixes: string[], tlds: string[], aliases: string[] = []): RefusedCountry =>
-  Object.freeze({ code, name, aliases: Object.freeze(aliases), prefixes: Object.freeze(prefixes), tlds: Object.freeze(tlds) });
-
-/** The EU 27, Iceland, Liechtenstein and Norway, the UK with its Crown Dependencies and Gibraltar,
- *  and the EU outermost regions that have their own calling codes or country codes. */
-export const ENRICHMENT_REFUSED_REGION: readonly RefusedCountry[] = Object.freeze([
-  c("AT", "Austria", ["+43"], ["at"], ["osterreich", "österreich"]),
-  c("BE", "Belgium", ["+32"], ["be"], ["belgique", "belgie", "belgië"]),
-  c("BG", "Bulgaria", ["+359"], ["bg"]),
-  c("HR", "Croatia", ["+385"], ["hr"], ["hrvatska"]),
-  c("CY", "Cyprus", ["+357"], ["cy"]),
-  c("CZ", "Czechia", ["+420"], ["cz"], ["czech republic"]),
-  c("DK", "Denmark", ["+45"], ["dk"], ["danmark"]),
-  c("EE", "Estonia", ["+372"], ["ee"], ["eesti"]),
-  c("FI", "Finland", ["+358"], ["fi"], ["suomi"]),
-  c("AX", "Aland Islands", [], ["ax"], ["åland islands", "aland", "åland"]),
-  c("FR", "France", ["+33"], ["fr"]),
-  c("DE", "Germany", ["+49"], ["de"], ["deutschland"]),
-  c("GR", "Greece", ["+30"], ["gr"], ["hellas"]),
-  c("HU", "Hungary", ["+36"], ["hu"], ["magyarorszag", "magyarország"]),
-  c("IE", "Ireland", ["+353"], ["ie"], ["republic of ireland", "eire"]),
-  c("IT", "Italy", ["+39"], ["it"], ["italia"]),
-  c("LV", "Latvia", ["+371"], ["lv"]),
-  c("LT", "Lithuania", ["+370"], ["lt"]),
-  c("LU", "Luxembourg", ["+352"], ["lu"]),
-  c("MT", "Malta", ["+356"], ["mt"]),
-  c("NL", "Netherlands", ["+31"], ["nl"], ["the netherlands", "holland"]),
-  c("PL", "Poland", ["+48"], ["pl"], ["polska"]),
-  c("PT", "Portugal", ["+351"], ["pt"]),
-  c("RO", "Romania", ["+40"], ["ro"]),
-  c("SK", "Slovakia", ["+421"], ["sk"]),
-  c("SI", "Slovenia", ["+386"], ["si"]),
-  c("ES", "Spain", ["+34"], ["es"], ["espana", "españa"]),
-  c("SE", "Sweden", ["+46"], ["se"], ["sverige"]),
-  c("IS", "Iceland", ["+354"], ["is"]),
-  c("LI", "Liechtenstein", ["+423"], ["li"]),
-  c("NO", "Norway", ["+47"], ["no"], ["norge"]),
-  c("GB", "United Kingdom", ["+44"], ["uk"], ["uk", "great britain", "britain", "england", "scotland", "wales", "northern ireland"]),
-  c("GG", "Guernsey", [], ["gg"]),
-  c("JE", "Jersey", [], ["je"]),
-  c("IM", "Isle of Man", [], ["im"]),
-  c("GI", "Gibraltar", ["+350"], ["gi"]),
-  // EU outermost regions with their own codes (France): Reunion and Mayotte, Guadeloupe, French Guiana, Martinique.
-  c("RE", "Reunion", ["+262"], ["re"], ["réunion"]),
-  c("YT", "Mayotte", [], ["yt"]),
-  c("GP", "Guadeloupe", ["+590"], ["gp"]),
-  c("MF", "Saint Martin", [], ["mf"]),
-  c("BL", "Saint Barthelemy", [], ["bl"], ["saint barthélemy"]),
-  c("GF", "French Guiana", ["+594"], ["gf"]),
-  c("MQ", "Martinique", ["+596"], ["mq"]),
-]);
-// The EU itself has a TLD that belongs to no country.
-const EXTRA_TLDS = Object.freeze(["eu"]);
-
-export const REFUSED_COUNTRY_CODES: ReadonlySet<string> = new Set(ENRICHMENT_REFUSED_REGION.map((country) => country.code));
-export const REFUSED_PHONE_PREFIXES: readonly string[] = Object.freeze(ENRICHMENT_REFUSED_REGION.flatMap((country) => [...country.prefixes]));
-export const REFUSED_TLDS: ReadonlySet<string> = new Set([...ENRICHMENT_REFUSED_REGION.flatMap((country) => [...country.tlds]), ...EXTRA_TLDS]);
-
+type Row = readonly [string, string, readonly string[], readonly string[], (readonly string[])?];
+// EU 27, EEA (IS/LI/NO), UK + Crown Dependencies + Gibraltar, and French outermost regions.
+const ROWS: readonly Row[] = [
+  ["AT", "Austria", ["+43"], ["at"], ["osterreich", "österreich"]], ["BE", "Belgium", ["+32"], ["be"], ["belgique", "belgie", "belgië"]],
+  ["BG", "Bulgaria", ["+359"], ["bg"]], ["HR", "Croatia", ["+385"], ["hr"], ["hrvatska"]], ["CY", "Cyprus", ["+357"], ["cy"]],
+  ["CZ", "Czechia", ["+420"], ["cz"], ["czech republic"]], ["DK", "Denmark", ["+45"], ["dk"], ["danmark"]],
+  ["EE", "Estonia", ["+372"], ["ee"], ["eesti"]], ["FI", "Finland", ["+358"], ["fi"], ["suomi"]],
+  ["AX", "Aland Islands", [], ["ax"], ["åland islands", "aland", "åland"]], ["FR", "France", ["+33"], ["fr"]],
+  ["DE", "Germany", ["+49"], ["de"], ["deutschland"]], ["GR", "Greece", ["+30"], ["gr"], ["hellas"]],
+  ["HU", "Hungary", ["+36"], ["hu"], ["magyarorszag", "magyarország"]],
+  ["IE", "Ireland", ["+353"], ["ie"], ["republic of ireland", "eire"]],
+  ["IT", "Italy", ["+39"], ["it"], ["italia"]], ["LV", "Latvia", ["+371"], ["lv"]], ["LT", "Lithuania", ["+370"], ["lt"]],
+  ["LU", "Luxembourg", ["+352"], ["lu"]], ["MT", "Malta", ["+356"], ["mt"]],
+  ["NL", "Netherlands", ["+31"], ["nl"], ["the netherlands", "holland"]], ["PL", "Poland", ["+48"], ["pl"], ["polska"]],
+  ["PT", "Portugal", ["+351"], ["pt"]], ["RO", "Romania", ["+40"], ["ro"]], ["SK", "Slovakia", ["+421"], ["sk"]],
+  ["SI", "Slovenia", ["+386"], ["si"]], ["ES", "Spain", ["+34"], ["es"], ["espana", "españa"]],
+  ["SE", "Sweden", ["+46"], ["se"], ["sverige"]], ["IS", "Iceland", ["+354"], ["is"]], ["LI", "Liechtenstein", ["+423"], ["li"]],
+  ["NO", "Norway", ["+47"], ["no"], ["norge"]], ["GG", "Guernsey", [], ["gg"]], ["JE", "Jersey", [], ["je"]],
+  ["GB", "United Kingdom", ["+44"], ["uk"], ["uk", "great britain", "britain", "england", "scotland", "wales", "northern ireland"]],
+  ["IM", "Isle of Man", [], ["im"]], ["GI", "Gibraltar", ["+350"], ["gi"]], ["RE", "Reunion", ["+262"], ["re"], ["réunion"]],
+  ["YT", "Mayotte", [], ["yt"]], ["GP", "Guadeloupe", ["+590"], ["gp"]], ["MF", "Saint Martin", [], ["mf"]],
+  ["BL", "Saint Barthelemy", [], ["bl"], ["saint barthélemy"]], ["GF", "French Guiana", ["+594"], ["gf"]],
+  ["MQ", "Martinique", ["+596"], ["mq"]],
+];
+export const ENRICHMENT_REFUSED_REGION: readonly RefusedCountry[] = Object.freeze(
+  ROWS.map(([code, name, prefixes, tlds, aliases = []]) => Object.freeze({
+    code, name, aliases: Object.freeze([...aliases]), prefixes: Object.freeze([...prefixes]), tlds: Object.freeze([...tlds]),
+  })),
+);
+export const REFUSED_COUNTRY_CODES: ReadonlySet<string> = new Set(ENRICHMENT_REFUSED_REGION.map((r) => r.code));
+export const REFUSED_PHONE_PREFIXES: readonly string[] = Object.freeze(ENRICHMENT_REFUSED_REGION.flatMap((r) => [...r.prefixes]));
+export const REFUSED_TLDS: ReadonlySet<string> = new Set([...ENRICHMENT_REFUSED_REGION.flatMap((r) => [...r.tlds]), "eu"]);
 export type RegionVerdict = "blocked" | "outside" | "unknown";
-
-export function phoneInRefusedRegion(phone: string | null): boolean {
-  // E.164 country codes are prefix-free, so a plain prefix test cannot hit another country.
-  return !!phone && REFUSED_PHONE_PREFIXES.some((prefix) => phone.startsWith(prefix));
-}
-export function domainInRefusedRegion(domain: string | null): boolean {
-  if (!domain) return false;
-  const labels = domain.toLowerCase().split(".");
+export const phoneInRefusedRegion = (phone: string | null) => !!phone && REFUSED_PHONE_PREFIXES.some((p) => phone.startsWith(p));
+export const domainInRefusedRegion = (domain: string | null) => {
+  const labels = domain ? domain.toLowerCase().split(".") : [];
   return labels.length > 1 && REFUSED_TLDS.has(labels[labels.length - 1]!);
-}
-
+};
 const norm = (text: string) => text.trim().toLowerCase().normalize("NFC");
-const NAMES: ReadonlyMap<string, string> = new Map(ENRICHMENT_REFUSED_REGION.flatMap((country) =>
-  [norm(country.name), ...country.aliases.map(norm)].map((name) => [name, country.code] as const)));
-
-/**
- * E-13: the refused country a free-text location names, or null. A part of the text that is a country
- * name, or the last part when it is a country code ("Lyon, FR"), counts. A US state that shares a code
- * with a refused country (Delaware is DE) is read as the country: refusing too much is the safe error.
- */
+const NAMES: ReadonlyMap<string, string> = new Map(ENRICHMENT_REFUSED_REGION.flatMap((r) =>
+  [norm(r.name), ...r.aliases.map(norm)].map((n) => [n, r.code] as const)));
+/** E-13: matches refused country names/aliases (whole word) or trailing country code (safe over-refusal on DE etc.). */
 export function refusedCountryInLocation(location: string): string | null {
   const parts = location.split(/[,;|\n/\\()\[\]]/).map(norm).filter(Boolean);
-  for (const part of parts) {
-    const byName = NAMES.get(part);
-    if (byName) return byName;
-  }
-  // A name inside a longer part ("Paris France", "Paris - France"): whole words only.
+  for (const part of parts) { const code = NAMES.get(part); if (code) return code; }
   const words = ` ${norm(location).replace(/[^\p{L}\p{N}]+/gu, " ")} `;
   for (const [name, code] of NAMES) if (words.includes(` ${name.replace(/[^\p{L}\p{N}]+/gu, " ")} `)) return code;
   const last = parts[parts.length - 1]?.toUpperCase();
   return last && REFUSED_COUNTRY_CODES.has(last) ? last : null;
 }
-
 export interface RegionSignals {
-  readonly phone: string | null;
-  readonly country: string | null;
-  readonly companyDomain: string | null;
-  readonly emailDomain: string | null;
-  readonly attested: boolean;
+  readonly phone: string | null; readonly country: string | null;
+  readonly companyDomain: string | null; readonly emailDomain: string | null; readonly attested: boolean;
 }
-
-/** E-7: the signals in the contract's order; an owner mark never overrides a region signal. */
-export function regionVerdict(signals: RegionSignals): RegionVerdict {
-  if (phoneInRefusedRegion(signals.phone)
-    || (signals.country !== null && REFUSED_COUNTRY_CODES.has(signals.country))
-    || domainInRefusedRegion(signals.companyDomain) || domainInRefusedRegion(signals.emailDomain)) return "blocked";
-  if (signals.phone !== null || signals.country !== null || signals.attested) return "outside";
-  return "unknown";
+/** E-7: owner attestation never overrides a region signal. */
+export function regionVerdict(s: RegionSignals): RegionVerdict {
+  if (phoneInRefusedRegion(s.phone) || (s.country !== null && REFUSED_COUNTRY_CODES.has(s.country))
+    || domainInRefusedRegion(s.companyDomain) || domainInRefusedRegion(s.emailDomain)) return "blocked";
+  return s.phone !== null || s.country !== null || s.attested ? "outside" : "unknown";
 }

@@ -1,7 +1,5 @@
-// business.ts loads the package index, which loads company-facts.ts: either module may be loaded first.
+// business.ts loads index.ts which loads company-facts.ts: either may load first.
 import { expect, it } from "vitest";
 import { WEEKDAYS } from "../src/business.js";
 
-it("loads business.ts before the package index without a temporal dead zone error", () => {
-  expect(WEEKDAYS).toHaveLength(7);
-});
+it("loads business.ts before the package index without a TDZ error", () => expect(WEEKDAYS).toHaveLength(7));

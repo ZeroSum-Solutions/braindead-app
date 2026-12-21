@@ -1,85 +1,55 @@
 import { describe, expect, it } from "vitest";
 import { addressesIn, classifyInbound, type ClassifyContext, type InboundMessage } from "../../src/outreach/classify.js";
 
-const context: ClassifyContext = {
-  mailboxAddress: "sam@sender.example",
-  ownMessageIds: new Set(["own-1"]),
-  prospectByThread: new Map([["thread-1", "p1"], ["thread-2", "p2"]]),
+const ctx: ClassifyContext = {
+  mailboxAddress: "sam@sender.example", ownMessageIds: new Set(["own-1"]),
+  prospectByThread: new Map([["t1", "p1"], ["t2", "p2"]]),
   prospectByAddress: new Map([["pat@acme.example", "p1"], ["lee@beta.example", "p2"], ["kim@gamma.example", "p3"]]),
 };
-const message = (id: string, threadId: string, headers: Record<string, string>, labelIds: string[] = ["INBOX"]): InboundMessage =>
+const m = (id: string, threadId: string, headers: Record<string, string>, labelIds = ["INBOX"]): InboundMessage =>
   ({ id, threadId, labelIds, headers });
 
 describe("classifyInbound (OS-19)", () => {
-  it("skips a message this system sent", () => {
-    expect(classifyInbound(message("own-1", "thread-1", { from: "Sam <sam@sender.example>" }, ["SENT"]), context)).toEqual({ kind: "own" });
-  });
+  it.each<[string, InboundMessage, unknown]>([
+    ["own message", m("own-1", "t1", { from: "Sam <sam@sender.example>" }, ["SENT"]), { kind: "own" }],
+    ["reply by prospect", m("m1", "t1", { from: "Pat <pat@acme.example>" }), { kind: "reply", prospectId: "p1" }],
+    ["reply by assistant", m("m2", "t1", { from: "EA <ea@acme.example>" }), { kind: "reply", prospectId: "p1" }],
+    ["reply new thread", m("m3", "new", { from: "kim@gamma.example" }), { kind: "reply", prospectId: "p3" }],
+    ["reply mixed case", m("m4", "new", { from: '"Lee, B" <LEE@beta.example>' }), { kind: "reply", prospectId: "p2" }],
+    ["mailer-daemon bounce", m("b1", "t1", { from: "Mail Delivery <mailer-daemon@googlemail.com>" }), { kind: "bounce", prospectId: "p1" }],
+    ["postmaster bounce", m("b2", "t2", { from: "postmaster@a.ex", "auto-submitted": "auto-replied" }),
+      { kind: "bounce", prospectId: "p2" }],
+    ["X-Failed-Recipients", m("b3", "x", { from: "n@r.ex", "x-failed-recipients": "o@x.ex, Kim@Gamma.example" }),
+      { kind: "bounce", prospectId: "p3" }],
+    ["unknown failed recip", m("b4", "x", { from: "x@r.ex", "x-failed-recipients": "nobody@x.ex" }), { kind: "unmatched" }],
+    ["delivery-status", m("b5", "t1", { from: "s@r.ex", "content-type": 'multipart/report; boundary="x"; report-type=delivery-status' }),
+      { kind: "bounce", prospectId: "p1" }],
+    ["quoted/case (A12)", m("b6", "t1", { from: "s@r.ex", "content-type": 'Multipart/Report;report-type="Delivery-Status";boundary=x' }),
+      { kind: "bounce", prospectId: "p1" }],
+    ["spaced (A12)", m("b7", "t1", { from: "s@r.ex", "content-type": "multipart/report; boundary=x; REPORT-TYPE = delivery-status" }),
+      { kind: "bounce", prospectId: "p1" }],
+    ["multipart/alt", m("m5", "t1", { from: "pat@acme.example", "content-type": "multipart/alternative" }),
+      { kind: "reply", prospectId: "p1" }],
+    ["disposition-notif", m("m6", "t1", { from: "s@r.ex", "content-type": "multipart/report; report-type=disposition-notification" }),
+      { kind: "reply", prospectId: "p1" }],
+    ["quoted boundary", m("m7", "t1", { from: "s@r.ex", "content-type": 'multipart/mixed; boundary="report-type=delivery-status"' }),
+      { kind: "reply", prospectId: "p1" }],
+    ["quoted semicolon", m("m8", "t1", { from: "s@r.ex", "content-type": 'multipart/report; boundary="a;report-type=delivery-status"' }),
+      { kind: "reply", prospectId: "p1" }],
+    ["out-of-office", m("a1", "t1", { from: "pat@acme.example", "auto-submitted": "auto-replied" }),
+      { kind: "auto_reply", prospectId: "p1" }],
+    ["Auto-Submitted: no", m("a2", "t1", { from: "pat@acme.example", "auto-submitted": " No " }), { kind: "reply", prospectId: "p1" }],
+    ["owner reply", m("o1", "t1", { from: "sam@sender.example" }, ["SENT"]), { kind: "owner_reply", prospectId: "p1" }],
+    ["owner new thread", m("o2", "new", { from: "sam@sender.example" }, ["SENT"]), { kind: "unmatched" }],
+    ["unmatched", m("u1", "t9", { from: "newsletter@news.example" }), { kind: "unmatched" }],
+    ["missing headers", m("u2", "t9", {}), { kind: "unmatched" }],
+  ])("%s", (_l, input, expected) => { expect(classifyInbound(input, ctx)).toEqual(expected); });
 
-  it("calls any other message in a prospect's thread a reply, whoever wrote it", () => {
-    expect(classifyInbound(message("m1", "thread-1", { from: "Pat <pat@acme.example>" }), context)).toEqual({ kind: "reply", prospectId: "p1" });
-    expect(classifyInbound(message("m2", "thread-1", { from: "Pat's Assistant <ea@acme.example>" }), context)).toEqual({ kind: "reply", prospectId: "p1" });
-  });
-
-  it("finds a reply in a new thread by the prospect's address", () => {
-    expect(classifyInbound(message("m3", "thread-new", { from: "kim@gamma.example" }), context)).toEqual({ kind: "reply", prospectId: "p3" });
-    expect(classifyInbound(message("m4", "thread-new", { from: '"Lee, B" <LEE@beta.example>' }), context)).toEqual({ kind: "reply", prospectId: "p2" });
-  });
-
-  it("calls a mail system's message in the thread a bounce", () => {
-    expect(classifyInbound(message("b1", "thread-1", { from: "Mail Delivery Subsystem <mailer-daemon@googlemail.com>" }), context))
-      .toEqual({ kind: "bounce", prospectId: "p1" });
-    expect(classifyInbound(message("b2", "thread-2", { from: "postmaster@acme.example", "auto-submitted": "auto-replied" }), context))
-      .toEqual({ kind: "bounce", prospectId: "p2" });
-  });
-
-  it("finds a bounce outside the thread through X-Failed-Recipients", () => {
-    expect(classifyInbound(message("b3", "thread-x", { from: "no-reply@relay.example", "x-failed-recipients": "other@x.example, Kim@Gamma.example" }), context))
-      .toEqual({ kind: "bounce", prospectId: "p3" });
-    expect(classifyInbound(message("b4", "thread-x", { from: "x@relay.example", "x-failed-recipients": "nobody@x.example" }), context)).toEqual({ kind: "unmatched" });
-  });
-
-  it("recognises a delivery-status report", () => {
-    expect(classifyInbound(message("b5", "thread-1", {
-      from: "someone@relay.example", "content-type": 'multipart/report; boundary="x"; report-type=delivery-status',
-    }), context)).toEqual({ kind: "bounce", prospectId: "p1" });
-    expect(classifyInbound(message("m5", "thread-1", { from: "pat@acme.example", "content-type": "multipart/alternative" }), context).kind).toBe("reply");
-  });
-
-  it("reads the report type as a Content-Type parameter, whatever its case, spacing or quoting (A12)", () => {
-    const bounce = (value: string) => classifyInbound(message("b6", "thread-1", { from: "someone@relay.example", "content-type": value }), context).kind;
-    expect(bounce('Multipart/Report;report-type="Delivery-Status";boundary=x')).toBe("bounce");
-    expect(bounce("multipart/report; boundary=x; REPORT-TYPE = delivery-status")).toBe("bounce");
-    // A disposition notification, a quoted look-alike inside another parameter and a plain text type are no bounce.
-    expect(bounce("multipart/report; report-type=disposition-notification")).toBe("reply");
-    expect(bounce('multipart/mixed; boundary="report-type=delivery-status"')).toBe("reply");
-    expect(bounce('multipart/report; boundary="a;report-type=delivery-status"')).toBe("reply");
-  });
-
-  it("records an out-of-office without stopping anything, but treats Auto-Submitted: no as a person", () => {
-    expect(classifyInbound(message("a1", "thread-1", { from: "pat@acme.example", "auto-submitted": "auto-replied" }), context))
-      .toEqual({ kind: "auto_reply", prospectId: "p1" });
-    expect(classifyInbound(message("a2", "thread-1", { from: "pat@acme.example", "auto-submitted": " No " }), context)).toEqual({ kind: "reply", prospectId: "p1" });
-  });
-
-  it("calls a SENT message the owner wrote in the thread an owner reply", () => {
-    expect(classifyInbound(message("o1", "thread-1", { from: "sam@sender.example" }, ["SENT"]), context)).toEqual({ kind: "owner_reply", prospectId: "p1" });
-    // The owner mailing a prospect in a new thread is no reply.
-    expect(classifyInbound(message("o2", "thread-new", { from: "sam@sender.example" }, ["SENT"]), context)).toEqual({ kind: "unmatched" });
-  });
-
-  it("leaves a message that matches no prospect unmatched", () => {
-    expect(classifyInbound(message("u1", "thread-9", { from: "newsletter@news.example" }), context)).toEqual({ kind: "unmatched" });
-    expect(classifyInbound(message("u2", "thread-9", {}), context)).toEqual({ kind: "unmatched" });
-  });
-
-  it("reads addresses out of a header value", () => {
-    expect(addressesIn('"A, B" <A@x.example>, c@y.example (note)')).toEqual(["a@x.example", "c@y.example"]);
-    expect(addressesIn(undefined)).toEqual([]);
-    expect(addressesIn("Name<A@x.example>")).toEqual(["a@x.example"]);
-    expect(addressesIn("<<a@x.example>>")).toEqual([]);
-  });
-
-  it("stays linear on hostile header values", () => {
+  it("parses addresses and stays linear on hostile header values", () => {
+    for (const [inp, exp] of [
+      ['"A, B" <A@x.example>, c@y.example (note)', ["a@x.example", "c@y.example"]],
+      [undefined, []], ["Name<A@x.example>", ["a@x.example"]], ["<<a@x.example>>", []],
+    ] as Array<[string | undefined, string[]]>) expect(addressesIn(inp)).toEqual(exp);
     const started = performance.now();
     addressesIn("<!@".repeat(50_000) + "!".repeat(50_000));
     expect(performance.now() - started).toBeLessThan(500);

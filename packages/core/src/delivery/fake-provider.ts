@@ -1,114 +1,60 @@
-// M3d fake provider. Nothing leaves the process: it records what a real provider would have
-// delivered, drops repeats of an idempotency key inside its dedupe window like a real one, and
-// plays scripted behaviour so tests can force every outcome the worker handles.
+// M3d in-process fake provider with idempotency dedupe window and scripted outcomes.
 import type { DeliveryChannel } from "@zs/contracts";
-import type { DeliveryProvider, ProviderLookupOutcome, ProviderSendOutcome, ProviderSendRequest } from "./provider.js";
+import type { DeliveryProvider, ProviderSendOutcome, ProviderSendRequest } from "./provider.js";
 
-/**
- * What one call does when the key is not a repeat:
- * - accept: deliver and answer accepted;
- * - reject / fail: deliver nothing, answer rejected / failed;
- * - edge-fail: answer failed before looking at the key, even for one already accepted (a rate limit);
- * - lose-reply: deliver, then answer uncertain (the reply was lost);
- * - timeout: deliver nothing, answer uncertain;
- * - throw: deliver nothing and throw;
- * - hold: wait for `release` and then act as `then`; `reached` resolves once the call arrives.
- */
-export type FakeBehaviour =
-  | "accept" | "reject" | "fail" | "edge-fail" | "lose-reply" | "timeout" | "throw"
-  | { readonly hold: Promise<void>; readonly then: Exclude<FakeBehaviour, { hold: Promise<void> }>; readonly reached?: () => void };
-
-export interface FakeDelivery {
-  readonly providerMessageId: string;
-  readonly acceptedAt: number;
-  readonly request: ProviderSendRequest;
-}
-
+type Immediate = "accept" | "reject" | "fail" | "edge-fail" | "lose-reply" | "timeout" | "throw";
+export type FakeBehaviour = Immediate | { readonly hold: Promise<void>; readonly then: Immediate; readonly reached?: () => void };
+export interface FakeDelivery { readonly providerMessageId: string; readonly acceptedAt: number; readonly request: ProviderSendRequest }
 export interface FakeProvider extends DeliveryProvider {
-  /** Behaviours for the next calls, in order; once used up, calls accept. */
   queue(...behaviours: FakeBehaviour[]): void;
-  /** Messages a recipient would have received, one per accepted key. */
-  readonly delivered: readonly FakeDelivery[];
-  /** Every send call, repeats included. */
-  readonly calls: readonly ProviderSendRequest[];
-  readonly lookups: readonly string[];
+  readonly delivered: readonly FakeDelivery[]; readonly calls: readonly ProviderSendRequest[]; readonly lookups: readonly string[];
 }
-
+const SIMPLE: Readonly<Record<string, ProviderSendOutcome>> = {
+  reject: { status: "rejected", code: "fake_rejected" }, fail: { status: "failed", code: "fake_rate_limited" },
+  "edge-fail": { status: "failed", code: "fake_rate_limited" }, timeout: { status: "uncertain", code: "fake_timeout" },
+};
 export function createFakeProvider(options: {
-  readonly clock: { now(): Date };
-  readonly name?: string;
-  readonly dedupeWindowMs?: number;
-  /** For `dedupeWindowMs: 0`: how long an unknown outcome waits for lookup evidence (D-8). */
-  readonly outcomeWaitMs?: number;
-  /** False leaves out lookup, like a provider without a status API. */
-  readonly lookup?: boolean;
-  readonly channels?: readonly DeliveryChannel[];
+  readonly clock: { now(): Date }; readonly name?: string; readonly dedupeWindowMs?: number;
+  readonly outcomeWaitMs?: number; readonly lookup?: boolean; readonly channels?: readonly DeliveryChannel[];
 }): FakeProvider {
-  const dedupeWindowMs = options.dedupeWindowMs ?? 24 * 60 * 60 * 1000;
-  const accepted = new Map<string, FakeDelivery>();
-  const delivered: FakeDelivery[] = [];
-  const calls: ProviderSendRequest[] = [];
-  const lookups: string[] = [];
-  const script: FakeBehaviour[] = [];
-  let sequence = 0;
+  const dedupeWindowMs = options.dedupeWindowMs ?? 86_400_000, accepted = new Map<string, FakeDelivery>();
+  const delivered: FakeDelivery[] = [], calls: ProviderSendRequest[] = [], lookups: string[] = [], script: FakeBehaviour[] = [];
+  let seq = 0;
   const now = () => options.clock.now().getTime();
-
   const deliver = (request: ProviderSendRequest): FakeDelivery => {
-    sequence += 1;
-    const record = { providerMessageId: `fake-${sequence}`, acceptedAt: now(), request };
-    accepted.set(request.idempotencyKey, record);
-    delivered.push(record);
-    return record;
+    const rec = { providerMessageId: `fake-${++seq}`, acceptedAt: now(), request };
+    accepted.set(request.idempotencyKey, rec); delivered.push(rec); return rec;
   };
-  const repeat = (key: string): FakeDelivery | undefined => {
-    const record = accepted.get(key);
-    return record && now() - record.acceptedAt < dedupeWindowMs ? record : undefined;
+  const repeat = (key: string) => {
+    const rec = accepted.get(key); return rec && now() - rec.acceptedAt < dedupeWindowMs ? rec : undefined;
   };
-
-  async function act(behaviour: FakeBehaviour, request: ProviderSendRequest): Promise<ProviderSendOutcome> {
-    if (typeof behaviour === "object") {
-      behaviour.reached?.();
-      await behaviour.hold;
-      // A repeat may have been accepted while this call waited.
-      const earlier = repeat(request.idempotencyKey);
-      if (earlier) return { status: "accepted", providerMessageId: earlier.providerMessageId };
-      return act(behaviour.then, request);
+  const act = async (b: FakeBehaviour, req: ProviderSendRequest): Promise<ProviderSendOutcome> => {
+    if (typeof b === "object") {
+      b.reached?.(); await b.hold;
+      const earlier = repeat(req.idempotencyKey);
+      return earlier ? { status: "accepted", providerMessageId: earlier.providerMessageId } : act(b.then, req);
     }
-    switch (behaviour) {
-      case "accept": return { status: "accepted", providerMessageId: deliver(request).providerMessageId };
-      case "reject": return { status: "rejected", code: "fake_rejected" };
-      case "fail":
-      case "edge-fail": return { status: "failed", code: "fake_rate_limited" };
-      case "lose-reply": deliver(request); return { status: "uncertain", code: "fake_reply_lost" };
-      case "timeout": return { status: "uncertain", code: "fake_timeout" };
-      case "throw": throw new Error("fake provider connection reset");
-    }
-  }
-
+    if (b === "accept") return { status: "accepted", providerMessageId: deliver(req).providerMessageId };
+    if (b === "lose-reply") { deliver(req); return { status: "uncertain", code: "fake_reply_lost" }; }
+    if (b === "throw") throw new Error("fake provider connection reset");
+    return SIMPLE[b]!;
+  };
   const provider: FakeProvider = {
-    name: options.name ?? "fake",
-    dedupeWindowMs,
+    name: options.name ?? "fake", dedupeWindowMs,
     ...(options.outcomeWaitMs === undefined ? {} : { outcomeWaitMs: options.outcomeWaitMs }),
-    queue: (...behaviours) => { script.push(...behaviours); },
-    delivered,
-    calls,
-    lookups,
-    async send(request) {
-      calls.push(request);
-      if (options.channels && !options.channels.includes(request.channel)) return { status: "rejected", code: "fake_channel" };
-      // A refusal at the edge (a rate limit) comes before the provider looks at the key.
-      if (script[0] === "edge-fail") return act(script.shift()!, request);
-      const earlier = repeat(request.idempotencyKey);
-      if (earlier) return { status: "accepted", providerMessageId: earlier.providerMessageId };
-      return act(script.shift() ?? "accept", request);
+    queue: (...behaviours) => { script.push(...behaviours); }, delivered, calls, lookups,
+    async send(req) {
+      calls.push(req);
+      if (options.channels && !options.channels.includes(req.channel)) return { status: "rejected", code: "fake_channel" };
+      if (script[0] === "edge-fail") return act(script.shift()!, req);
+      const earlier = repeat(req.idempotencyKey);
+      return earlier ? { status: "accepted", providerMessageId: earlier.providerMessageId } : act(script.shift() ?? "accept", req);
     },
   };
-  if (options.lookup !== false) {
-    provider.lookup = async (key): Promise<ProviderLookupOutcome> => {
-      lookups.push(key);
-      const record = accepted.get(key);
-      return record ? { status: "accepted", providerMessageId: record.providerMessageId } : { status: "not_found" };
-    };
-  }
+  if (options.lookup !== false) provider.lookup = async (key) => {
+    lookups.push(key);
+    const rec = accepted.get(key);
+    return rec ? { status: "accepted", providerMessageId: rec.providerMessageId } : { status: "not_found" };
+  };
   return provider;
 }

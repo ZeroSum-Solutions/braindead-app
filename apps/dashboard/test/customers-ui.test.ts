@@ -1,161 +1,115 @@
-// UI audit U2 (customers): copy, zones, long names, missing records and the page's order.
-// The viewer here is in Tokyo, so a date shown in New York's zone would read a day early.
-const viewerZone = process.env.TZ;
-process.env.TZ = "Asia/Tokyo";
-
+// UI audit U2 (customers), H-1, BP-8, IT-10: Tokyo viewer, contact cache, deal rebase/merge.
+const viewerZone = process.env.TZ; process.env.TZ = "Asia/Tokyo";
+import type { QueryClient } from "@tanstack/react-query";
 import { createElement as h } from "react";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { ContactDetail } from "../src/components/customers/contact-detail";
-import { PipelineBoard } from "../src/components/customers/pipeline-board";
 import { CustomersView } from "../src/components/customers/customers-view";
+import { amountHint, businessCurrency, initialForm, rebaseForm, type DetailsForm } from "../src/components/customers/deal-details-dialog";
+import { dealValueFor } from "../src/components/customers/new-deal-dialog";
+import { PipelineBoard } from "../src/components/customers/pipeline-board";
 import { WebsiteRequests } from "../src/components/customers/website-requests";
-import { amountHint } from "../src/components/customers/deal-details-dialog";
-import { ApiError, type ContactRecord, type IntakeItemRecord } from "../src/lib/api";
+import { ApiError, type DealRecord, type IntakeItemRecord } from "../src/lib/api";
+import { createDemoAdapter } from "../src/lib/api/demo/adapter";
 import { DEMO_TENANT_ID } from "../src/lib/api/demo/seed";
-import { failQuery, keys, renderScreen } from "./helpers/render";
+import { completeList } from "../src/lib/api/types";
+import { preferNewerDeals } from "../src/lib/deal-merge";
+import { useContact } from "../src/lib/queries";
+import { contactFixture, has, lacks, lacksRe, matches, renderClean, renderData, uuid } from "./dashboard-kit";
+import { failQuery, keys } from "./helpers/render";
 
 vi.mock("next/navigation", () => ({
-  useSearchParams: () => new URLSearchParams(),
-  useRouter: () => ({ push: () => undefined, replace: () => undefined }),
-  usePathname: () => "/customers",
+  useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push() {}, replace() {} }), usePathname: () => "/customers",
 }));
+afterAll(() => { if (viewerZone === undefined) delete process.env.TZ; else process.env.TZ = viewerZone; });
 
-afterAll(() => {
-  if (viewerZone === undefined) delete process.env.TZ;
-  else process.env.TZ = viewerZone;
-});
-
-const uuid = (n: number) => `2a4c6e80-1b3d-4f5a-9c7e-${String(n).padStart(12, "0")}`;
-const LONG_NAME = "Bartholomew Alexander Fitzgerald-Montgomery-Vanderbilt the Third";
-// 02:00 UTC on Oct 1 is Sep 30 in New York and Oct 1 in Tokyo.
-const customer: ContactRecord = {
-  id: uuid(31), tenantId: DEMO_TENANT_ID, displayName: LONG_NAME, email: null, phone: "+19175550188",
+const LONG = "Bartholomew Alexander Fitzgerald-Montgomery-Vanderbilt the Third";
+const customer = contactFixture({
+  displayName: LONG, phone: "+19175550188",
   consent: { email: { status: "granted", source: "Website form", recordedAt: "2026-10-01T02:00:00.000Z" } as never, sms: null },
-  createdAt: "2026-10-01T02:00:00.000Z", updatedAt: "2026-10-01T02:00:00.000Z",
-};
-
-function detail(fill: Parameters<typeof renderScreen>[1] = {}) {
-  // React marks text joins with empty comments; drop them to read the text.
-  return renderScreen(h(ContactDetail, { id: customer.id }), fill).replaceAll("<!-- -->", "");
-}
-
-const withCustomer = { fill: (client: import("@tanstack/react-query").QueryClient) => {
-  client.setQueryData(keys.contact(customer.id), customer);
-  client.setQueryData(keys.deals({ contactId: customer.id }), {
-    items: [{ id: uuid(41), tenantId: DEMO_TENANT_ID, contactId: customer.id, pipelineId: uuid(1), stageId: uuid(11), title: "Wedding set", revision: 1, createdAt: customer.createdAt, updatedAt: new Date().toISOString(), value: null, leadSource: null, wonAt: null }],
-    incomplete: false, loaded: 1,
-  });
-  client.setQueryData(keys.pipelines, []);
-} };
-
-describe("customer page", () => {
-  it("shows when the customer joined in the viewer's time zone, not New York's (U2-1)", () => {
-    const html = detail(withCustomer);
-    expect(html).toContain("Customer since Thu, Oct 1");
-    expect(html).toContain("Website form, Thu, Oct 1");
-  });
-
-  it("calls deals deals, not commissions (U2-2)", () => {
-    const html = detail(withCustomer);
-    expect(html).not.toMatch(/commission/i);
-    expect(html).toContain(">Deals<");
-  });
-
-  it("lets a long name wrap instead of cutting it off (U2-8)", () => {
-    const heading = /<h1 class="([^"]*)"[^>]*>([^<]*)<\/h1>/.exec(detail(withCustomer));
-    expect(heading?.[2]).toBe(LONG_NAME);
-    expect(heading?.[1]).not.toContain("truncate");
-    expect(heading?.[1]).toContain("break-words");
-  });
-
-  it("writes when a deal changed in lower case, mid-sentence (V-17)", () => {
-    expect(detail(withCustomer)).toContain("Updated just now");
-  });
-
-  it("says a customer that cannot be found was not found, with a way back and no retry (U2-13)", () => {
-    for (const error of [new ApiError("forbidden", "You do not have access to this."), new ApiError("not_found", "Not found."), new ApiError("validation", "Invalid id.")]) {
-      const html = detail({ fill: (client) => failQuery(client, keys.contact(customer.id), error) });
-      expect(html).toMatch(/<h1[^>]*>Customer not found<\/h1>/);
-      expect(html).not.toContain("Try again");
-      expect(html).toContain('href="/customers"');
-    }
-  });
-
-  it("still offers a retry when the customer could not be read for now", () => {
-    const html = detail({ fill: (client) => failQuery(client, keys.contact(customer.id), new ApiError("network", "You look offline. Check your connection and try again.")) });
-    expect(html).toContain("Try again");
-    expect(html).not.toContain("Customer not found");
-  });
 });
-
-const request: IntakeItemRecord = {
+const req = {
   id: uuid(51), tenantId: DEMO_TENANT_ID, kind: "booking_request", status: "possible_match", channel: "booking_page", pageId: uuid(61),
   submitted: { name: "M. Okafor", email: "marguerite.okafor@example.com", phone: "+12125550199", notes: null },
   matchedContactIds: [], contactId: null,
 } as unknown as IntakeItemRecord;
+const ny = { id: uuid(71), tenantId: DEMO_TENANT_ID, name: "Front desk", timeZone: "America/New_York" } as never;
+const sales = {
+  id: uuid(1), name: "Sales", archivedStages: [],
+  stages: [{ id: uuid(11), name: "Inquiry", position: 0, outcome: "open" }, { id: uuid(12), name: "Won", position: 1, outcome: "won" }],
+};
+const detail = (fill: (c: QueryClient) => void) => renderClean(h(ContactDetail, { id: customer.id }), { fill });
+const deal = (id: string, stageId: string, revision: number, extra: Record<string, unknown> = {}) => ({
+  id, tenantId: DEMO_TENANT_ID, contactId: customer.id, pipelineId: sales.id, stageId, title: "Wedding set",
+  revision, createdAt: customer.createdAt, updatedAt: `2026-10-0${revision}T12:00:00.000Z`, ...extra,
+}) as DealRecord;
 
-describe("customers page", () => {
-  it("does not describe every business as taking commissions (U2-2)", () => {
-    expect(renderScreen(h(CustomersView))).not.toMatch(/commission/i);
-  });
-
-  it("puts search above the website review queue, so results stay near it on phones (V-9)", () => {
-    const html = renderScreen(h(CustomersView), { fill: (client) => {
-      client.setQueryData(keys.intake("possible_match"), { items: [request], incomplete: false, loaded: 1 });
-      client.setQueryData(keys.contactNames([]), []);
-    } });
-    expect(html.indexOf('id="contact-search"')).toBeGreaterThan(-1);
-    expect(html.indexOf("Website bookings to review")).toBeGreaterThan(html.indexOf('id="contact-search"'));
-  });
-
-  it("keeps a phone number on one line (V-18)", () => {
-    const html = renderScreen(h(WebsiteRequests), { fill: (client) => {
-      client.setQueryData(keys.intake("possible_match"), { items: [request], incomplete: false, loaded: 1 });
-      client.setQueryData(keys.contactNames([]), []);
-    } });
-    expect(html).toMatch(/<span class="[^"]*whitespace-nowrap[^"]*">\+1 212 555 0199<\/span>/);
-  });
-
-  it("does not repeat the offline note the customer list already shows (U2-15)", () => {
+describe("customers UI, cache, and deal dialogs/merge (U2, V-9, V-17, V-18, H-1, BP-8, IT-10)", () => {
+  it("renders contact/customers/pipeline/requests, cache invalidation, and deal rebase/currency/merge", async () => {
+    const d1 = deal(uuid(41), uuid(11), 1, { updatedAt: new Date().toISOString(), value: null, leadSource: null, wonAt: null });
+    const html = renderData(h(ContactDetail, { id: customer.id }), [[keys.contact(customer.id), customer], [keys.pipelines, []],
+      [keys.deals({ contactId: customer.id }), { items: [d1], incomplete: false, loaded: 1 }]]);
+    has(html, "Customer since Thu, Oct 1", "Website form, Thu, Oct 1", ">Deals<", "Updated just now"); lacksRe(html, /commission/i);
+    const hd = /<h1 class="([^"]*)"[^>]*>([^<]*)<\/h1>/.exec(html);
+    expect([hd?.[2], hd?.[1]?.includes("truncate"), hd?.[1]?.includes("break-words")]).toEqual([LONG, false, true]);
+    for (const err of [new ApiError("forbidden", "You do not have access to this."),
+      new ApiError("not_found", "Not found."), new ApiError("validation", "Invalid id.")]) {
+      const m = detail((c) => failQuery(c, keys.contact(customer.id), err));
+      matches(m, /<h1[^>]*>Customer not found<\/h1>/); lacks(m, "Try again"); has(m, 'href="/customers"');
+    }
+    const net = detail((c) => failQuery(c, keys.contact(customer.id), new ApiError("network", "You look offline.")));
+    has(net, "Try again"); lacks(net, "Customer not found");
+    const maren = contactFixture({ email: "maren@example.com" });
+    const Name = () => { const c = useContact(maren.id); return h("p", null, c.data ? `shown:${c.data.email}` : "loading"); };
+    for (const [inv, exp] of [[false, "shown:maren@example.com"], [true, "loading"]] as const) {
+      expect(renderClean(h(Name), { fill: (c) => {
+        c.setQueryData(keys.contacts(""), { pages: [{ items: [maren], nextCursor: null }], pageParams: [null] });
+        if (inv) void c.invalidateQueries({ queryKey: keys.contactsAll, refetchType: "none" });
+      } })).toContain(exp);
+    }
+    lacksRe(renderClean(h(CustomersView)), /commission/i);
+    const intakeData: Array<[readonly unknown[], unknown]> = [
+      [keys.intake("possible_match"), { items: [req], incomplete: false, loaded: 1 }], [keys.contactNames([]), []],
+    ];
+    const list = renderData(h(CustomersView), intakeData);
+    expect([list.indexOf('id="contact-search"') > -1,
+      list.indexOf("Website bookings to review") > list.indexOf('id="contact-search"')]).toEqual([true, true]);
+    matches(renderData(h(WebsiteRequests), intakeData), /<span class="[^"]*whitespace-nowrap[^"]*">\+1 212 555 0199<\/span>/);
     const offline = new ApiError("network", "You look offline. Check your connection and try again.");
-    const html = renderScreen(h(WebsiteRequests), { fill: (client) => failQuery(client, keys.intake("possible_match"), offline) });
-    expect(html).not.toContain(offline.message);
-    expect(html).toContain("Website bookings to review could not load.");
-    expect(html).toContain("Try again");
-  });
-});
+    const errHtml = renderClean(h(WebsiteRequests), { fill: (c) => failQuery(c, keys.intake("possible_match"), offline) });
+    lacks(errHtml, offline.message); has(errHtml, "Website bookings to review could not load.", "Try again");
+    const won = deal(uuid(42), uuid(12), 2, { value: null, leadSource: null, wonAt: "2026-10-01T02:00:00.000Z" });
+    has(renderData(h(PipelineBoard), [[keys.resources, [ny]], [keys.pipelines, [sales]], [keys.contactNames([customer.id]), [customer]],
+      [keys.deals({ pipelineId: sales.id }), { items: [won], incomplete: false, loaded: 1 }]]), "Won Thu, Oct 1");
+    const booked = { ...req, booking: { resourceId: uuid(71), startsAt: "2026-10-01T02:00:00.000Z", endsAt: "2026-10-01T03:00:00.000Z" } };
+    has(renderData(h(WebsiteRequests), [[keys.resources, [ny]],
+      [keys.intake("possible_match"), { items: [booked as IntakeItemRecord], incomplete: false, loaded: 1 }], [keys.contactNames([]), []]]),
+      "Wed, Sep 30, 10:00 PM");
 
-// The business's calendar is in New York; the viewer is in Tokyo.
-const newYork = { id: uuid(71), tenantId: DEMO_TENANT_ID, name: "Front desk", timeZone: "America/New_York" } as never;
-const sales = { id: uuid(1), name: "Sales", stages: [{ id: uuid(11), name: "Inquiry", position: 0, outcome: "open" }, { id: uuid(12), name: "Won", position: 1, outcome: "won" }], archivedStages: [] };
-
-describe("pipeline board", () => {
-  it("shows when a deal was won in the viewer's time zone, not the calendar's (U2-1)", () => {
-    const won = { id: uuid(42), tenantId: DEMO_TENANT_ID, contactId: customer.id, pipelineId: sales.id, stageId: uuid(12), title: "Wedding set", revision: 2, createdAt: customer.createdAt, updatedAt: customer.updatedAt, value: null, leadSource: null, wonAt: "2026-10-01T02:00:00.000Z" };
-    const html = renderScreen(h(PipelineBoard), { fill: (client) => {
-      client.setQueryData(keys.resources, [newYork]);
-      client.setQueryData(keys.pipelines, [sales]);
-      client.setQueryData(keys.deals({ pipelineId: sales.id }), { items: [won], incomplete: false, loaded: 1 });
-      client.setQueryData(keys.contactNames([customer.id]), [customer]);
-    } }).replaceAll("<!-- -->", "");
-    expect(html).toContain("Won Thu, Oct 1");
-  });
-
-  it("keeps a website booking in its calendar's time zone", () => {
-    const booked = { ...request, booking: { resourceId: uuid(71), startsAt: "2026-10-01T02:00:00.000Z", endsAt: "2026-10-01T03:00:00.000Z" } } as IntakeItemRecord;
-    const html = renderScreen(h(WebsiteRequests), { fill: (client) => {
-      client.setQueryData(keys.resources, [newYork]);
-      client.setQueryData(keys.intake("possible_match"), { items: [booked], incomplete: false, loaded: 1 });
-      client.setQueryData(keys.contactNames([]), []);
-    } }).replaceAll("<!-- -->", "");
-    expect(html).toContain("Wed, Sep 30, 10:00 PM");
-  });
-});
-
-describe("deal details", () => {
-  it("words the amount hint from the currency's decimals (U2-14)", () => {
-    expect(amountHint("JPY")).toBe("Enter a whole amount like 1250.");
-    expect(amountHint("USD")).toBe("Enter an amount like 1250 or 1250.50.");
-    expect(amountHint("BHD")).toBe("Enter an amount like 1250 or 1250.500.");
+    const base: DetailsForm = { amount: "5200", currency: "USD", leadSource: "referral" };
+    const saved: DetailsForm = { amount: "5200", currency: "USD", leadSource: "phone" };
+    const theirs: DetailsForm = { amount: "900", currency: "EUR", leadSource: "phone" };
+    const deals = (await createDemoAdapter().listDeals()).items;
+    const empty = deals.find((d) => d.value === null)!, priced = deals.find((d) => d.value !== null)!;
+    const known = (d: { currency: string } | undefined) => businessCurrency(d) !== null;
+    const fresh = { items: [deal("a", "lost", 4), deal("c", "new", 1)], incomplete: true, loaded: 2 };
+    expect([amountHint("JPY"), amountHint("USD"), amountHint("BHD"),
+      rebaseForm(base, { ...base, amount: "6100" }, saved), rebaseForm(base, { ...base, leadSource: "ads" }, theirs),
+      rebaseForm(base, { ...base, currency: "GBP" }, { ...theirs, leadSource: "referral" }), rebaseForm(base, base, saved),
+      initialForm(empty, "EUR").currency, initialForm(empty).currency, initialForm(priced, "EUR").currency, priced.value!.currency,
+      businessCurrency({ currency: "EUR" }), businessCurrency(undefined),
+      dealValueFor("1250", known({ currency: "HRK" }), "USD"), dealValueFor("1250", known(undefined), "USD"),
+      dealValueFor("1250", known({ currency: "EUR" }), "EUR"),
+      preferNewerDeals(completeList([deal("a", "won", 3), deal("b", "new", 1)]),
+        completeList([deal("a", "quoted", 2), deal("b", "new", 1)])).items.map((i) => [i.id, i.revision, i.stageId]),
+      preferNewerDeals(completeList([deal("a", "quoted", 2), deal("gone", "new", 1)]), fresh),
+      preferNewerDeals(undefined, fresh)]).toEqual([
+      "Enter a whole amount like 1250.", "Enter an amount like 1250 or 1250.50.", "Enter an amount like 1250 or 1250.500.",
+      { amount: "6100", currency: "USD", leadSource: "phone" }, { amount: "900", currency: "EUR", leadSource: "ads" },
+      { amount: "5200", currency: "GBP", leadSource: "referral" }, saved,
+      "EUR", "USD", priced.value!.currency, "USD", "EUR", null,
+      { problem: "currency" }, { problem: "currency" }, { value: { amountMinor: 125_000, currency: "EUR" } },
+      [["a", 3, "won"], ["b", 1, "new"]], fresh, fresh]);
+    for (const c of ["HRK", "ZWL", "XYZ", "usd", ""]) expect(businessCurrency({ currency: c }), c).toBeNull();
   });
 });
