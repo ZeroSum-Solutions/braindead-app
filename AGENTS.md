@@ -65,7 +65,9 @@ Layout (pnpm workspaces are `packages/*` and `apps/*`):
   as in CI. It does nothing on a laptop.
 - Cloud sessions hold no secrets and never touch hosted Supabase, Vercel, Resend or DNS.
   Deploys, hosted checks and the hidden test gate run on the owner's Mac.
-- Work on a `cloud/<checkpoint>` branch and open a draft PR. Keep a `Status:` line at the
+- Work on a `cloud/<checkpoint>` branch and open a draft PR. In a coordinated run
+  (`docs/plans/2026-12-23-cloud-run.md`) open it ready instead: `land` refuses drafts, and the
+  cloud cannot turn a draft into a ready PR. Keep a `Status:` line at the
   top of the PR body. When the work is done and tests pass, comment `READY FOR REVIEW`.
   The Mac hub then runs a GPT-6.1 Sol review and posts findings as a PR comment that starts
   `REVIEW`. Fix verified findings, push, and comment `READY FOR REVIEW` again.
