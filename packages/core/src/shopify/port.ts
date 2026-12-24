@@ -4,7 +4,8 @@ import {
   shopifyClaimConfirmRequestSchema, shopifyClaimConfirmResponseSchema, shopifyClaimStartRequestSchema,
   shopifyClaimStartResponseSchema, shopifyClaimStatusRequestSchema, shopifyClaimStatusResponseSchema,
   shopifyCreateHubRequestSchema, shopifyCreateHubResponseSchema, shopifyOpenRequestSchema, shopifyOpenResponseSchema,
-  shopifyOrdersRequestSchema, shopifyOrdersResponseSchema, shopifyRedeemClaimRequestSchema,
+  shopifyOrderLookupRequestSchema, shopifyOrderLookupResponseSchema, shopifyOrdersRequestSchema, shopifyOrdersResponseSchema,
+  shopifyRedeemClaimRequestSchema,
   shopifyRedeemClaimResponseSchema, shopifySignInRequestSchema, shopifySignInResponseSchema, type ShopifyOperation,
 } from "@zs/contracts";
 import type { z } from "zod";
@@ -22,6 +23,7 @@ const RPC = {
   claimCancel: ["claim_cancel", shopifyClaimCancelRequestSchema, shopifyClaimCancelResponseSchema],
   claimConfirm: ["claim_confirm", shopifyClaimConfirmRequestSchema, shopifyClaimConfirmResponseSchema],
   orders: ["orders", shopifyOrdersRequestSchema, shopifyOrdersResponseSchema],
+  orderLookup: ["order_lookup", shopifyOrderLookupRequestSchema, shopifyOrderLookupResponseSchema],
 } as const;
 type Method = keyof typeof RPC;
 const BY_OP = Object.fromEntries(Object.entries(RPC).map(([m, [op, req]]) => [op, { method: m as Method, req }])) as unknown as
@@ -51,7 +53,8 @@ export const handleShopifyOperation = (
   const { method, req } = BY_OP[operation];
   const run = async (d: never, s?: AbortSignal) =>
     operation === "claim_status" ? { claim: await worker.claimStatus(d) }
-      : operation === "orders" ? worker.orders(d, s) : worker[method](d);
+      : operation === "orders" ? worker.orders(d, s)
+        : operation === "order_lookup" ? worker.orderLookup(d, s) : worker[method](d);
   return dispatchRpc(req, run, rawBody, signal);
 };
 export const createLocalShopifyPort = (worker: ShopifyWorkerOps): ShopifyPort => bindPort(async (op, req, schema, s) => {

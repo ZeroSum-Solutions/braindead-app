@@ -39,7 +39,7 @@ export const startConnectionsWorker = (
     const native = s === null ? null : createShopifyNativeWorker({
       service, newId: randomUUID, clock: deps.clock,
       client: createShopifyClient({ clientId: s.clientId, clientSecret: s.secrets.current, apiVersion: s.apiVersion, ...fetchOpt }),
-      config: { clientId: s.clientId, secrets: s.secrets, sealKeys: s.sealKeys, graceDays: s.graceDays },
+      config: { clientId: s.clientId, secrets: s.secrets, sealKeys: s.sealKeys, graceDays: s.graceDays, orderReplies: s.orderReplies },
       hub: createShopifyHub({
         pool, clock: deps.clock, signInUrl: s.signInUrl,
         auth: createSupabaseAuthAdmin({ projectRef: s.projectRef, serviceKey: s.serviceKey, ...fetchOpt }),

@@ -6,6 +6,7 @@ import { createDispatcher, type DispatchConfig, type DispatchContext } from "../
 import { getActionReceipt, listActionLog } from "../actions/log.js";
 import * as agents from "../agents/index.js";
 import * as approvals from "../approvals/index.js";
+import * as rAppr from "../approvals/reads.js";
 import { automationHandlers } from "../automation/handlers.js";
 import type { StripePlansClient } from "../billing/plan-stripe.js";
 import * as plansMod from "../billing/plans.js";
@@ -326,6 +327,8 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     envelope: (key, siteId) => { const { id: _id, ...rest } = env(key, "site", siteId); return rest; },
   });
   const decide = (a: string) => ct(a, "approval", "approvalId", "approval ID", C.decideApprovalRequestSchema, C.approvalOutputSchema);
+  /** A-11: null (every request) for a member who may approve, else only their own. */
+  const ownRequests = (a: mem.MemberAccess) => C.roleCan(a.role, "approve") ? null : actorId;
   const agentAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.followUpStatusOutputSchema);
   const kindAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.agentKindStatusOutputSchema, true);
   return {
@@ -587,15 +590,12 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     }),
     listApprovals: (query: unknown) => {
       const q = parseInput(C.listApprovalsQuerySchema, query, "query");
-      return readAt(null, (tx, now, a) => approvals.listApprovals(tx, tenantId, q, now, C.roleCan(a.role, "approve") ? null : actorId));
+      return readAt(null, (tx, now, a) => rAppr.listApprovals(tx, tenantId, q, now, ownRequests(a)));
     },
+    countApprovals: () => readAt(null, (tx, now, a) => rAppr.countPendingApprovals(tx, tenantId, now, ownRequests(a))),
     getApproval: (approvalId: unknown) => {
       const id = parseId(approvalId, "approval ID");
-      return readAt(null, async (tx, now, a) => {
-        const row = await approvals.loadApproval(tx, tenantId, id);
-        if (!row || !(C.roleCan(a.role, "approve") || row.requested_by === actorId)) throw new C.NotFound();
-        return approvals.approvalRecord(row, now);
-      });
+      return readAt(null, async (tx, now, a) => mustFind(await rAppr.getApproval(tx, tenantId, id, now, ownRequests(a)), "Not found"));
     },
     getFollowUpStatus: () => readAt("inbox.drafts", (tx, now) => agents.followUpStatus(tx, tenantId, now)),
     updateFollowUpSettings: agentAct("agent.settings.update", C.updateFollowUpSettingsRequestSchema),

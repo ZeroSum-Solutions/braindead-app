@@ -50,6 +50,7 @@ const FIELD_MESSAGES: Record<string, string> = {
   email: "Enter an email address like name@example.com.", phone: "Enter a phone number with country code, like +1 212 555 0142.",
   displayName: "Names can be up to 200 characters.",
 };
+export const READ_ONLY_MESSAGE = "Your business is read-only until billing is fixed. Open Account, then Plan.";
 const CONFLICT_MESSAGES: Record<string, string> = {
   overlap: "That time was just taken.",
   slot_unavailable: "That time was just taken.",
@@ -91,12 +92,14 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   approval_expired: "This expired before anyone decided it. Look up the company again for fresh details.",
   template_already_applied: "This business already has a setup. It cannot be changed here.",
   plan_price_hold: "Your plan is being checked with our billing provider. Try again later or contact support.",
-  plan_read_only: "Your business is read-only until billing is fixed. Open Account, then Plan.",
+  plan_read_only: READ_ONLY_MESSAGE,
   plan_limit: "Your plan's limit is reached. Choose a bigger plan in Account, then Plan.",
   no_customer: "There is no billing account yet. Choose a plan first.",
   checkout_open: "A checkout is already open. Finish it, or wait an hour and start again.",
   checkout_closed: "That checkout closed. Start a new one.",
   plan_exists: "You already have a plan. Change it in Manage billing.",
+  cost_cap: "This agent's daily limit for the writing service is used up or set to zero.",
+  company_budget: "Your agents together reached the company's daily limit for the writing service. Try again later.",
   billing_provider: "Your plan is billed through Shopify. Manage it from your Shopify admin.",
 };
 

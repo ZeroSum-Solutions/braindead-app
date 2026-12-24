@@ -132,7 +132,7 @@ waits for a named gate. "Park" means stop adding to it until a stage calls for i
 | `document-intake.md` | Park | Serves catalog businesses only. Finish the open bug, add nothing |
 | `image-port.md` | Park | Product photo variants. Not on the path to the first team |
 | `browser-tasks.md`, `services/browser-runner` | Park | Runs on one pilot machine; cannot serve every tenant |
-| Shopify native tier and embedded page (`connections.md` C-18 to C-30) | Keep (ZSB-81, 2026-11-24) | The e-commerce cohort's first job: read-only order replies, with lookup by the order number a customer quotes and a check that the requester placed the order. Writes stay in ZSB-77 |
+| Shopify native tier and embedded page (`connections.md` C-18 to C-34) | Keep (ZSB-81, 2026-11-24) | The e-commerce cohort's first job: read-only order replies, with lookup by the order number a customer quotes and a check that the requester placed the order. Writes stay in ZSB-77 |
 | `docs/future/discovery.md` | Park | A second product for stores with a catalog |
 | `docs/build-vs-buy.md` | Revise | "Self-build as much as we can" pulls work away from the base. Keep what is built; build new commodity parts only when a stage needs them; always integrate regulated parts |
 

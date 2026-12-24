@@ -224,8 +224,12 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     return threads.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || key(a).localeCompare(key(b)));
   }
 
-  const agents = createDemoAgents({ ...ctx, contacts, intakeItems, replies, seed: seed.followUp });
-  const { seedWording, ...templates } = createDemoTemplates({ ...ctx, globalKilled: () => agents.globalAgentKill() });
+  const { companyBudget, ...agents } = createDemoAgents({
+    ...ctx, contacts, intakeItems, replies, seed: seed.followUp, suggestionSpend: (now) => suggestionSpend(now),
+  });
+  const { seedWording, suggestionSpend, ...templates } = createDemoTemplates({
+    ...ctx, globalKilled: () => agents.globalAgentKill(), companyBudget,
+  });
   const browser = createDemoBrowser(ctx);
   const stages = createDemoStages({ ...ctx, deals, pipelines: () => pipelines, setPipelines: (next) => { pipelines = next; } });
   const enrichment = createDemoEnrichment({

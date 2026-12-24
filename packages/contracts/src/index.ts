@@ -1,5 +1,6 @@
 export * from "./primitives.js";
 export * from "./action-log.js";
+export * from "./actors.js";
 export * from "./approvals.js";
 export * from "./booking.js";
 export * from "./booking-page.js";

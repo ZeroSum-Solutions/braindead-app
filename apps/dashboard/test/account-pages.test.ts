@@ -92,7 +92,7 @@ describe("account pages: plan, settings, activity, and business profile form", (
     expect(Object.fromEntries(Object.entries(byReason).map(([k, v]) => [k, v.text]))).toEqual({
       read_only: ar("paused until the plan is paid"), not_running: ar("not running right now"), paused: ar("paused by support"),
       disabled: ar("off until you turn it on"), stopped: ar("stopped"), quiet_hours: ar("waiting for quiet hours to end"),
-      no_budget: ar("paused, its daily AI budget is used up or set to zero"),
+      no_budget: ar("paused, the daily AI budget is used up or set to zero"),
       not_approved: ar("waiting for you to approve its message"),
       missing_setup: ar("waiting for a sending number or link its message needs"),
     });

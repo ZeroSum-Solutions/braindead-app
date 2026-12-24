@@ -47,7 +47,7 @@ describe("usage, cost caps and stalled runs (G-15..G-17)", () => {
     const [ab] = await calls(r1.id), worst = Number(ab!.cost_micros);
     expect(ab).toMatchObject({ outcome: "error", model: "fake-follow-up", lane: "personal_data" });
     expect(worst).toBeGreaterThan(400);
-    await match(runTot(r1.id), { model: "fake-follow-up", input_tokens: 1243, output_tokens: 600, cost_micros: String(worst) });
+    await match(runTot(r1.id), { model: "fake-follow-up", input_tokens: 1435, output_tokens: 600, cost_micros: String(worst) });
     w.clk.add(25 * HOUR);
     const r2 = await w.sch(fm(), 5, 40), spent = costOf(120, 60);
     expect(r2).toMatchObject({ drafted: 1 });
@@ -65,13 +65,13 @@ describe("usage, cost caps and stalled runs (G-15..G-17)", () => {
     await match(w.o().getFollowUpStatus(), { canDraft: false, blockedBy: "cost_cap" });
     await match(w.sch(m, 5, 40), { status: "stopped", stopReason: "cost_cap" });
     expect(m.prompts).toHaveLength(0);
-    epoch = await w.nextEpoch({ maxCostMicrosPerDay: 900 });
+    epoch = await w.nextEpoch({ maxCostMicrosPerDay: 1_000 });
     const w0 = await warnN(); await w.dueInquiries(2);
     await w.sch(fm(), 1); await eq(warnN(), w0 + 1);
     await w.sch(fm(), 1); await eq(warnN(), w0 + 1);
     const ev = await w.one<{ payload: object }>("SELECT payload FROM outbox WHERE tenant_id=$1 AND event_type='agent.cost_warning'", [w.a]);
     const localDate = new Date(w.clk.now).toISOString().slice(0, 10);
-    expect(ev.payload).toMatchObject({ agentKind: "inquiry_followup", localDate, capMicros: 900 });
+    expect(ev.payload).toMatchObject({ agentKind: "inquiry_followup", localDate, capMicros: 1_000 });
     w.clk.add(26 * HOUR); await w.inquiry("Next day"); w.clk.add(25 * HOUR);
     await w.sch(fm(), 1); await eq(warnN(), w0 + 2);
     await match(w.o().getAgentKindStatus("review_request"), { costSpentMicros: 0, costCapMicros: 1_000_000, costWarning: false });
@@ -119,11 +119,11 @@ describe("usage, cost caps and stalled runs (G-15..G-17)", () => {
     await w.dueInquiries(1);
     const done = await ag.runScheduled(w.a, uid());
     await match(ag.stallRun(w.a, done.id), { status: "completed", stopReason: null, drafted: 1 });
-    const worst = worstCase(FAKE_MODEL_PRICES, FAKE_MODEL_ID, fm().request({ businessName: "B" } as never));
+    const worst = worstCase(FAKE_MODEL_PRICES, fm(), fm().request({ businessName: "B" } as never));
     await eq(w.database.db.tenant(w.a, (tx) => reserveModelCall(tx, w.a, {
       callKeyBase: `agent:inquiry_followup:model:${done.id}:late`, runId: done.id, kind: "inquiry_followup",
       subjectId: uid(), lane: "personal_data", model: FAKE_MODEL_ID,
-    }, worst, w.clk.clock.now())), { status: "run_closed" });
+    }, worst, w.clk.clock.now)), { status: "run_closed" });
     await w.dueInquiries(1);
     const key = `schedule:${uid()}`, midId = followUpRunId(w.a, key);
     const mid = await runFollowUps({
@@ -183,6 +183,7 @@ describe("agent kinds and runtime role tables (G-14, G-15)", () => {
       () => o.killAgentKind("inquiry_followup", {}, uid()),
     ], "ValidationFailed");
     await expectErr(upd({ enabled: true, config: { maxPagesPerDocument: 10 } }), "Conflict", "kind_not_available");
+    await expectErr(upd({ enabled: true, config: {}, expectedRevision: 0 }, "voice_receptionist"), "Conflict", "kind_not_available");
     await upd({ enabled: false, config: { maxPagesPerDocument: 10 } });
     await staleErr(upd({ config: {} }), 1);
     const warn = { agentKind: "review_request", localDate: "2026-11-20" };
