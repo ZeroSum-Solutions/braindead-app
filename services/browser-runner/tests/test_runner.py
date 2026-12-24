@@ -105,17 +105,19 @@ class LoopTests(unittest.TestCase):
         class Fake:
             def run(self, got, profile, hooks):
                 seen["profile"], seen["step"] = profile, hooks.before_step()
-                hooks.record_step({"action": "open", "url": "https://portal.example.test/invoices?" + "q" * 2000})
+                hooks.record_step(seen["step"].step, {"action": "open", "url": "https://portal.example.test/invoices?" + "q" * 2000})
+                hooks.record_step(3, {"action": "open"})  # The report of an earlier step, sent again.
                 hooks.save_artifact("invoice_pdf", "2026-09-001.pdf", b"%PDF-1.4 fake")
                 return Outcome("read_done")
         self.assertTrue(run_once(cfg, client, Fake()))
         self.assertEqual(seen["profile"], Path(root.name) / TENANT / TARGET / "profile")
         self.assertTrue(seen["profile"].is_dir())
-        self.assertEqual(seen["step"], Admission(None, 32000, 300))
+        self.assertEqual(seen["step"], Admission(None, 4, 32000, 300))
         self.assertEqual(json.loads(FakeApi.log[2][3]), {
             "action": "open", "url": ("https://portal.example.test/invoices?" + "q" * 2000)[:2000], "step": 4})
+        self.assertEqual(json.loads(FakeApi.log[3][3]), {"action": "open", "step": 3})
         self.assertEqual([e[0] for e in FakeApi.log], [
-            "/browser-runner/v1/claim", f"/browser-runner/v1/runs/{RUN}/control", f"/browser-runner/v1/runs/{RUN}/events",
+            "/browser-runner/v1/claim", f"/browser-runner/v1/runs/{RUN}/control", *[f"/browser-runner/v1/runs/{RUN}/events"] * 2,
             f"/browser-runner/v1/runs/{RUN}/artifacts?kind=invoice_pdf&name=2026-09-001.pdf", f"/browser-runner/v1/runs/{RUN}/finish",
         ])
         self.assertEqual((json.loads(FakeApi.log[-1][3]), all(e[2] == LEASE for e in FakeApi.log[1:])), ({"outcome": "read_done"}, True))

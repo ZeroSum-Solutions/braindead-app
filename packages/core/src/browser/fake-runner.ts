@@ -1,5 +1,5 @@
 // Fake browser runner for tests (BT-1, BT-5, BT-8, BT-10). Every request passes the policy first.
-import type { BrowserStopReason } from "@zs/contracts";
+import type { BrowserEventInput, BrowserStopReason } from "@zs/contracts";
 import { z } from "zod";
 import { createFakeTextModel, type TextModel, type TextModelRequest } from "../agents/model.js";
 import { createRequestPolicy, type BrowserResourceType } from "./policy.js";
@@ -82,8 +82,6 @@ export function createFakeBrowserRunner(options: FakeRunnerOptions): FakeBrowser
       const matchRedacted = <T>(items: T[], get: (x: T) => string, target: string) =>
         items.find((x) => redact.text(get(x)) === target)
           ?? items.find((x) => safeResolve(redact.text(get(x))) === safeResolve(target));
-      const record = (input: Parameters<typeof hooks.recordStep>[0]) =>
-        hooks.recordStep(input.url === undefined ? input : { ...input, url: redact.url(input.url) });
 
       async function request(method: string, url: string, resourceType: BrowserResourceType, body?: URLSearchParams) {
         let [target, verb, payload] = [url, method, body];
@@ -118,13 +116,15 @@ export function createFakeBrowserRunner(options: FakeRunnerOptions): FakeBrowser
       for (;;) {
         const admission = await hooks.beforeStep();
         if (admission.stop) return stopped(admission.stop);
-        const { stepLimits } = admission;
+        const { step, stepLimits } = admission;
+        const record = (input: Omit<BrowserEventInput, "step">) =>
+          hooks.recordStep({ ...input, step, ...(input.url === undefined ? {} : { url: redact.url(input.url) }) });
         const input = { goal: { month: claim.month, startUrl: redact.url(startUrl) }, page: redact.deep(page),
           history: redact.deep(history), placeholders: ["{{username}}", "{{password}}"] };
         const ask = { system: BROWSER_PLANNER_SYSTEM, input, schema: plannerActionSchema,
           maxOutputTokens: Math.min(300, stepLimits.maxOutputTokens) };
         if (options.model.requestBytes(ask) > stepLimits.maxRequestBytes) { // BT-9: nothing was sent, so the step costs nothing.
-          await hooks.recordStep({ action: "stop",
+          await record({ action: "stop",
             usage: { lane: "personal_data", model: options.model.model, inputTokens: 0, outputTokens: 0 } });
           return stopped("cost_cap");
         }
@@ -134,17 +134,17 @@ export function createFakeBrowserRunner(options: FakeRunnerOptions): FakeBrowser
         catch (err) { if (signal?.aborted) throw err; return stopped("model_error"); }
         const usage = { lane: "personal_data" as const, model: result.model, ...result.usage };
         const parsed = plannerActionSchema.safeParse(result.output);
-        if (!parsed.success) { await hooks.recordStep({ action: "stop", usage }); return stopped("model_error"); }
+        if (!parsed.success) { await record({ action: "stop", usage }); return stopped("model_error"); }
         const act = parsed.data;
-        if (act.action === "done") { await hooks.recordStep({ action: "stop", usage }); return { outcome: "read_done", steps, artifacts }; }
-        if (act.action === "stop") { await hooks.recordStep({ action: "stop", usage }); return stopped(act.reason); }
+        if (act.action === "done") { await record({ action: "stop", usage }); return { outcome: "read_done", steps, artifacts }; }
+        if (act.action === "stop") { await record({ action: "stop", usage }); return stopped(act.reason); }
 
         const cur = page as Page | null;
         const real = (href: string) => matchRedacted(
           [...(cur?.elements.map((e) => e.href) ?? []), ...(cur?.forms.map((f) => f.action) ?? []), cur?.url, startUrl]
             .filter((s): s is string => typeof s === "string"), (s) => s, href) ?? href;
         /** BT-9: the model answered, so its usage is reported although the step failed. */
-        const fail = async (reason: BrowserStopReason) => { await hooks.recordStep({ action: "stop", usage }); return stopped(reason); };
+        const fail = async (reason: BrowserStopReason) => { await record({ action: "stop", usage }); return stopped(reason); };
         let denied: BrowserStopReason | null = null;
         let eventUrl: string | undefined;
         let eventAction: "sign_in" | "open" | "click_link" | "set_date_filter" | "download" = "open";
@@ -195,7 +195,7 @@ export function createFakeBrowserRunner(options: FakeRunnerOptions): FakeBrowser
             track(await request(form.method, (eventUrl = resolve(form.action)), "form", new URLSearchParams()));
           }
         } catch (err) { // The run ends with this error; the bill must still arrive.
-          await hooks.recordStep({ action: "stop", usage }).catch(() => undefined);
+          await record({ action: "stop", usage }).catch(() => undefined);
           throw err;
         }
         const loc = eventUrl ? { url: eventUrl } : {};

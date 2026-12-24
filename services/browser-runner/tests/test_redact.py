@@ -35,7 +35,7 @@ class RedactorTests(unittest.TestCase):
         class Echoing:
             def run(self, got, profile, hooks):
                 u = urllib.parse.quote(USER, safe="")
-                hooks.record_step({"action": "open", "url": f"https://portal.example.test/users/{u}/{PW}"})
+                hooks.record_step(1, {"action": "open", "url": f"https://portal.example.test/users/{u}/{PW}"})
                 hooks.save_artifact("invoice_pdf", f"{PW.upper()}-{USER}.pdf", b"%PDF-1.4 fake")
                 return Outcome("read_done")
         self.assertTrue(run_once(cfg, JobClient(cfg), Echoing()))

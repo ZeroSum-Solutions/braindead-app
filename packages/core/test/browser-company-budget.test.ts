@@ -2,7 +2,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { BROWSER_LIMITS, Conflict, TenantDenied, ValidationFailed, browserEventInputSchema, companyDailyBudgetMicros, type AgentKind } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
-import { FAKE_MODEL_ID, FAKE_MODEL_PRICES, ModelBillOverrun, browserConfig, createSession, setPlanGrant } from "../src/index.js";
+import { FAKE_MODEL_ID, FAKE_MODEL_PRICES, ModelBillOverrun, browserConfig, createSession, runBrowserJob, setPlanGrant } from "../src/index.js";
 import { companySpent, lockCompanyBudget, reserveModelCall } from "../src/agents/cost.js";
 import { CALL_COST, DAY, SMALL_STEP, STEP_PRICE, expectErr, holdWork, match, openBrowserEnv, runnerFor, uid, waitForLock } from "./edge-helpers.js";
 
@@ -142,6 +142,50 @@ describe("one ceiling for agents and browser steps (BT-9, G-22)", () => {
       expect(await v.runner.appendEvent(odd.lease, { action: "open", step, usage: usage(200) })).toEqual({ seq: 2, stop: reason });
       await match(v.run(odd.id), { stopReason: reason, costMicros: RESERVE + 150 });
     }
+  });
+
+  it("gives a step one bill, and none to a step that has one or that an earlier claim admitted", async () => {
+    const w = await env.world({ maxRunsPerDay: 100 }), { lease } = await started(w);
+    const report = (on: typeof lease, step: number, tokens?: number) =>
+      w.runner.appendEvent(on, { action: "stop", step, ...(tokens === undefined ? {} : { usage: usage(tokens) }) });
+    const late = async (spent: number, on: typeof lease, step: number, tokens: number) => {
+      await expect(report(on, step, tokens)).rejects.toBeInstanceOf(TenantDenied); expect(await total(w.tenantId)).toBe(spent);
+    };
+    for (const step of [1, 2]) { await w.runner.control(lease); await report(lease, step); } // Both keep their reservation.
+    expect((await report(lease, 1, 1_000)).stop).toBe("runner_error"); // Another report of step 1: its whole bill.
+    let spent = 2 * RESERVE + 750; expect(await total(w.tenantId)).toBe(spent);
+    for (const tokens of [1_000, 2_000]) await late(spent, lease, 1, tokens);
+    spent += 750 - RESERVE; for (const tokens of [1_000, 2_000]) await late(spent, lease, 2, tokens); // The same amount, but step 2's own.
+    expect(env.overruns.map((o) => o.error.reservedMicros)).toEqual([0, RESERVE]);
+    // The difference of step 1 is event 2, and no report of step 2.
+    const lost = await started(w); await w.runner.control(lost.lease); env.clk.add(env.config.leaseMs + 1);
+    spent += 750; await late(spent, lost.lease, 1, 1_000);
+    const next = await w.claim(); expect(await report(next, 2, 1_000)).toEqual({ seq: 3, stop: "runner_error" });
+    spent += 750; expect(await total(w.tenantId)).toBe(spent);
+    // Step 1 kept its reservation under the first claim, so the second one has no report of it, in time or late.
+    const open = await started(w); await w.runner.control(open.lease); env.clk.add(env.config.leaseMs + 1);
+    const second = await w.claim(); await w.runner.finish(second, { outcome: "read_done" });
+    spent += RESERVE; await late(spent, second, 1, 1_000);
+    const other = await started(w); await w.runner.control(other.lease); env.clk.add(env.config.leaseMs + 1);
+    expect(await report(await w.claim(), 1)).toEqual({ seq: 2, stop: "runner_error" });
+    // The same report under a number that nobody admitted is no repeat.
+    const last = await started(w); await w.runner.control(last.lease); await report(last.lease, 1);
+    expect([await report(last.lease, 1), await report(last.lease, 2)]).toEqual([{ seq: 1, stop: null }, { seq: 2, stop: "runner_error" }]);
+  });
+
+  it("bills a report that a runner sends again later to its own step (BT-12 hooks)", async () => {
+    const w = await env.world(); await w.requestRun();
+    const done = await runBrowserJob({ service: w.runner, browserRoot: "/var/zs-browser", runner: {
+      async plan({ hooks }) {
+        const admitted = async () => { const a = await hooks.beforeStep(); if (a.stop !== null) throw new Error(a.stop); return a.step; };
+        const one = { action: "open" as const, step: await admitted(), usage: usage(40) }; await hooks.recordStep(one);
+        const two = await admitted(); expect(await hooks.recordStep(one)).toEqual({ seq: 1, stop: null });
+        await hooks.recordStep({ ...one, step: two, usage: usage(80) });
+        return { outcome: "read_done", steps: 2, artifacts: 0 };
+      },
+      async execute(): Promise<never> { throw new Error("unused"); },
+    } });
+    expect(done?.run).toMatchObject({ status: "completed", steps: 2, costMicros: 30 + 60 });
   });
 
   it("misses no step that settles while an agent adds up the spend, and forgets it after 24 hours", async () => {

@@ -49,8 +49,8 @@ describe("credentials, billing and redactor protocol (BT-8..BT-10)", () => {
       service: w2.runner, browserRoot: "/var/zs-browser",
       runner: {
         async plan({ claim, hooks }) {
-          await hooks.beforeStep();
-          await hooks.recordStep({ action: "open", url: `${claim.target.allowedOrigins[0]}/users/${encodeURIComponent(U)}/${P}` });
+          const admission = await hooks.beforeStep();
+          await hooks.recordStep({ action: "open", step: admission.stop === null ? admission.step : 0, url: `${claim.target.allowedOrigins[0]}/users/${encodeURIComponent(U)}/${P}` });
           await hooks.saveArtifact({ kind: "invoice_pdf", name: `${P.toUpperCase()}-${U}.pdf`, bytes: fixturePdf("hook") });
           return { outcome: "read_done", steps: 1, artifacts: 1 };
         },

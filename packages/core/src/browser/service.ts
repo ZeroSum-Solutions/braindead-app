@@ -48,13 +48,17 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
   const insertEvent = async (tx: Transaction, r: RunRow, fields: {
     origin?: string | null; path?: string | null; action: string; screenshotRef?: string | null;
     lane?: string | null; model?: string | null; inputTokens?: number; outputTokens?: number; costMicros: number;
+    /** The step it settles; without one, the step that is open, whose number is the event's own `seq`. */
+    step?: number;
   }, at: Date) => {
     const seq = await nextSeq(tx, r.tenant_id, r.id);
     await tx.query(
       `INSERT INTO browser_run_events (tenant_id, run_id, seq, origin, path, action, screenshot_ref, lane, model,
-         input_tokens, output_tokens, cost_micros, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+         input_tokens, output_tokens, cost_micros, created_at, step, attempt)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
       [r.tenant_id, r.id, seq, fields.origin ?? null, fields.path ?? null, fields.action, fields.screenshotRef ?? null,
-        fields.lane ?? null, fields.model ?? null, fields.inputTokens ?? 0, fields.outputTokens ?? 0, fields.costMicros, at]);
+        fields.lane ?? null, fields.model ?? null, fields.inputTokens ?? 0, fields.outputTokens ?? 0, fields.costMicros, at,
+        fields.step ?? seq, r.attempt]);
     return seq;
   };
   /** BT-9, G-15: convert unsettled in-flight reservations into a recorded `stop` event. */
@@ -95,11 +99,11 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
   /** BT-9: a report that is not of the open step is either an earlier one sent again, or the bill of a step nobody admitted. */
   async function sentAgain(tx: Transaction, r: RunRow, input: BrowserEventInput, loc: { origin: string; path: string } | null) {
     const { usage } = input;
-    return Boolean(await qOne(tx, `SELECT 1 FROM browser_run_events WHERE tenant_id=$1 AND run_id=$2 AND seq=$3::bigint AND action=$4
+    return Boolean(await qOne(tx, `SELECT 1 FROM browser_run_events WHERE tenant_id=$1 AND run_id=$2 AND step=$3 AND action=$4
         AND origin IS NOT DISTINCT FROM $5 AND path IS NOT DISTINCT FROM $6 AND screenshot_ref IS NOT DISTINCT FROM $7::uuid
-        AND model IS NOT DISTINCT FROM $8 AND input_tokens=$9 AND output_tokens=$10`,
+        AND model IS NOT DISTINCT FROM $8 AND input_tokens=$9 AND output_tokens=$10 AND attempt=$11`,
     [r.tenant_id, r.id, input.step, input.action, loc?.origin ?? null, loc?.path ?? null, input.screenshotRef ?? null,
-      usage?.model ?? null, usage?.inputTokens ?? 0, usage?.outputTokens ?? 0]));
+      usage?.model ?? null, usage?.inputTokens ?? 0, usage?.outputTokens ?? 0, r.attempt]));
   }
   /** Whether one more step fits. It holds only under the company budget lock; a claim reads it without, and reserves nothing. */
   async function admissionReason(tx: Transaction, r: RunRow): Promise<BrowserStopReason | null> {
@@ -126,18 +130,15 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
     if (requireOpen) { if (row.status !== "running") throw new TenantDenied(); assertAlive(row, at); }
     return { row, at };
   }
-  /** BT-9: the lease is over, so the step it left open keeps its reservation. One higher bill for it may still come, soon after. */
+  /** BT-9: the lease is over, so the step it left open keeps its reservation. One higher bill for a step may still come, soon after. */
   async function lateBill(tx: Transaction, r: RunRow, step: number, usage: NonNullable<BrowserEventInput["usage"]>, billed: number, at: Date) {
     if (at.getTime() > r.lease_until!.getTime() + config.stallGraceMs) return null;
     if (r.status === "running") await abandonInflight(tx, r, at);
-    const events = await qRows<{ seq: number; lane: string | null; model: string | null; cost: string }>(tx,
-      "SELECT seq, lane, model, cost_micros::text AS cost FROM browser_run_events WHERE tenant_id=$1 AND run_id=$2", [r.tenant_id, r.id]);
-    const own = events.find((e) => e.seq === step), kept = Number(own?.cost ?? 0);
-    // An event with a model is a settled bill, so a report that is sent again adds nothing.
-    if (own?.model !== null || kept === 0 || billed <= kept) return null;
-    // Nor does a second difference. That event names its model but no lane, because it is no request of its own.
-    if (events.some((e) => e.model !== null && e.lane === null)) return null;
-    await insertEvent(tx, r, { action: "stop", ...usage, lane: null, costMicros: billed - kept }, at);
+    const own = (await qOne<{ bills: number; cost: string }>(tx, `SELECT count(model)::int AS bills, coalesce(sum(cost_micros), 0)::text AS cost
+      FROM browser_run_events WHERE tenant_id=$1 AND run_id=$2 AND attempt=$3 AND step=$4`, [r.tenant_id, r.id, r.attempt, step]))!;
+    const kept = Number(own.cost); // A step that nobody admitted, or of an attempt before this lease, kept nothing here.
+    if (own.bills > 0 || kept === 0 || billed <= kept) return null;
+    await insertEvent(tx, r, { action: "stop", ...usage, step, costMicros: billed - kept }, at);
     if (r.status === "running") await tx.query("UPDATE browser_runs SET cost_micros=cost_micros+$3 WHERE tenant_id=$1 AND id=$2",
       [r.tenant_id, r.id, billed - kept]);
     return new ModelBillOverrun(usage.model, kept, billed);
@@ -228,7 +229,7 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
       const action = admitted ? input.action : "stop";
       const seq = await insertEvent(tx, row, {
         origin: loc?.origin ?? null, path: loc?.path ?? null, action, screenshotRef: input.screenshotRef ?? null,
-        ...usage, costMicros: cost,
+        ...usage, step: input.step, costMicros: cost,
       }, at);
       const u = (await qOne<RunRow>(tx,
         `UPDATE browser_runs SET steps=steps+$3, cost_micros=cost_micros+$4, lease_until=$5, steps_inflight=0, reserved_cost_micros=0
@@ -302,18 +303,13 @@ export async function runBrowserJob(deps: BrowserJobDeps): Promise<{ claim: Brow
   const claim = await deps.service.claim();
   if (!claim) return null;
   const lease = { runId: claim.runId, token: claim.leaseToken }, redact = createSecretRedactor(claim.credentials);
-  let finish: BrowserFinishInput, step = 0;
+  let finish: BrowserFinishInput;
   try {
     const out = await deps.runner.plan({
       claim, profileDir: profilePath(deps.browserRoot, claim.tenantId, claim.targetId),
       hooks: {
-        beforeStep: async () => {
-          const admission = await deps.service.control(lease);
-          if (admission.stop === null) step = admission.step;
-          return admission;
-        },
-        recordStep: (input) => deps.service.appendEvent(lease,
-          { ...input, step, ...(input.url === undefined ? {} : { url: redact.url(input.url) }) }),
+        beforeStep: () => deps.service.control(lease),
+        recordStep: (input) => deps.service.appendEvent(lease, input.url === undefined ? input : { ...input, url: redact.url(input.url) }),
         saveArtifact: (input) => deps.service.putArtifact(lease, { ...input, name: redact.text(input.name) }),
       },
     }, deps.signal);
