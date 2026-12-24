@@ -1,9 +1,12 @@
 import { z } from "zod";
-import { cmdSchema, httpsUrl, idSchema, int, intRange, nonnegInt, obj } from "./primitives.js";
+import {
+  actionOutSchema, cmdSchema, httpsUrl, idSchema, int, intRange, nonnegInt, obj, sha256Schema, tenantCmdSchema,
+} from "./primitives.js";
 import type { FollowUpStopReason } from "./agents.js";
 
 /** Hub plan subscriptions (plans.md PL-1..PL-29). */
 export const PLAN_CHECKOUT_CREATE_ACTION = "plan.checkout.create";
+export const TESTER_CODE_REDEEM_ACTION = "plan.tester_code.redeem";
 export const hubPlanSchema = z.enum(["solo", "studio", "pro"]);
 export type HubPlan = z.infer<typeof hubPlanSchema>;
 export const planIntervalSchema = z.enum(["month", "year"]);
@@ -140,6 +143,23 @@ export const planCheckoutSchema = obj({
 export type PlanCheckout = z.infer<typeof planCheckoutSchema>;
 export const startPlanCheckoutResponseSchema = obj({ checkout: planCheckoutSchema, checkoutUrl: httpsUrl() });
 export type StartPlanCheckoutResponse = z.infer<typeof startPlanCheckoutResponseSchema>;
+
+/** PL-29: 16 characters, 80 random bits, without I, O, 0 and 1. */
+export const TESTER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export const TESTER_CODE_LENGTH = 16;
+/** Case, spaces and dashes do not matter when a code is typed. The message never repeats the code. */
+export const testerCodeSchema = z.string().max(100).transform((v) => v.replace(/[\s\p{Pd}]+/gu, "").toUpperCase())
+  .pipe(z.string().regex(/^[A-HJ-NP-Z2-9]{16}$/, "A tester code has 16 letters and digits"));
+export const redeemTesterCodeRequestSchema = obj({ code: testerCodeSchema });
+export type RedeemTesterCodeRequest = z.input<typeof redeemTesterCodeRequestSchema>;
+/** The action never holds the code: the API hashes it first. */
+export const redeemTesterCodeInputSchema = obj({ codeHash: sha256Schema });
+export const redeemTesterCodeCommandSchema =
+  tenantCmdSchema(TESTER_CODE_REDEEM_ACTION, "tenant_plan", redeemTesterCodeInputSchema);
+export const testerGrantSchema = obj({ plan: z.literal(TESTER_GRANT.plan), grantedUntil: z.iso.datetime() });
+export const redeemTesterCodeResponseSchema = actionOutSchema(testerGrantSchema);
+export type RedeemTesterCodeResponse = z.infer<typeof redeemTesterCodeResponseSchema>;
+
 export const billingPortalResponseSchema = obj({ url: httpsUrl() });
 export type BillingPortalResponse = z.infer<typeof billingPortalResponseSchema>;
 

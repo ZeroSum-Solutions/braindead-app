@@ -1,7 +1,7 @@
 // The first AI draft of a fresh sign-up, end to end (plans.md PL-28): refused on Free, drafted on a trial and a tester grant.
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { TESTER_GRANT } from "@zs/contracts";
-import { createFakeFollowUpModel, dueFollowUpTenants, markSelfSignup, setPlanGrant } from "../../src/index.js";
+import { createFakeFollowUpModel, createSession, dueFollowUpTenants, markSelfSignup, testerCodeHash } from "../../src/index.js";
 import { DAY, openFollowUpWorld, uid } from "../edge-helpers.js";
 
 let w: Awaited<ReturnType<typeof openFollowUpWorld>>;
@@ -16,7 +16,7 @@ const refused = { code: "Conflict", details: { reason: "plan_limit", resource: "
 beforeAll(async () => { w = await openFollowUpWorld("2026-12-24T12:00:00.000Z"); });
 afterAll(() => w?.close());
 beforeEach(async () => {
-  await setPlan("granted_plan=NULL, granted_until=NULL, grant_note=NULL, granted_at=NULL, granted_by=NULL, free_tier=false,"
+  await setPlan("granted_plan=NULL, granted_until=NULL, grant_note=NULL, granted_at=NULL, granted_by=NULL, tester_code_id=NULL, free_tier=false,"
     + " plan=NULL, plan_interval=NULL, status='none', trial_end=NULL, read_only_after=NULL");
   await w.nextEpoch(); // switches follow-ups on while the tenant still has no limits
   await w.service((tx) => markSelfSignup(tx, { tenantId: w.a, now: now() }));
@@ -47,11 +47,16 @@ it("refuses Free, drafts on a Solo trial, and refuses again once the trial has e
   await expectRefused();
 });
 
-it("drafts on a tester's 14-day Solo grant without a subscription, and refuses once the grant has ended", async () => {
+it("drafts for 14 days after the owner redeems a tester code, without a card, and refuses once the grant has ended", async () => {
   await w.inquiry("Mara Quill"); w.clk.add(25 * 3_600_000);
   await expectRefused();
   const until = new Date(now().getTime() + TESTER_GRANT.days * DAY);
-  await w.service((tx) => setPlanGrant(tx, { tenantId: w.a, plan: TESTER_GRANT.plan, until, note: "tester", by: "test", now: now() }));
+  const code = "ABCDEFGHJKLMNPQR";
+  await w.exec("INSERT INTO tester_codes (id,code_hash,bound_email,batch,expires_at,approved_by,created_by,created_at) VALUES ($1,$2,"
+    + "(SELECT email FROM tenant_members WHERE user_id=$3),'friends-1',$4,'Dana','Dana',$5)", [uid(), testerCodeHash(code), w.owner, until, now()]);
+  const limiter = { take: async () => ({ ok: true as const }) };
+  expect((await createSession({ ...w.deps(), testerCodes: { limiter } }, { tenantId: w.a, actorId: w.owner }).redeemTesterCode({ code }, uid())).result)
+    .toEqual({ plan: "solo", grantedUntil: until.toISOString() });
   await expectOneDraft();
   w.clk.now = until.getTime() - DAY - 1; await w.inquiry("Ione Drew");
   w.clk.now = until.getTime() - 1; const late = await expectOneDraft();

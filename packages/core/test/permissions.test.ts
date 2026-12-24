@@ -9,12 +9,12 @@ import { templatedKindHandlers } from "../src/templates/send.js";
 import { createPublicSession } from "../src/edge/public-session.js";
 import {
   AGENT_ACTIONS, agentActorId, agentHandlers, agentStopHandlers, agentTaskHandlers, alertHandlers, approvalHandlers, bookingCancelHandlers, bookingContactHandlers, bookingHandlers,
-  bookingOutcomeHandlers, bookingSelfServiceHandlers, briefingHandlers, browserHandlers, businessHandlers, calendarHandlers, connectionHandlers,
+  bookingOutcomeHandlers, bookingSelfServiceHandlers, briefingHandlers, browserHandlers, businessHandlers, calendarHandlers, clearPlanGrant, connectionHandlers,
   createFakeImageWorkflowPort, createImageWorker, createMemorySiteStore, crmHandlers, dealDetailsHandlers, documentIntakeHandlers,
   enrichmentHandlers, exportHandlers, generateSealKeyPair, imageHandlers, inboxHandlers, intakeHandlers, memberHandlers, outreachHandlers,
   parseImageConfig, parseSealPublicKey, pendingGrantId, plainSiteCompiler, planHandlers, sealRefreshToken, setupHandlers,
-  signPendingGrant, siteHandlers, sourceHandlers, stageHandlers, stripeConfigSchema, topUpHandlers, type ConnectorPort,
-  type GoogleClient, type ShopifyPort, type StripeClient,
+  signPendingGrant, siteHandlers, sourceHandlers, stageHandlers, stripeConfigSchema, testerCodeHandlers, testerCodeHash, topUpHandlers,
+  type ConnectorPort, type GoogleClient, type ShopifyPort, type StripeClient,
 } from "../src/index.js";
 import { stubPlans } from "./billing/plan-helpers.js";
 import { createTestEnv, dispatchDirect, MONDAY_WEEKLY, mkCmd, rgbaPng, type TestEnv } from "./kit.js";
@@ -34,7 +34,7 @@ const BY_PERM: Record<string, string[]> = {
   publish: ["media.asset.upload", "media.variant.generate", "media.variant.approve", "media.variant.reject", "site.create",
     "site.release.publish", "site.release.activate", "calendar.google.connect", "calendar.google.disconnect",
     "catalog.intake.apply", "catalog.intake.discard", "catalog.intake.upload"],
-  billing: ["wallet.topup.create", "plan.checkout.create"],
+  billing: ["wallet.topup.create", "plan.checkout.create", "plan.tester_code.redeem"],
   integrations: ["connection.connect", "connection.disconnect"],
   agents: ["agent.settings.update", "agent.tenant.resume", "agent.resume", "agent.kind.settings.update", "agent.kind.resume", "template.revision.create",
     "template.standing.grant", "browser.resume", "browser.run.request", "browser.settings.update", "browser.target.save"],
@@ -67,7 +67,8 @@ let t: { tenantId: string; resourceId: string; pipelineId: string; stages: [stri
 const connections = { orderReplies: true, connector: {} as ConnectorPort, stateSecrets: { current: "s".repeat(32) }, limiter: { take: async () => ({ ok: true as const }) },
   shopify: { orderLookup: async () => ({ outcome: "not_matched" as const }) } as unknown as ShopifyPort };
 const push = createECDH("prime256v1").generateKeys().toString("base64url");
-const extra = () => ({ alerts: { publicKey: push }, connections, bookingKeys, billing: { stripe, plans: stubPlans() }, calendar: cal, sites, images });
+const testerCodes = { limiter: { take: async () => ({ ok: true as const }) } };
+const extra = () => ({ alerts: { publicKey: push }, connections, bookingKeys, billing: { stripe, plans: stubPlans() }, calendar: cal, sites, images, testerCodes });
 const sFor = (actor: string, tid = t.tenantId): Session => env.session(tid, actor, extra());
 const ownerS = () => sFor(t.ownerId);
 const png = () => rgbaPng(shade++ % 250 + 1, 2);
@@ -216,7 +217,21 @@ function operations(s: Session, actorId: string = randomUUID()) {
       openBillingPortal: async () => {
         await env.service((tx) => tx.query("INSERT INTO tenant_plans (tenant_id,stripe_customer_id,created_at,updated_at) "
           + "VALUES ($1,$2,now(),now()) ON CONFLICT (tenant_id) DO NOTHING", [t.tenantId, `cus_test_${t.tenantId.replaceAll("-", "")}`]));
-        return s.openBillingPortal(); } }],
+        return s.openBillingPortal(); },
+      // Free only for the call: the other operations run on a tenant without limits.
+      redeemTesterCode: async () => {
+        const code = k().replace(/[^2-9a-f]/g, "").slice(0, 16).toUpperCase(), q = (sql: string, p: unknown[]) => env.service((tx) => tx.query(sql, p));
+        await q("UPDATE plan_checkouts SET status='expired' WHERE tenant_id=$1", [t.tenantId]);
+        await q("UPDATE tenant_plans SET free_tier=true WHERE tenant_id=$1", [t.tenantId]);
+        await q("INSERT INTO tester_codes (id,code_hash,bound_email,batch,expires_at,approved_by,created_by,created_at) VALUES ($1,$2,"
+          + "(SELECT email FROM tenant_members WHERE tenant_id=$3 AND user_id=$4),'matrix',$5::timestamptz+interval '1 day','x','x',$5)",
+        [k(), testerCodeHash(code), t.tenantId, actorId, NOW]);
+        try { return await s.redeemTesterCode({ code }, k()); }
+        finally {
+          await env.service((tx) => clearPlanGrant(tx, { tenantId: t.tenantId, now: new Date(NOW) }));
+          await q("UPDATE tenant_plans SET free_tier=false WHERE tenant_id=$1", [t.tenantId]);
+        }
+      } }],
     ["publish", {
       uploadMediaAsset: () => s.uploadMediaAsset(png(), "image/png", k()),
       generateImageVariant: async () =>
@@ -289,7 +304,7 @@ describe("permission map and session matrix", () => {
     const registered = Object.keys({
       ...bookingHandlers, ...bookingCancelHandlers, ...bookingOutcomeHandlers, ...bookingContactHandlers, ...bookingSelfServiceHandlers,
       ...crmHandlers, ...dealDetailsHandlers, ...stageHandlers, ...inboxHandlers, ...intakeHandlers, ...memberHandlers, ...approvalHandlers,
-      ...sourceHandlers, ...topUpHandlers, ...planHandlers, ...calendarHandlers, ...connectionHandlers, ...siteHandlers, ...agentHandlers,
+      ...sourceHandlers, ...topUpHandlers, ...planHandlers, ...testerCodeHandlers, ...calendarHandlers, ...connectionHandlers, ...siteHandlers, ...agentHandlers,
       ...templateHandlers, ...templatedKindHandlers, ...browserHandlers, ...businessHandlers, ...imageHandlers, ...enrichmentHandlers,
       ...outreachHandlers, ...documentIntakeHandlers, ...setupHandlers, ...agentTaskHandlers, ...agentStopHandlers,
       ...alertHandlers, ...exportHandlers, ...briefingHandlers,

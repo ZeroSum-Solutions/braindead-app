@@ -3,6 +3,7 @@ import {
   ALERT_DEVICE_REMOVE_ACTION, CANCEL_BOOKING_ACTION, companyDailyBudgetMicros, CONFIRMATION_SEND_ACTION, Conflict, EMAIL_ALLOWANCE_WINDOW_DAYS,
   ENTITLED_PLAN_STATUSES, EXPORT_START_ACTION, FREE_PLAN_LIMITS, FREE_SITE_PUBLISHES_PER_DAY, MESSAGE_SEND_REQUESTED, PLAN_CATALOG,
   PLAN_CHECKOUT_CREATE_ACTION, PLAN_SITE_PUBLISHES_PER_DAY, planModelCapMicros, REMINDER_QUEUE_ACTION, REVIEW_QUEUE_ACTION,
+  TESTER_CODE_REDEEM_ACTION,
   type HubPlan, type PlanLimits, type PlanStatus,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
@@ -125,7 +126,8 @@ const startsModelAgent = (actionType: string, payload: unknown): boolean => {
 };
 /** Lock order: plan lock (exclusive or shared), then email lock. Taken before reading clock in dispatcher. */
 export async function lockForGates(tx: Transaction, tid: string, actionType: string, payload?: unknown) {
-  if (COUNTED[actionType] !== undefined || actionType === SITE_PUBLISH_ACTION) await lockTenantPlan(tx, tid);
+  if (COUNTED[actionType] !== undefined || actionType === SITE_PUBLISH_ACTION || actionType === TESTER_CODE_REDEEM_ACTION)
+    await lockTenantPlan(tx, tid);
   else if (startsModelAgent(actionType, payload)) await lockTenantPlanShared(tx, tid);
   if (EMAIL_SENDING.has(actionType)) await lockTenantEmails(tx, tid);
 }
