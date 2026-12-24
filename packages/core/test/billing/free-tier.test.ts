@@ -142,6 +142,9 @@ describe("who may get an AI draft after a sign-up (PL-28)", () => {
     const { sub } = await p.subscribe(tid, { plan: "solo", status: "trialing" });
     expect(await p.view(tid)).toMatchObject({ plan: "solo", status: "trialing", limits: PLAN_CATALOG.solo.limits });
     await expectDrafts(tid, true);
+    await p.setAgent(tid, "inquiry_followup", { enabled: true, budget: 5_000_000 }); // an owner's own cap never lifts Solo's $1 a day
+    await expectDrafts(tid, true);
+    expect(await reserve(tid, 1_000_000, "inquiry_followup")).toMatchObject({ status: "cost_cap", capMicros: 1_000_000 });
     await p.setSub(sub, "trialing", "customer.subscription.updated", { cancel_at_period_end: true });
     await expectDrafts(tid, true);
     p.b.adv(14 * DAY);
