@@ -292,12 +292,13 @@ refused, the edges of each window, a day with a clock change, two opens at once,
 tenant, a removed member and each setup step. Known limit: a record whose transaction is still open
 when a briefing is read can be missing from that briefing and from the next one.
 
-**H-14. On the screen.** Home shows the briefing first, and at 390x844 the whole card is above the
-fold with every line there is. Each line is a link to its `target`. Under the lines it says since when
-new leads and agent work count. A setup step takes the place of the older "not set up yet" line, so
-Home says it once. "Read aloud" speaks the same text with the browser's own speech output. Some browsers
-use an online voice of their own; the text holds figures and no names. A browser without a voice shows no button. It stops when
-asked and when the page is left. The screen reads the briefing on each visit and when the person comes
-back to the window, and never on a timer: the open action (H-10) is sent once for a briefing, and only
-while the page is visible, so a screen nobody looks at does not start a new one. A failed read shows an
-error and a retry, not old figures. A refused or lost open action changes nothing on the screen.
+**H-14. On the screen.** Home shows the briefing first, before every notice, and at 390x844 the
+whole card is above the fold with every line there is. Each line is a link to its `target`. Under
+the lines it says since when new leads and agent work count. A setup step takes the place of the
+older "not set up yet" line, so Home says it once. "Read aloud" speaks the same text with the
+browser's own speech output. Some browsers use an online voice of their own; the text holds figures
+and no names. A browser without a voice shows no button. It stops when asked and when the page is
+left. The screen reads the briefing on each visit and when the person comes back to the window, and
+never on a timer: the open action (H-10) is sent once for a briefing, and only while the page is
+visible, so a screen nobody looks at does not start a new one. A failed read shows an error and a
+retry, not old figures. A refused or lost open action changes nothing on the screen.

@@ -7,17 +7,22 @@ import {
 
 const tray = (page: Page) => region(page, "Your briefing");
 const LINKS = { approvals: "/approvals", threads: "/inbox", bookings_today: "/calendar", new_leads: "/customers", reply_drafts: "/agents" };
-const spoken = (page: Page) => page.evaluate(() => (window as unknown as { __spoken: string[] }).__spoken);
-/** A browser voice that keeps what it was told to say, and stops only when the test says so. */
+interface Voice { spoken: string[]; finish(): void }
+const spoken = (page: Page) => page.evaluate(() => (window as unknown as { __voice: Voice }).__voice.spoken);
+const finish = (page: Page) => page.evaluate(() => (window as unknown as { __voice: Voice }).__voice.finish());
+/** A browser voice that keeps what it was told to say and ends when the test says so. Like a real one, it reports a stop a moment later. */
 const fakeVoice = (page: Page) => page.addInitScript(() => {
-  const said: string[] = [];
-  let current: SpeechSynthesisUtterance | null = null;
-  const end = () => { const u = current; current = null; u?.onend?.(new Event("end") as SpeechSynthesisEvent); };
+  const spoken: string[] = [];
+  let queue: SpeechSynthesisUtterance[] = [];
+  const event = (name: string) => new Event(name) as SpeechSynthesisErrorEvent;
   Object.defineProperty(window, "speechSynthesis", { value: {
-    speak: (u: SpeechSynthesisUtterance) => { current = u; said.push(u.text); }, cancel: () => { if (current) { said.push("(stopped)"); end(); } },
+    get speaking() { return queue.length > 0; }, pending: false,
+    speak: (u: SpeechSynthesisUtterance) => { queue.push(u); spoken.push(u.text); },
+    cancel: () => { const cut = queue; queue = []; spoken.push("(stopped)"); setTimeout(() => cut.forEach((u) => u.onerror?.(event("error"))), 150); },
   } });
-  Object.assign(window, { __spoken: said, __endSpeech: end });
+  Object.assign(window, { __voice: { spoken, finish: () => { const done = queue; queue = []; done.forEach((u) => u.onend?.(event("end"))); } } });
 });
+const opens = async (page: Page) => (await writes(page, "home.briefing.open")).length;
 
 test("Home opens with the briefing above the fold, and every line leads to its screen", async ({ page }, info) => {
   await openPage(page, "/", "This week");
@@ -65,18 +70,58 @@ test("reads the briefing aloud with the browser's voice, and stops when asked or
   await fakeVoice(page);
   await openPage(page, "/", "This week");
   await expectIdle(page);
-  const text = (await tray(page).getByRole("listitem").allTextContents()).join(" ");
+  const lines = await tray(page).getByRole("listitem").allTextContents();
   await clickBtn(tray(page), "Read aloud");
   await expectVisible(btn(tray(page), "Stop reading"));
-  expect(await spoken(page)).toEqual([text]);
-  await page.evaluate(() => (window as unknown as { __endSpeech(): void }).__endSpeech());
+  expect(await spoken(page)).toEqual(lines); // One sentence at a time.
+  await finish(page);
   await clickBtn(tray(page), "Read aloud");
   await clickBtn(tray(page), "Stop reading");
-  await expectVisible(btn(tray(page), "Read aloud"));
-  expect(await spoken(page)).toEqual([text, text, "(stopped)"]);
   await clickBtn(tray(page), "Read aloud");
+  await page.waitForTimeout(400); // The first reading's late stop event must not end the second one.
+  await expectVisible(btn(tray(page), "Stop reading"));
+  expect(await spoken(page)).toEqual([...lines, ...lines, "(stopped)", ...lines]);
   await navTo(page, "Calendar");
-  expect((await spoken(page)).slice(3)).toEqual([text, "(stopped)"]);
+  expect((await spoken(page)).at(-1)).toBe("(stopped)");
+  await navTo(page, "Home", "This week");
+  await clickBtn(tray(page), "Read aloud");
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await expectVisible(btn(tray(page), "Read aloud"));
+});
+
+test("a screen that nobody looks at opens no briefing, and coming back to the window reads it again", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { __hidden: true });
+    Object.defineProperty(Document.prototype, "visibilityState", { configurable: true,
+      get: () => ((window as unknown as { __hidden: boolean }).__hidden ? "hidden" : "visible") });
+  });
+  await openPage(page, "/", "This week");
+  await expectVisible(tid(page, "briefing-threads"));
+  expect(await opens(page)).toBe(0);
+  await page.evaluate(() => { Object.assign(window, { __hidden: false }); document.dispatchEvent(new Event("visibilitychange", { bubbles: true })); });
+  await expect.poll(() => opens(page)).toBe(1);
+  // A window beside another one stays visible: only `focus` says that the person is back.
+  await page.evaluate(() => { window.__zsDemo!.setOffline(true); window.dispatchEvent(new Event("focus")); });
+  await expect(tray(page).getByRole("alert")).toBeVisible({ timeout: 10_000 });
+  await expectGone(tid(page, "briefing-threads"));
+  await page.evaluate(() => window.__zsDemo!.setOffline(false));
+  await clickBtn(tray(page), "Try again");
+  await expectVisible(tid(page, "briefing-threads"));
+  expect(await opens(page)).toBe(1);
+});
+
+test("a late answer to the open action does not bring old figures back over a failed read", async ({ page }) => {
+  await openPage(page, "/inbox", "Inbox");
+  await page.evaluate(() => window.__zsDemo!.delayNextWrite(8_000));
+  await navTo(page, "Home", "This week");
+  await expectVisible(tid(page, "briefing-threads"));
+  await page.waitForTimeout(1_000); // The open action has left and waits for its answer.
+  await page.evaluate(() => { window.__zsDemo!.setOffline(true); window.dispatchEvent(new Event("focus")); });
+  await expect(tray(page).getByRole("alert")).toBeVisible({ timeout: 5_500 });
+  expect(await opens(page)).toBe(0);
+  await expect.poll(() => opens(page), { timeout: 10_000 }).toBe(1);
+  await expectVisible(tray(page).getByRole("alert"));
+  await expectGone(tid(page, "briefing-threads"));
 });
 
 test("a browser without a voice shows no button, and staff hear nothing of approvals", async ({ page }) => {
@@ -94,7 +139,7 @@ test("a briefing is still shown when the record that it was opened gets no answe
   await page.evaluate(() => window.__zsDemo!.loseNextResponse());
   await navTo(page, "Home", "This week");
   await expectVisible(tid(page, "briefing-threads"));
-  await expect.poll(async () => (await writes(page, "home.briefing.open")).length).toBe(1);
+  await expect.poll(() => opens(page)).toBe(1);
   await expectVisible(tid(page, "briefing-threads"));
   await expectGone(tray(page).getByRole("alert"));
 });

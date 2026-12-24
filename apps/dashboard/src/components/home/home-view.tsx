@@ -503,9 +503,9 @@ export function HomeView() {
         </div>
         <WeekStrip now={now} className="hidden lg:grid" />
       </header>
-      {home.briefing.data?.setup ? null : <SetupLine />}<ReconnectNotice />
+      <BriefingCard home={home} className="mb-3 lg:mb-4" />
+      {home.hasStep ? null : <SetupLine />}<ReconnectNotice />
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-flow-dense lg:grid-cols-12 lg:gap-4">
-        <BriefingCard home={home} className="lg:col-span-12" />
         <NeedsYou needs={needs} className="lg:col-span-7" /><WeekStrip now={needs.clock} className="lg:hidden" />
         <NextAppointments needs={needs} className="lg:col-span-5 lg:self-stretch" />
         {reports ? <ResultsSection /> : null}

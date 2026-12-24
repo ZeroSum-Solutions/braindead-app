@@ -179,8 +179,8 @@ indicator.
 - **KPI tile** (21st.dev KPI Tile, MIT): value with a rolling number and a change chip. Home
   has only two points per number, so it turns the sparkline off and shows two bars (this week
   in cobalt, the same time last week in grey) instead.
-- **Briefing** (Home): one card under the page title, above the fold on a phone even with all seven
-  lines. Each line is one bold sentence and one link; no icons and no colour, so it reads as text.
+- **Briefing** (Home): one card directly under the page title, above the fold on a phone even with all
+  seven lines. Each line is one bold sentence and one link; no icons and no colour, so it reads as text.
   Read aloud sits in the tray header and shows only where the browser has a voice.
 - **Needs you** (Home): three linked cards under the briefing on every screen: waiting conversations, the
   next appointment, and connections that need action.

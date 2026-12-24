@@ -25,10 +25,19 @@ const SPEAK = "-my-2 -mr-2 px-3";
 
 export function useHomeBriefing() {
   const [resources, zone] = [useResources(), useDisplayZone()];
-  const briefing = useBriefing(resources.isPending ? null : zone);
+  const ready = !resources.isPending, briefing = useBriefing(ready ? zone : null), { refetch } = briefing;
+  // The query itself hears only a tab that becomes visible, not a click back into a window that stayed in view.
+  useEffect(() => {
+    if (!ready) return;
+    const onFocus = () => void refetch({ cancelRefetch: false });
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [ready, refetch]);
   return {
-    briefing, paused: isPaused(resources) || isPaused(briefing),
-    retry: () => (resources.isPending ? resources.refetch() : briefing.refetch()),
+    briefing, paused: isPaused(resources) || briefing.fetchStatus === "paused",
+    /** H-14: Home says the setup step once, here or in the setup line. */
+    hasStep: briefing.isSuccess && briefing.data.setup !== null,
+    retry: () => (ready ? refetch() : resources.refetch()),
   };
 }
 
@@ -40,10 +49,14 @@ function useOpenBriefing(briefing: HomeBriefing | undefined) {
     if (!due || !asOf || !zone || !tenantId || document.visibilityState !== "visible") return;
     const key = scopeKeys(tenantId).briefing(zone);
     api.openBriefing({ asOf }, { idempotencyKey: newId() }).then(
-      () => qc.setQueryData<HomeBriefing>(key, (b) => (b?.asOf === asOf ? { ...b, opened: true } : b)), () => undefined);
+      () => {
+        const { status, data } = qc.getQueryState<HomeBriefing>(key) ?? {}; // Writing over a failed read would hide that it failed.
+        if (status === "success" && data?.asOf === asOf) qc.setQueryData<HomeBriefing>(key, { ...data, opened: true });
+      }, () => undefined);
   }, [api, qc, tenantId, due, asOf, zone]);
 }
 
+const sentences = (b: HomeBriefing) => (b.lines.length > 0 ? b.lines.map((l) => l.text) : [briefingText(b)]);
 const Line = ({ text, target }: { text: string; target: BriefingTarget }) => (
   <Link href={BRIEFING_HREF[target]} className={LINE}>
     <span className="tabular min-w-0">{text}</span><ArrowRight size={18} aria-hidden className="shrink-0 text-muted" />
@@ -63,7 +76,7 @@ export function BriefingCard({ home, className }: { home: ReturnType<typeof useH
         {reading ? (
           <Button variant="ghost" className={SPEAK} onClick={stop}><Stop aria-hidden />Stop reading</Button>
         ) : supported && data && !fallback ? (
-          <Button variant="ghost" className={SPEAK} onClick={() => read(briefingText(data))}><SpeakerHigh aria-hidden />Read aloud</Button>
+          <Button variant="ghost" className={SPEAK} onClick={() => read(sentences(data))}><SpeakerHigh aria-hidden />Read aloud</Button>
         ) : null}
       </TrayHeader>
       <TrayBody>

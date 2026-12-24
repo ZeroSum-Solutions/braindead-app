@@ -13,14 +13,16 @@ vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams()
   useRouter: () => ({ push: () => undefined, replace: () => undefined }), usePathname: () => "/" }));
 const BASE: C.HomeBriefing = { asOf: "2026-10-20T13:00:00.000Z", zone: NY, since: "2026-10-19T13:00:00.000Z", opened: true,
   lines: [], setup: null };
+const STEP = { setup: { step: "choose_template", text: C.BRIEFING_SETUP_STEPS.choose_template, target: "setup" } } as const;
 const home = (fill: (c: QueryClient) => void) => {
   const page = renderScreen(h(HomeView), { fill: (c) => {
     c.setQueryData(keys.resources, [{ id: "r", name: "Bench", timeZone: NY, slotLengthMinutes: 30 }]);
     c.setQueryData(keys.setup, { templates: [], applied: null, suggestedTimeZone: null }); fill(c);
   } });
-  const [from, to] = [page.indexOf('data-testid="briefing"'), page.indexOf('aria-label="Needs you now"')];
-  expect([from > 0, to > from]).toEqual([true, true]); // The briefing comes first.
-  return { page, tray: page.slice(page.lastIndexOf("<section", from), page.lastIndexOf("<section", to)) };
+  const from = page.indexOf('data-testid="briefing"'), rest = page.slice(from), line = rest.indexOf('data-testid="setup-line"');
+  const to = line > 0 ? line : rest.indexOf('aria-label="Needs you now"');
+  expect([from > 0, to > 0, page.slice(0, from).includes("setup-line")]).toEqual([true, true, false]); // The briefing comes first.
+  return { page, tray: page.slice(page.lastIndexOf("<section", from), from + to) };
 };
 const shown = (b: Partial<C.HomeBriefing>) => home((c) => c.setQueryData(keys.briefing(NY), { ...BASE, ...b }));
 
@@ -49,7 +51,14 @@ describe("the briefing on Home", () => {
 
   it("says that it is loading, and offers a retry instead of old figures when a read fails", () => {
     expect(home(() => undefined).tray).toContain('aria-label="Loading your briefing"');
-    const { tray } = home((c) => failQuery(c, keys.briefing(NY), new ApiError("server", "We could not reach the server.", 503)));
-    expectHas(plainText(tray), ["Your briefing", "We could not reach the server.", "Try again"]);
+    const down = new ApiError("server", "We could not reach the server.", 503), [lines, { setup }] = [[C.briefingLine("threads", 4)], STEP];
+    for (const old of [undefined, { ...BASE, lines }, { ...BASE, setup }]) {
+      const { tray, page } = home((c) => {
+        failQuery(c, keys.briefing(NY), down); c.getQueryCache().find({ queryKey: keys.briefing(NY) })!.setState({ data: old });
+      });
+      expectHas(plainText(tray), ["Your briefing", "We could not reach the server.", "Try again"]);
+      expectLacks(tray, ["4 conversations", 'href="/setup"']);
+      expect(page).toContain('data-testid="setup-line"'); // The step is still said somewhere.
+    }
   });
 });
