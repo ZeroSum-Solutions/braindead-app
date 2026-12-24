@@ -437,9 +437,10 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
   Above the budget no call row is written and the call is not made. Otherwise its row is inserted as
   `started` at the worst case, so every other kind counts it at once.
 - One lock order for every reservation: the plan lock (shared, PL-27), the company budget lock (an
-  exclusive transaction advisory lock per tenant), the kind's settings row, the run row; then the
-  clock is read. A caller that writes the settings row first (G-19's suggestion) takes the first two
-  locks before that write. Settling a call takes none of the first three.
+  exclusive transaction advisory lock per tenant), the tenant stop's lock (shared, G-28), the kind's
+  settings row, the run row; then the clock is read. A caller that writes the settings row first
+  (G-19's suggestion) takes the first three locks before that write. Settling a call takes none of the
+  first four.
 - After the call: the reported usage replaces the worst case. A failed, aborted or timed-out call,
   one with no usable usage, one whose worker died and one whose run was closed meanwhile keep the
   worst case for the whole window, because the provider may still bill them. Every retry is a new
@@ -548,9 +549,10 @@ another's. A worker cannot delegate further.
 
 **G-28. The tenant stop.** `agent.tenant.stop` (permission `inbox.drafts`, so owners and staff) stops
 every agent of the tenant with one action: `agent_stops` holds `stopped`, a `revision`, who, when and
-why. The stop takes one advisory lock per tenant exclusive; every step that queues agent work, and the
-delivery worker's last check (`delivery.md` D-12), takes the same lock shared. So each piece of work is
-wholly before the stop or refused by it. In its own transaction the stop:
+why. The stop takes one advisory lock per tenant exclusive; every step that queues agent work, starts a
+run or reserves a model call (G-22), and the delivery worker's last check (`delivery.md` D-12), takes the
+same lock shared. So each piece of work is wholly before the stop or refused by it. In its own
+transaction the stop:
 - cancels every `queued` and `claimed` task; the worker that held one is refused `lease_lost`;
 - holds every agent-requested message whose delivery has no final outcome, delivered to the worker or
   not yet, leased ones included: one row in `agent_send_holds` each. A message is agent-requested when
@@ -559,10 +561,18 @@ wholly before the stop or refused by it. In its own transaction the stop:
 
 A task that waits for an approval stays as it is; its proposal can be approved after the resume.
 
-Until an owner resumes, queueing and claiming a task and approving-and-sending an agent's draft (before
-the approval is written) are refused with 409 `agents_stopped`, every kind reads as stopped
-(`tenant_killed`), so no run drafts or queues anything, and no scheduled run starts. A member's own
-messages and booking notices are not agent work and still go out. A second stop keeps the first one's who, when and why, and sweeps again.
+Until an owner resumes, queueing and claiming a task, sending an agent's draft and asking for a template
+suggestion (G-19) are refused with 409 `agents_stopped`.
+Every kind reads as stopped (`tenant_killed`): a run that asks to start is recorded stopped, a run under
+way ends at its next step, and neither pays for a model call, drafts or queues anything. A run's model
+call reserved before the stop is aborted within seconds and its answer is not used. A member's own
+messages and booking notices are not agent work and still go out. A second stop keeps the first one's
+who, when and why, and sweeps again.
+
+The Inbox refuses to approve an agent's draft before it writes the approval. An approval given through
+the approvals list (`/v1/approvals`), or in the Inbox in the instant the stop commits, is saved although
+the send is refused. It sends nothing by itself: after the resume the same owner approves once more, and
+only then the reply goes out, if the approval has not expired (`approvals.md` A-5).
 
 A send can no longer be stopped from the instant the transaction that records its attempt commits
 (D-12); that is always before the provider is called. A stop that commits first prevents the call, also
@@ -575,13 +585,23 @@ message, the message is an ordinary held one, or ends `provider_rejected`.
 `stale_revision`), so an older decision never lifts a newer stop. It releases nothing: cancelled tasks
 stay cancelled, and each held message waits for its own decision, `agent.send.release` (permission
 `approve`, owners only; 409 `agents_stopped` before the resume, `outcome_unknown` for an uncertain one,
-`booking_over` for a reminder whose appointment was cancelled or has started) or `agent.send.discard` (permission `inbox.drafts`; blocks it as `agents_stopped`). A released message
+`booking_over` for a reminder whose appointment was cancelled or has started) or `agent.send.discard`
+(permission `inbox.drafts`; blocks it as `agents_stopped`). Both name the hold and not only the message:
+`heldAt` is the time the member's screen showed, and when the message was released and held again since,
+they are refused with 409 `hold_changed`. A released message
 passes every check of D-6 again, its approval included, and a later stop holds it again if it is not out.
 On a read-only plan stop and discard still run.
 
 Routes under `/v1/agents/stop`: `GET /` (state, and the held messages, newest first, at most 100 with
 their full count), `POST /` with an optional `note`, `POST /resume` with `expectedRevision`,
-`POST /sends/:messageId/release` and `POST /sends/:messageId/discard`.
+`POST /sends/:messageId/release` and `POST /sends/:messageId/discard`, both with `heldAt`.
+
+Deploy order: the migration `20261224080000_agent_tenant_stop.sql`, the dashboard, the workers, then the
+API, and only then a button for the stop. The new worker reads the hold table before every send, so it
+needs the migration. An older dashboard rejects an Inbox reply that ended `agents_stopped`. An older
+worker does not know holds and sends a held message, so the API, which is what lets anyone stop, goes last,
+after the last run of the old workers has ended (30 seconds on Vercel; restart a worker that runs
+elsewhere). To roll back, roll back the API only and keep the migration, the dashboard and the workers.
 
 ## Known limits (revision 1)
 
@@ -627,8 +647,11 @@ their full count), `POST /` with an optional `note`, `POST /resume` with `expect
 - The app has no button for the tenant stop yet; it runs through the API.
 - The stop reaches the agents of this file. Outreach sequences (`outreach-sequencer.md`) and browser
   tasks keep their own switches. Drafts an outside assistant writes through MCP still wait for an owner's
-  approval. A template suggestion an owner asks for still runs (it sends nothing), and so does the text
-  back after a missed call, which the voice webhook sends and not an agent.
+  approval. The text back after a missed call still goes out: the voice webhook sends it and not an agent.
+- A member's own reply that repeats an agent's draft to the same contact word for word counts as the
+  agent's and is held too.
+- Held messages are released one by one, in the order the owner chooses, and a released reminder can still
+  reach the customer after the appointment has started if the delivery waits long enough.
 - `agent.task.wait` takes a proposal by who asked for it, not by what it proposes. A worker that names
   the wrong proposal of its own seat waits for that one.
 

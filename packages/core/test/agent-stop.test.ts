@@ -25,6 +25,10 @@ const approved = async (n = 1) => {
 };
 const row = (id: string) => w.one("SELECT status, final_reason, outcome_unknown, attempts FROM message_deliveries WHERE tenant_id=$1 AND message_id=$2", [w.a, id]);
 const held = async () => (await w.o().getAgentStop()).held.map((h) => h.messageId).sort();
+/** The hold as a screen that has just loaded shows it. */
+const seen = async (id: string) => ({ heldAt: (await w.o().getAgentStop()).held.find((h) => h.messageId === id)?.heldAt ?? w.clk.clock.now().toISOString() });
+const release = async (id: string, s = w.o()) => s.releaseHeldSend(id, await seen(id), uid());
+const discard = async (id: string, s = w.st()) => s.discardHeldSend(id, await seen(id), uid());
 const leaseOf = async (id: string) => {
   const wk = worker(); await wk.ingest(); w.clk.add(120_000); // Past any earlier lease.
   const d = await w.one<{ id: string }>("SELECT id FROM message_deliveries WHERE tenant_id=$1 AND message_id=$2", [w.a, id]);
@@ -50,7 +54,7 @@ beforeAll(async () => {
 afterAll(() => w?.close());
 beforeEach(async () => {
   if ((await w.o().getAgentStop()).stopped) await resume();
-  for (const id of await held()) await w.st().discardHeldSend(id, {}, uid());
+  for (const id of await held()) await discard(id);
   provider = createFakeProvider({ clock: w.clk.clock }); await run(); // Clears what the last test left.
   provider = createFakeProvider({ clock: w.clk.clock });
   await w.nextEpoch(); ({ contactId, itemId: intakeItemId } = await w.inquiry());
@@ -90,7 +94,7 @@ describe("what a stop reaches", () => {
     };
     const [, step] = await race(late!, true);
     expect(step).toEqual({ outcome: "held" }); expect(provider.calls).toHaveLength(0);
-    await resume(); await w.o().releaseHeldSend(early!, {}, uid());
+    await resume(); await release(early!);
     const [sent] = await race(early!, false);
     expect(sent).toMatchObject({ outcome: "sent" }); expect(provider.calls).toHaveLength(1);
     await match(row(early!), { status: "sent" }); expect(await held()).toEqual([late]);
@@ -102,6 +106,21 @@ describe("what a stop reaches", () => {
     const stopping = stop(); await blocked(2); gate.release(); await gate.done;
     await match(approval.then((r) => r.result), { status: "approved" }); await match(stopping.then((r) => r.result), { heldSends: 1 });
     await run(); expect(provider.calls).toHaveLength(0);
+  });
+
+  it("starts no run that asks while a stop commits", async () => {
+    await w.dueInquiries(1); const model = createFakeFollowUpModel(), runs = () => w.cnt("agent_runs", "tenant_id=$1", [w.a]), before = await runs();
+    const gate = await holdLock(w.service, LOCK, [w.a]), stopping = stop(); await blocked(1); const late = w.sch(model); await blocked(2);
+    expect(await runs()).toBe(before); gate.release(); await stopping; // Not started until the stop is decided.
+    await match(late, { status: "stopped", stopReason: "tenant_killed", decisions: [] }); expect(model.prompts).toHaveLength(0);
+  });
+
+  it("pays for no model call that a run under way asks for after the stop", async () => {
+    await w.dueInquiries(1); const model = createFakeFollowUpModel(), calls = () => w.cnt("agent_model_calls", "tenant_id=$1", [w.a]), before = await calls();
+    const budget = await holdLock(w.service, "SELECT pg_advisory_xact_lock(hashtextextended('model-budget:' || $1::uuid::text, 0))", [w.a]);
+    const late = w.sch(model); await blocked(1); await stop(); budget.release(); // The run has passed its own check.
+    await match(late, { status: "stopped", stopReason: "tenant_killed", decisions: [] });
+    expect([model.prompts.length, await calls()]).toEqual([0, before]);
   });
 
   it("lets a run that is under way draft nothing more", async () => {
@@ -117,14 +136,14 @@ describe("what a stop reaches", () => {
       await run(); await match(row(id!), { status: "uncertain", outcome_unknown: true });
       await match(stop().then((r) => r.result), { heldSends: 1, uncertainSends: 1 });
       await match(w.o().getAgentStop(), { heldCount: 1, held: [{ messageId: id, uncertain: true }] });
-      if (decision === "discarded") await w.st().discardHeldSend(id!, {}, uid());
-      await resume(); const refusal = await w.o().releaseHeldSend(id!, {}, uid()).catch((e: unknown) => e);
+      if (decision === "discarded") await discard(id!);
+      await resume(); const refusal = await release(id!).catch((e: unknown) => e);
       expect(mapError(refusal).body.error.details).toEqual({ reason: decision === "held" ? "outcome_unknown" : "not_held" });
       w.clk.add(HOUR); await run(); await run();
       expect([provider.calls.length, provider.lookups.length]).toEqual([1, 1]);
       await match(row(id!), { ...end, outcome_unknown: false });
       await match(w.one("SELECT status FROM inbox_replies WHERE tenant_id=$1 AND id=$2", [w.a, id]), { status: end.status === "sent" ? "sent" : "failed" });
-      await expectErr(w.o().releaseHeldSend(id!, {}, uid()), "Conflict", "not_held");
+      await expectErr(release(id!), "Conflict", "not_held");
     });
 
   it("lets a call that is already out finish and records it", async () => {
@@ -175,12 +194,19 @@ describe("while stopped, and after", () => {
     await match(w.o().getFollowUpStatus(), { canDraft: false, blockedBy: "tenant_killed", killed: null });
     const due = () => w.service((tx) => dueFollowUpTenants(tx, w.clk.clock.now(), uid()));
     expect((await due()).tenantIds).not.toContain(w.a);
-    await expectAll([() => w.st().resumeAgents({ expectedRevision: first.revision }, uid()), () => w.st().releaseHeldSend(uid(), {}, uid())], TenantDenied);
+    await expectAll([() => w.st().resumeAgents({ expectedRevision: first.revision }, uid()), () => release(uid(), w.st())], TenantDenied);
     await expectErr(w.o().resumeAgents({ expectedRevision: first.revision - 1 || first.revision + 1 }, uid()), "Conflict", "stale_revision");
     await resume(); await expectErr(resume(), "Conflict", "not_stopped");
     expect((await due()).tenantIds).toContain(w.a);
     await match(w.o().approveReply(draft!, {}, uid()).then((r) => r.result), { status: "approved" }); await match(queueTask(), { status: "queued" });
     await match(w.o().stopAgents({ note: "Again" }, uid()).then((r) => r.result), { stoppedBy: w.owner, note: "Again", stoppedAt: w.clk.clock.now().toISOString() });
+  });
+
+  it("sends nothing by itself for an approval that the approvals list saved while the agents were stopped", async () => {
+    const [draft] = await drafts(1), approval = () => w.one<{ id: string; status: string }>("SELECT id, status FROM approvals WHERE tenant_id=$1 AND target_id=$2", [w.a, draft]);
+    await stop(); await expectErr(w.o().approveApproval((await approval()).id, {}, uid()), "Conflict", "agents_stopped");
+    await match(approval(), { status: "approved" }); await resume(); await run(); expect(provider.calls).toHaveLength(0);
+    await w.o().approveReply(draft!, {}, uid()); await run(); await match(row(draft!), { status: "sent" });
   });
 
   it("decides each resume and each held send once, whoever asks at the same time", async () => {
@@ -189,7 +215,7 @@ describe("while stopped, and after", () => {
     const resumes = [1, 2].map(() => w.o().resumeAgents({ expectedRevision: revision }, uid())); await blocked(2); gate.release();
     expect((await outcomes(resumes)).sort()).toEqual(["ok", "stale_revision"]);
     gate = await holdLock(asTenant, "SELECT 1 FROM agent_send_holds WHERE message_id=$1 FOR UPDATE", [id]);
-    const both = [w.o().releaseHeldSend(id!, {}, uid()), w.st().discardHeldSend(id!, {}, uid())]; await blocked(2); gate.release();
+    const both = [release(id!), discard(id!)]; await blocked(2); gate.release();
     expect((await outcomes(both)).sort()).toEqual(["not_held", "ok"]);
   });
 
@@ -201,35 +227,44 @@ describe("while stopped, and after", () => {
 
   it("releases nothing by itself: each held send needs its own fresh decision", async () => {
     const [a, b, c] = await approved(3); await stop();
-    await expectErr(w.o().releaseHeldSend(a!, {}, uid()), "Conflict", "agents_stopped");
-    await match(w.st().discardHeldSend(c!, {}, uid()).then((r) => r.result), { messageId: c, decision: "discarded" });
+    await expectErr(release(a!), "Conflict", "agents_stopped");
+    await match(discard(c!).then((r) => r.result), { messageId: c, decision: "discarded" });
     await stop(); expect(await held()).toEqual([a, b].sort()); // Stopping again brings no discarded message back.
     await resume(); await run(); expect(provider.calls).toHaveLength(0); expect(await held()).toEqual([a, b].sort());
-    await expect(w.st().releaseHeldSend(a!, {}, uid())).rejects.toBeInstanceOf(TenantDenied);
-    await w.o().releaseHeldSend(a!, {}, uid()); await expectErr(w.o().releaseHeldSend(a!, {}, uid()), "Conflict", "not_held");
+    await expect(release(a!, w.st())).rejects.toBeInstanceOf(TenantDenied);
+    await release(a!); await expectErr(release(a!), "Conflict", "not_held");
     await stop(); await run(); expect(provider.calls).toHaveLength(0); // A new stop takes back a release that has not been used.
     expect(await held()).toEqual([a, b].sort());
-    await resume(); await w.o().releaseHeldSend(a!, {}, uid()); await run(); await run();
+    await resume(); await release(a!); await run(); await run();
     expect(provider.calls).toHaveLength(1);
     await match(row(a!), { status: "sent" }); await match(row(b!), { status: "pending" });
     await match(row(c!), { status: "blocked", final_reason: "agents_stopped" });
     // A release is no approval: every check of D-6 runs again.
     await w.exec("UPDATE crm_contacts SET normalized_email='someone-new@haldenrowe.example' WHERE tenant_id=$1 AND id=(SELECT contact_id FROM inbox_replies WHERE tenant_id=$1 AND id=$2)", [w.a, b]);
-    await w.o().releaseHeldSend(b!, {}, uid()); await run(); await match(row(b!), { status: "blocked", final_reason: "destination_changed" });
+    await release(b!); await run(); await match(row(b!), { status: "blocked", final_reason: "destination_changed" });
+  });
+
+  it("decides only the hold that was on the screen, not a newer one of the same message", async () => {
+    const [id] = await approved(); await stop(); await resume(); const old = await seen(id!);
+    await release(id!); w.clk.add(1); await stop(); const fresh = await seen(id!); expect(fresh).not.toEqual(old);
+    await expectErr(w.st().discardHeldSend(id!, old, uid()), "Conflict", "hold_changed");
+    await resume(); await expectErr(w.o().releaseHeldSend(id!, old, uid()), "Conflict", "hold_changed");
+    await run(); expect(provider.calls).toHaveLength(0); expect(await held()).toEqual([id]);
+    await w.o().releaseHeldSend(id!, fresh, uid()); await run(); await match(row(id!), { status: "sent" });
   });
 
   it("sends a released message however long it was held, also after an attempt that surely failed", async () => {
     const [id] = await approved(); provider.queue("fail"); await run();
     await match(row(id!), { status: "pending", outcome_unknown: false });
     await match(stop().then((r) => r.result), { heldSends: 1, uncertainSends: 0 }); w.clk.add(3 * DAY);
-    await resume(); await w.o().releaseHeldSend(id!, {}, uid()); await run();
+    await resume(); await release(id!); await run();
     await match(row(id!), { status: "sent" }); expect(provider.calls).toHaveLength(2);
   });
 
   it("stays inside its tenant, works on a read-only plan and is closed to raw writes from another tenant", async () => {
     const [id] = await approved();
     await w.ob().stopAgents({}, uid()); await match(w.o().getAgentStop(), { stopped: false, held: [] });
-    await stop(); await expect(w.ob().discardHeldSend(id!, {}, uid())).rejects.toBeInstanceOf(TenantDenied);
+    await stop(); await expect(discard(id!, w.ob())).rejects.toBeInstanceOf(TenantDenied);
     await match(w.ob().getAgentStop(), { stopped: true, heldCount: 0 });
     for (const t of ["agent_stops", "agent_send_holds"]) {
       expect((await w.runB(`SELECT 1 FROM ${t} WHERE tenant_id=$1`, [w.a])).rowCount).toBe(0);
@@ -241,7 +276,7 @@ describe("while stopped, and after", () => {
     await w.exec("INSERT INTO tenant_plans (tenant_id,plan,plan_interval,status,read_only_after,created_at,updated_at)"
       + " VALUES ($1,'studio','month','canceled',$2,$2,$2)", [w.a, w.clk.clock.now()]);
     try {
-      await match(stop().then((r) => r.result), { stopped: true }); await w.st().discardHeldSend(id!, {}, uid());
+      await match(stop().then((r) => r.result), { stopped: true }); await discard(id!);
       await expectErr(resume(), "Conflict", "plan_read_only");
     } finally { await w.exec("UPDATE tenant_plans SET status='active', read_only_after=NULL WHERE tenant_id=$1", [w.a]); w.clk.add(DAY); }
   });

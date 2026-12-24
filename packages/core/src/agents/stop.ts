@@ -21,7 +21,7 @@ export const readTenantStopped = async (tx: Transaction, tid: string, lock: bool
   if (lock) await stopLock(tx, tid, true);
   return (await stopRow(tx, tid))?.stopped ?? false;
 };
-/** Before agent work or an agent's send is queued. The lock is held to the end, so a stop sees it or refuses it. */
+/** Before agent work or an agent's send is queued, or a model is paid. The lock is held to the end, so a stop sees it or refuses it. */
 export const requireAgentsRunning = async (tx: Transaction, tid: string): Promise<void> => {
   if (await readTenantStopped(tx, tid, true)) throw new Conflict("The agents of this business are stopped", { reason: "agents_stopped" });
 };
@@ -77,14 +77,16 @@ const decideHandler = (action: string, decision: "released" | "discarded"): Acti
     const tid = binding.tenantId;
     await requireMember(tx, tid, binding.actorId, AGENT_STOP_PERMISSIONS[action]!);
     if (decision === "released") await requireAgentsRunning(tx, tid);
-    const h = await qOne<{ decision: string | null }>(tx,
-      "SELECT decision FROM agent_send_holds WHERE tenant_id=$1 AND message_id=$2 FOR UPDATE", [tid, p.messageId]);
+    const h = await qOne<{ decision: string | null; held_at: Date }>(tx,
+      "SELECT decision, held_at FROM agent_send_holds WHERE tenant_id=$1 AND message_id=$2 FOR UPDATE", [tid, p.messageId]);
     if (!h) throw new TenantDenied();
     // Nothing moves a held delivery's outcome from known to unknown, so this read cannot go stale.
     const d = await qOne<{ status: string; outcome_unknown: boolean }>(tx,
       "SELECT status, outcome_unknown FROM message_deliveries WHERE tenant_id=$1 AND message_id=$2", [tid, p.messageId]);
     if (h.decision !== null || (d && !["pending", "leased", "uncertain"].includes(d.status)))
       throw new Conflict("The message is not held", { reason: "not_held" });
+    if (h.held_at.getTime() !== Date.parse(p.heldAt))
+      throw new Conflict("The message was held again since this decision was made", { reason: "hold_changed" });
     if (decision === "released" && d?.outcome_unknown)
       throw new Conflict("This message may already have been sent, so it is never sent again", { reason: "outcome_unknown" });
     const now = clock();

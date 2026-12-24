@@ -73,7 +73,7 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   destination_changed:
     "The customer's address changed since you opened this reply. Nothing was sent. Check the new address, then approve again.",
   approved_by_other: "Another owner already approved this reply. They finish sending it, or revoke their approval first.",
-  agents_stopped: "Your agents are stopped, so this was not sent. An owner has to resume them first.",
+  agents_stopped: "Your agents are stopped, so nothing was sent or written. An owner has to resume them first.",
   stale_release: "Another version went live since you opened this page.",
   intake_not_in_review: "This price list is no longer waiting for review.",
   intake_changed: "The proposed changes were updated. Review them again.",

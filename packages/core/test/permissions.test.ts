@@ -115,7 +115,7 @@ const heldSend = async () => {
   [t.tenantId, id, agentActorId(t.tenantId), NOW, { messageId: id, contactId: t.contactId, channel: "email", subject: "Hi" }]));
   const { revision } = (await ownerS().stopAgents({}, randomUUID())).result;
   await ownerS().resumeAgents({ expectedRevision: revision }, randomUUID());
-  return id;
+  return [id, { heldAt: (await ownerS().getAgentStop()).held.find((h) => h.messageId === id)!.heldAt }] as const;
 };
 const prop = (next = false) => {
   const bookingId = randomUUID();
@@ -176,7 +176,7 @@ function operations(s: Session, actorId: string = randomUUID()) {
       getAgentKindStatus: () => s.getAgentKindStatus("review_request"),
       killAgentKind: () => s.killAgentKind("review_request", { note: "Stop" }, k()),
       getAgentStop: () => s.getAgentStop(), stopAgents: () => s.stopAgents({ note: "Stop" }, k()),
-      discardHeldSend: async () => s.discardHeldSend(await heldSend(), {}, k()),
+      discardHeldSend: async () => s.discardHeldSend(...await heldSend(), k()),
       listFollowUpRuns: () => s.listFollowUpRuns({}),
       getFollowUpRun: async () => { const id = k();
         await env.service((tx) => tx.query("INSERT INTO agent_runs (tenant_id,id,started_at,finished_at,status,max_decisions) "
@@ -185,7 +185,7 @@ function operations(s: Session, actorId: string = randomUUID()) {
     }],
     ["approve", {
       approveReply: async () => s.approveReply(await ownDraft(), {}, k()),
-      releaseHeldSend: async () => s.releaseHeldSend(await heldSend(), {}, k()),
+      releaseHeldSend: async () => s.releaseHeldSend(...await heldSend(), k()),
       approveApproval: async () => s.approveApproval(await ownProp(true), {}, k()),
       rejectApproval: async () => s.rejectApproval(await ownProp(), {}, k()),
       revokeApproval: async () => s.revokeApproval(await ownProp(), {}, k()),
@@ -316,13 +316,13 @@ describe("permission map and session matrix", () => {
     await expect(sFor(promoted.userId).inviteMember({ email: `${randomUUID()}@example.com`, role: "owner" }, randomUUID()))
       .rejects.toBeInstanceOf(TenantDenied);
     await expect(sFor(promoted.userId).listContacts({})).resolves.toBeDefined();
-    const staff = await env.addMember(t.tenantId, "staff"), target = await env.addMember(t.tenantId, "staff"), message = await heldSend();
+    const staff = await env.addMember(t.tenantId, "staff"), target = await env.addMember(t.tenantId, "staff"), [message, seen] = await heldSend();
     const outsider = randomUUID(), direct = (actor: string, action: string, type: string, id: string, payload: Record<string, string | number>) =>
       expect(dispatchDirect(env, { ...agentStopHandlers }, t.tenantId, actor, mkCmd(t.tenantId, action, type, id, payload), false), action)
         .rejects.toBeInstanceOf(TenantDenied);
     await direct(staff.userId, "agent.tenant.resume", "agent_settings", t.tenantId, { expectedRevision: 1 });
-    await direct(staff.userId, "agent.send.release", "agent_send", message, { messageId: message });
-    await direct(outsider, "agent.send.discard", "agent_send", message, { messageId: message });
+    await direct(staff.userId, "agent.send.release", "agent_send", message, { messageId: message, ...seen });
+    await direct(outsider, "agent.send.discard", "agent_send", message, { messageId: message, ...seen });
     await direct(outsider, "agent.tenant.stop", "agent_settings", t.tenantId, {});
     await expect(dispatchDirect(env, { ...memberHandlers }, t.tenantId, staff.userId,
       mkCmd(t.tenantId, "member.change-role", "member", target.memberId, { memberId: target.memberId, role: "owner" }), false))

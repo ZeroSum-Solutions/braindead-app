@@ -261,7 +261,8 @@ the tenant's stop lock shared and reads the hold:
 
 When this transaction commits a new attempt, the send can no longer be stopped, and only then is the
 provider called. The stop takes the same lock exclusive, so for every message either the stop or the
-dispatch is first, never both.
+dispatch is first, never both. A worker from before this rule ignores holds, so it is replaced before
+anyone can stop: the deploy order is in `agents.md` G-28.
 
 ## Known limits (revision 5)
 

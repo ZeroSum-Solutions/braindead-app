@@ -141,6 +141,10 @@ the migration cannot store the stop reason `company_budget`; an older dashboard 
 roll back the API and the workers only: keep the dashboard and the migration, because a stored
 `company_budget` run stays. Older workers do not hold the company budget.
 
+The tenant stop (agents.md G-28) too: its migration (`..._agent_tenant_stop.sql`), the dashboard, the
+workers, then the API. An older worker ignores holds and would send a held message, so the workers never
+go after the API. To roll back, roll back the API only.
+
 ## Environment
 
 | Variable | Meaning |
