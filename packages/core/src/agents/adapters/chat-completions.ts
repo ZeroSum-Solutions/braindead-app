@@ -19,9 +19,10 @@ export interface ChatCompletionsConfig<L extends AgentLane> {
   readonly jsonMode: (req: TextModelRequest) => { readonly responseFormat: unknown; readonly system: string };
   readonly allowedHost?: string; readonly extraBody?: Readonly<Record<string, string>>;
 }
+/** Only the bill must be readable: an answer whose text is unusable was still paid for (G-22). */
 const completionSchema = z.object({
-  id: z.string().optional(),
-  choices: z.array(z.object({ message: z.object({ content: z.string().nullable() }) })).min(1),
+  id: z.string().optional().catch(undefined),
+  choices: z.array(z.object({ message: z.object({ content: z.string().nullable() }) })).catch([]),
   usage: z.object({ prompt_tokens: z.number().int().min(0), completion_tokens: z.number().int().min(0) }),
 });
 const closeObjects = (node: unknown): unknown => {
@@ -72,7 +73,7 @@ export function createChatCompletionsModel<L extends AgentLane>(cfg: ChatComplet
       if (!res.ok) throw new Error(`${cfg.vendor} request failed with status ${res.status}`);
       const parsed = completionSchema.safeParse(await abortable(res.json(), signal));
       if (!parsed.success) throw new Error(`${cfg.vendor} answered in an unexpected shape`);
-      const { id, choices, usage } = parsed.data, raw = choices[0]!.message.content;
+      const { id, choices, usage } = parsed.data, raw = choices[0]?.message.content ?? null;
       const json = raw === null ? null : tryJson(raw);
       return { output: json === null ? null : json.ok ? json.value : raw,
         usage: { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens },

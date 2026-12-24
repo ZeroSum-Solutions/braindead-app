@@ -1,10 +1,12 @@
 import { z } from "zod";
 import { shopDomainSchema } from "./connections.js";
+import { contactEmailInputSchema } from "./crm.js";
 import { httpsUrl, idSchema, instantSchema, intRange, obj, str } from "./primitives.js";
 
-/** Native Shopify tier (connections.md C-21..C-30). */
+/** Native Shopify tier (connections.md C-21..C-32). */
 export const SHOPIFY_OPERATIONS = Object.freeze([
   "open", "create_hub", "redeem_claim", "sign_in", "claim_start", "claim_status", "claim_cancel", "claim_confirm", "orders",
+  "order_lookup",
 ] as const);
 export type ShopifyOperation = (typeof SHOPIFY_OPERATIONS)[number];
 export const SHOPIFY_PATH_PREFIX = "/internal/shopify/";
@@ -95,6 +97,54 @@ export const shopifyOrdersResponseSchema = z.discriminatedUnion("outcome", [
   obj({ outcome: z.enum(["invalid_token", "unavailable", "busy", "not_supported", "not_linked"]) }),
 ]);
 export type ShopifyOrdersResponse = z.infer<typeof shopifyOrdersResponseSchema>;
+
+/** C-31: how a quoted order number and an order's name are compared: one leading `#` dropped, any case. */
+export const orderNumberSchema = z.string().max(80).trim().transform((v) => v.replace(/^#/, "").trim())
+  .pipe(z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}[A-Za-z0-9])?$/, "Letters, digits and hyphens, at most 40"))
+  .transform((v) => v.toUpperCase());
+export const ORDER_PROGRESS = Object.freeze([
+  "not_shipped", "preparing", "part_shipped", "shipped", "on_hold", "scheduled", "no_shipping_needed", "unknown",
+] as const);
+export const SHIPMENT_STATUSES = Object.freeze([
+  "preparing", "shipped", "in_transit", "out_for_delivery", "ready_for_pickup", "picked_up", "delivery_attempted", "delayed",
+  "delivered", "problem", "unknown",
+] as const);
+export const ORDER_MAX_SHIPMENTS = 10;
+export const ORDER_MAX_PARCELS = 5;
+/** C-32: tracking text comes from the store's tools; anything that does not fit is dropped, never cut. */
+export const trackingCarrierSchema = z.string().trim().min(1).max(60).regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u, "One line of text");
+export const trackingNumberSchema = z.string().trim().regex(/^[A-Za-z0-9](?:[A-Za-z0-9 -]{0,58}[A-Za-z0-9])?$/);
+export const trackingUrlSchema = httpsUrl(500).refine((v) => {
+  // Zod runs this for text that is no URL too, so it must not throw.
+  const u = URL.canParse(v) ? new URL(v) : null;
+  return u !== null && u.username === "" && u.password === "" && !/(^|\.)myshopify\.com\.?$/i.test(u.hostname)
+    && /^https:\/\/[^\s\p{C}\\"'<>]+$/iu.test(v);
+}, "A public tracking link");
+export const orderParcelSchema = obj({
+  carrier: trackingCarrierSchema.nullable(), trackingNumber: trackingNumberSchema.nullable(), trackingUrl: trackingUrlSchema.nullable(),
+});
+export const orderStatusSchema = obj({
+  name: str(1, 80), placedAt: instantSchema, cancelled: z.boolean(), progress: z.enum(ORDER_PROGRESS),
+  shipments: z.array(obj({ status: z.enum(SHIPMENT_STATUSES), parcels: z.array(orderParcelSchema).max(ORDER_MAX_PARCELS) }))
+    .max(ORDER_MAX_SHIPMENTS),
+  truncated: z.boolean(),
+});
+export type OrderStatus = z.infer<typeof orderStatusSchema>;
+/** C-31, C-32: `replyEmail` is the address the answer will be sent to, read from the CRM by the API. */
+export const shopifyOrderLookupRequestSchema = obj({
+  tenantId: idSchema, orderNumber: orderNumberSchema, replyEmail: contactEmailInputSchema,
+});
+/** Strict: `not_matched` can carry nothing, and no answer has room for the buyer's email. */
+export const shopifyOrderLookupResponseSchema = z.discriminatedUnion("outcome", [
+  obj({
+    outcome: z.literal("matched"), connectionId: idSchema, orderId: z.string().regex(/^[0-9]{1,20}$/), order: orderStatusSchema,
+  }),
+  obj({ outcome: z.literal("not_matched") }),
+  obj({
+    outcome: z.enum(["off", "not_connected", "needs_reconnect", "permission_denied", "rate_limited", "busy", "unavailable"]),
+  }),
+]);
+export type ShopifyOrderLookupResponse = z.infer<typeof shopifyOrderLookupResponseSchema>;
 export const SHOPIFY_EMBEDDED_ADDRESS_HEADER = "x-zs-embedded-address";
 export const SHOPIFY_EMBEDDED_ADDRESS_SIGNATURE_HEADER = "x-zs-embedded-address-signature";
 export const shopifyEmbeddedAddressMessage = (address: string, idToken: string) =>

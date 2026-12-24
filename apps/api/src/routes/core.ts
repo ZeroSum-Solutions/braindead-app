@@ -74,6 +74,7 @@ export const CORE_V1_ROUTES = [
   ["/v1/approvals", routes([
     ["get", "/", (c) => s(c).listApprovals(c.req.query())],
     ["post", "/", async (c) => s(c).requestApproval(await body(c), key(c)), 201],
+    ["get", "/summary", (c) => s(c).countApprovals()],
     ["get", "/:id", (c) => s(c).getApproval(pid(c))],
     ...(["approve", "reject", "revoke"] as const).map((op): RouteDef => ["post", `/:id/${op}`, async (c) =>
       s(c)[`${op}Approval`](pid(c), await body(c), key(c))]),

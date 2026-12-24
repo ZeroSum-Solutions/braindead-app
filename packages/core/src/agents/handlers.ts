@@ -17,7 +17,7 @@ import { requireMember } from "../members/access.js";
 import {
   agentKindStatus, checkCandidate, draftsToday, followUpStatus, gate, loadControls, loadInquiry, readGlobalKilled,
 } from "./controls.js";
-import { costSpent, effectiveCostCap } from "./cost.js";
+import { companyFigures, costSpent, effectiveCostCap } from "./cost.js";
 import { loadDecision, loadRun } from "./records.js";
 import {
   qOne, recordSkip, requireOpenRun, resolveNewDecision, resolveRun, resolveSettings, staleRevision, toggleKill,
@@ -158,7 +158,8 @@ export const agentHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
       const { payload: p } = parseOrFail(updateAgentKindSettingsCommandSchema, command);
       requireOtherKind(p.agentKind);
       const cfg = parseAgentKindConfig(p.agentKind, p.config);
-      if (p.enabled && p.agentKind === "document_intake")
+      // The voice kind waits for calls that reserve against the company budget (G-22).
+      if (p.enabled && (p.agentKind === "document_intake" || p.agentKind === "voice_receptionist"))
         throw new Conflict("This agent kind is not available yet", { reason: "kind_not_available" });
       if (p.enabled && p.agentKind === "review_request" && !(cfg as { reviewUrl?: string }).reviewUrl)
         throw new ValidationFailed("Review requests need a review link before they can be turned on");
@@ -183,11 +184,12 @@ export const agentHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
     resolveTarget: (tx, t) => resolveRun(tx, t, loadRun, "The run ID is already in use"),
     async handle({ tx, command, binding, now }) {
       const { payload: p } = parseOrFail(startFollowUpRunCommandSchema, command), tid = binding.tenantId;
-      const c = await loadControls(tx, tid, false);
+      const c = await loadControls(tx, tid, false), company = await companyFigures(tx, tid, now);
       const stop: FollowUpStopReason | null = gate(c, await readGlobalKilled(tx, false), now)
         ?? ((await draftsToday(tx, tid, now)) >= c.settings.maxDraftsPerDay ? "daily_cap"
           : (await costSpent(tx, tid, "inquiry_followup", now)) >=
-            await effectiveCostCap(tx, tid, "inquiry_followup", c.maxCostMicrosPerDay, now) ? "cost_cap" : null);
+            await effectiveCostCap(tx, tid, "inquiry_followup", c.maxCostMicrosPerDay, now) ? "cost_cap"
+          : company.spentMicros >= company.capMicros ? "company_budget" : null);
       return insertAgentRun(tx, tid, "inquiry_followup", p, stop, now);
     },
   },

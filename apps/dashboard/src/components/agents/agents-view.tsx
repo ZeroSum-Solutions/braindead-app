@@ -9,7 +9,7 @@ import { IntakeCard } from "@/components/agents/intake-review";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorNote, PageHeader } from "@/components/ui/states";
 import {
-  agentState, blockedSentence, costLine, FIELD_HINTS, quietHoursLabel, readSettingsForm, RUN_STATUS,
+  agentState, blockedSentence, companyCostLine, costLine, FIELD_HINTS, quietHoursLabel, readSettingsForm, RUN_STATUS,
   SKIP_REASONS, STOP_REASONS, timeZoneChoices, toSettingsForm, zoneName, type SettingsField, type SettingsForm,
 } from "@/lib/agents";
 import { isApiError, isSettingsChanged, type FollowUpRun } from "@/lib/api";
@@ -77,7 +77,7 @@ function FollowUpControls({ status, runnable, onUnrunnable }: { status: FollowUp
     onSuccess: (d) => toast(runToast(d), d.status === "stopped" ? "info" : "success"),
     onError: (e) => { if (isApiError(e, "not_found")) { onUnrunnable(); focusState(); } },
   });
-  const blocked = blockedSentence(status, { runnable }), cost = costLine(status);
+  const blocked = blockedSentence(status, { runnable }), cost = costLine(status), company = companyCostLine(status);
   const failure = firstError(sw.stop, sw.resume) ?? (run.isError && runnable ? run.error : null);
   const killedNote = status.killed?.note ?? null, longNote = killedNote !== null && killedNote.length > LONG_NOTE;
   return <div className="space-y-4 text-sm text-fg-2">
@@ -94,6 +94,8 @@ function FollowUpControls({ status, runnable, onUnrunnable }: { status: FollowUp
       onClick={() => focusId("agent-enabled")}>Go to the Draft follow-ups switch</Button> : null}
     <p data-testid="followup-cost"
       className={cn("text-xs", cost.warning ? "rounded-md bg-warn-tint p-3 text-sm text-fg-2" : "text-meta")}>{cost.text}</p>
+    {company ? <p data-testid="company-cost"
+      className={cn("text-xs", company.warning ? "rounded-md bg-warn-tint p-3 text-sm text-fg-2" : "text-meta")}>{company.text}</p> : null}
     <Notice icon={ShieldCheck} testId="approval-note" className="text-fg-2">
       <p>Agent drafts wait in the Inbox for an owner&apos;s approval. Nothing is sent to a customer without it.</p>
       <Link href="/inbox" className={linkClass}>Open the Inbox</Link></Notice>
