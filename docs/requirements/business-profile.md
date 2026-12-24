@@ -5,8 +5,10 @@ Status: built. First slice 2026-10-23 (PR #48: BP-1 to BP-12, migration
 `apps/api/src/routes/business.ts`). Revision 2 (2026-11-20, ZSB-4) adds the description and services
 fields (BP-13 to BP-15). Revision 3 (2026-11-22, ZSB-43) adds the company facts agents read:
 opening hours, a tone of voice note and a short list of policies, each with who set it and when,
-and the one read every agent prompt builder uses (BP-16 to BP-21). Code follows this file; a change to a numbered rule needs a new revision of
-this file first.
+and the one read every agent prompt builder uses (BP-16 to BP-21). Revision 4 (2026-12-24, ZSB-26) names a second
+writer of the profile: setup with the `general` template (BP-6, BP-19); its code follows with
+`industry-templates.md` revision 5. Code follows this file; a change to a numbered
+rule needs a new revision of this file first.
 
 Scope: one profile per tenant that says who the business is: the name customers see, the legal
 name, a phone number, a time zone, a default currency, a postal address, a short description of
@@ -18,7 +20,8 @@ viewer's.
 
 Out of scope: per-location profiles, tax settings, logos and brand colours, booking
 availability (the booking resources keep their own zone and availability, `booking.md`; the
-opening hours of BP-16 are a fact agents quote, never what a booking checks), and changing the
+opening hours of BP-16 are a fact agents quote, never what a booking checks: setup with the `general`
+template copies them once into the resource it creates, `industry-templates.md` IT-12), and changing the
 wallet currency (fixed by its first credit, `stripe.md`).
 
 ## Evidence and decisions
@@ -75,7 +78,11 @@ tenant (staff need the time zone and currency to work the calendar and deals). `
 holds only the fields being set (a field set to null clears it, except `display_name` and
 `currency`, which cannot be null). Owner only: it needs a new `business` permission that
 staff do not hold (`packages/contracts/src/members.ts`). It runs through the dispatcher with an
-idempotency key like every action, so a replay returns the first result.
+idempotency key like every action, so a replay returns the first result. One other action writes these
+fields: `tenant.template.apply` saves the time zone, and with the `general` template also the name,
+description, services and hours the owner confirmed (`industry-templates.md` IT-12). It needs the same
+permission, and for the facts the server keeps BP-7, BP-9, BP-19 and BP-20; what the setup screen does
+after `stale_revision` is in IT-7.
 
 **BP-7. Compare and set.** The update applies only when `expectedRevision` equals the stored
 revision, then increments it. Otherwise it is `Conflict` with `details.reason =
@@ -149,7 +156,7 @@ save made. `fact_marks` holds the mark of each fact's last change, keyed by fiel
 own mark. A save marks every fact whose value it changed, clearing included, so a mark can sit on
 a fact that reads as not known: it records who cleared it. A change to `hours`, `tone` or
 `policies` without a new mark is refused (BP-20). Any other marked fact that changes without its
-mark (a setup step writing the time zone, or an operator script) loses the mark: the value
+mark (an industry template writing the time zone, or an operator script) loses the mark: the value
 stays, and who set it reads as not recorded. The trigger runs on insert as well as update.
 `GET /v1/business` returns `hours`, `tone`, `policies` and `factMarks`.
 
@@ -224,7 +231,8 @@ an owner".
 ## Known limits
 
 - Booking availability and per-location details stay on booking resources; the opening hours
-  are one range per day, with no breaks, holidays or seasonal hours.
+  are one range per day, with no breaks, holidays or seasonal hours. A change to them never moves the
+  bookable hours, also when setup copied those from them.
 - The Settings screen says "Set by an owner" and the date; it does not yet name which owner.
 - The database cannot tell which owner is acting (there is no actor setting), so a direct write
   as the runtime role could name another owner of the same tenant. The action always stamps the
