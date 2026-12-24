@@ -110,7 +110,7 @@ export class FakeShopify { readonly calls: FakeCall[] = []; readonly tokenShop =
       updatedAt: o.created_at, displayFinancialStatus: "financialStatus" in o ? o.financialStatus : "PAID",
       displayFulfillmentStatus: "fulfillmentStatus" in o ? o.fulfillmentStatus : "UNFULFILLED", currencyCode: o.currency ?? "USD",
       totalPriceSet: { shopMoney: { amount: o.total ?? "30.00" } }, subtotalPriceSet: { shopMoney: { amount: "25.00" } },
-      email: o.email ?? null, cancelledAt: o.cancelledAt ?? null, 
+      email: o.email ?? null, cancelledAt: o.cancelledAt ?? null,
       fulfillments: paged(Array.isArray(shipped) ? shipped.map((f: { trackingInfo?: unknown } | null) =>
         (f && typeof f === "object" ? { ...f, trackingInfo: paged(f.trackingInfo, "trackingInfo") } : f)) : shipped, "fulfillments"),
       totalTaxSet: { shopMoney: { amount: "5.00" } }, lineItems: { nodes: items.slice(0, lineItemPage) } };

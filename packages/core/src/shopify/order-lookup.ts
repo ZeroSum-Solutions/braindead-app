@@ -38,6 +38,7 @@ const listOf = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
 const numberOf = (v: unknown) => fits(orderNumberSchema, v);
 const providerTime = z.iso.datetime({ offset: true });
 const ORDER_GID = /^gid:\/\/shopify\/Order\/([0-9]{1,20})$/;
+const foundRowSchema = z.object({ id: z.string().regex(ORDER_GID), name: z.string() });
 
 /** C-32: the order in our own words; null when Shopify's answer has no usable name or time. */
 export function orderStatusOf(node: Record<string, unknown>): OrderStatus | null {
@@ -99,27 +100,33 @@ export function createOrderLookup<Row extends { readonly shop_id: string }>(deps
     if (wanted === null || replyEmail === null) return { outcome: "not_matched" };
     const found = await ask(findOrderQuery(), { first: FIND_ORDER_FIRST, query: findOrderSearch(wanted) });
     if (found.kind === "failed") return refused(found.reason);
+    // "No match" is said only on a complete answer that shows it. Anything else is undecided: a customer is never told
+    // that their order was not found because an answer was cut short or made no sense.
     const page = asObj(found.data["orders"]), nodes = page?.["nodes"];
-    // More rows than we read could hold the order, or a second one with its name: undecided, not "no match".
     if (!Array.isArray(nodes) || asObj(page?.["pageInfo"])?.["hasNextPage"] !== false) return { outcome: "unavailable" };
+    const rows = nodes.map((n) => fits(foundRowSchema, n));
+    if (rows.includes(null)) return { outcome: "unavailable" };
     // The search can be loose or ignored: only the names compared here decide.
-    const same = nodes.map(asObj).filter((n) => numberOf(n?.["name"]) === wanted);
-    const id = same.length === 1 ? same[0]!["id"] : undefined, orderId = typeof id === "string" ? ORDER_GID.exec(id)?.[1] : undefined;
-    if (orderId === undefined) return { outcome: "not_matched" };
+    const same = rows.filter((n) => numberOf(n!.name) === wanted), id = same[0]?.id;
+    if (id === undefined || same.length > 1) return { outcome: "not_matched" };
 
     const read = await ask(orderStatusQuery(), { id });
     if (read.kind === "failed") return refused(read.reason);
-    const node = asObj(read.data["order"]);
-    if (!node || node["id"] !== id || numberOf(node["name"]) !== wanted) return { outcome: "not_matched" };
-    if (fits(contactEmailInputSchema, node["email"]) !== replyEmail) return { outcome: "not_matched" };
+    const node = asObj(read.data["order"]), email = node?.["email"], orderId = ORDER_GID.exec(id)![1]!;
+    if (!node || node["id"] !== id || numberOf(node["name"]) !== wanted || (email !== null && typeof email !== "string")) return { outcome: "unavailable" };
+    if (fits(contactEmailInputSchema, email) !== replyEmail) return { outcome: "not_matched" };
     const order = orderStatusOf(node);
     return order ? { outcome: "matched", connectionId: conn.id, orderId, order } : { outcome: "unavailable" };
   }
 
   return async function orderLookup(input: OrderLookupInput, signal?: AbortSignal): Promise<Answer> {
-    const started = deps.nowMs(), conn = deps.enabled ? await deps.connectionOf(input.tenantId) : null;
+    const started = deps.nowMs();
+    let connectionId: string | null = null;
+    const report = (code: string) => deps.report({ tenantId: input.tenantId, connectionId, code, ms: Math.max(0, deps.nowMs() - started) });
     const answer = async (): Promise<Answer> => {
       if (!deps.enabled) return { outcome: "off" };
+      const conn = await deps.connectionOf(input.tenantId);
+      connectionId = conn?.id ?? null;
       if (!conn) return { outcome: "not_connected" };
       if (conn.status !== "active") return { outcome: "needs_reconnect" };
       const out = await look(input, conn, signal);
@@ -129,12 +136,9 @@ export function createOrderLookup<Row extends { readonly shop_id: string }>(deps
       if (!after || after.id !== conn.id || after.external_account_id !== conn.external_account_id) return { outcome: "not_connected" };
       return after.status === "active" ? out : { outcome: "needs_reconnect" };
     };
-    const out = await answer();
-    const decided = out.outcome === "matched" || out.outcome === "not_matched";
-    deps.report({
-      tenantId: input.tenantId, connectionId: conn?.id ?? null, code: decided ? "answered" : out.outcome,
-      ms: Math.max(0, deps.nowMs() - started),
-    });
+    // A database that fails is a line in the log too, and still an error for the caller.
+    const out = await answer().catch((err: unknown) => { report("failed"); throw err; });
+    report(out.outcome === "matched" || out.outcome === "not_matched" ? "answered" : out.outcome);
     return out;
   };
 }

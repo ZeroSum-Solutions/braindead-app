@@ -1,10 +1,11 @@
 # M3d: prepaid wallet and message delivery
 
-Status: draft contract for M3d (2026-10-20), revision 6 (2026-11-22), with a D-6 addition on 2026-11-11 (a queued review
+Status: draft contract for M3d (2026-10-20), revision 7 (2026-12-24), with a D-6 addition on 2026-11-11 (a queued review
 request needs a `completed` booking at send time). Revision 6 (ZSB-41, `approvals.md` A-16): an
 approved send binds the normalized destination and the rendered subject and body as shown to the
 approver; D-1's event carries the bound `destination`, the content digest covers it, and D-6
-blocks `destination_changed` when the contact's address is no longer the bound one. Code follows this file;
+blocks `destination_changed` when the contact's address is no longer the bound one. Revision 7 (ZSB-73): D-6 says
+that an order reply blocked that way is never approved for another address. Code follows this file;
 a change to a numbered rule needs a new revision of this file first. Revision 5 changes D-6 and
 D-9 so a one-click unsubscribe stops marketing email only, and adds D-11 (wallet reservations
 for any priced job). D-11 is built (migration `20261023300000_wallet_job_reservations.sql`,
@@ -115,7 +116,8 @@ worker re-checks, for every attempt:
   channel differs from it or was cleared, and no new send is made (an unknown outcome is
   looked up first, D-8). The contact row is read `FOR SHARE`, so an address change waits for
   the attempt that checked it. The owner sees the reason on the
-  reply and approves again for the new address (`approvals.md` A-16). A delivery with no bound
+  reply and approves again for the new address (`approvals.md` A-16; a reply about a matched order is the exception:
+  it is looked up again, never approved for another address, `connections.md` C-33). A delivery with no bound
   address (null) skips this check. The send goes to the contact's current address, except
   that while an outcome is unknown it may only be repeated to the address it went to; if the
   contact's address changed, the delivery blocks `address_changed` (after a lookup, D-8). A

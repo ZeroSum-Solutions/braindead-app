@@ -127,6 +127,7 @@ export function createApp(deps: AppDependencies) {
     ...(conn ? { connections: {
       connector: conn.connector, stateSecrets: conn.stateSecrets, limiter: conn.limiter ?? limiter(),
       ...(conn.reportQuota ? { report: conn.reportQuota } : {}), ...(conn.shopify ? { shopify: conn.shopify } : {}),
+      orderReplies: conn.orderReplies,
     } } : {}),
     ...(sites ? { sites } : {}), ...(images ? { images } : {}), ...(outreach ? { outreach } : {}),
   };

@@ -4,7 +4,8 @@ import type { Transaction, TransactionOptions } from "@zs/db";
 import { readClock } from "../booking/slots.js";
 import { qFirst } from "../common.js";
 import {
-  RESUME_REPLY_ACTION, SEND_REPLY_ACTION, currentEmail, destinationChanged, discardReply, draftReply, openSendApproval,
+  RESUME_REPLY_ACTION, SEND_REPLY_ACTION, assertOrderReplyAddress, currentEmail, destinationChanged, discardReply, draftReply, openSendApproval,
+  orderReplyLock,
 } from "../inbox/index.js";
 import type { MemberAccess } from "../members/access.js";
 import { loadReply } from "../reads/inbox.js";
@@ -64,14 +65,15 @@ export function createReplyMethods(host: ReplyFlowHost) {
           ? await loadReply(tx, tenantId, copyId) : null;
         const copyOpen = copy ? await openSendApproval(tx, tenantId, copyId, now) : null;
         const current = reply ? await currentEmail(tx, tenantId, reply.contactId) : null;
+        const lock = await orderReplyLock(tx, tenantId, id);
         const rebound = (await qFirst<{ target_id: string }>(tx,
           SQL_REBOUND, [tenantId, stepKey(k, "repropose"), stepKey(k, "rebind"), SEND_REPLY_ACTION]))?.target_id ?? null;
         const open = await openSendApproval(tx, tenantId, id, now);
         const previous = open ? null : (await qFirst<{ destination: string | null }>(tx,
           SQL_PREV, [tenantId, SEND_REPLY_ACTION, id])) ?? null;
-        return { reply, open, bound, current, rebound, previous, copy, copyOpen };
+        return { reply, open, bound, current, lock, rebound, previous, copy, copyOpen };
       });
-      const { reply, open, bound, current, rebound, previous, copy, copyOpen } = st;
+      const { reply, open, bound, current, lock, rebound, previous, copy, copyOpen } = st;
       if (!reply) throw new C.TenantDenied();
       const needsEmail = () => {
         if (current === null) throw new C.Conflict("The customer has no email address to reply to", { reason: "no_email" });
@@ -88,6 +90,7 @@ export function createReplyMethods(host: ReplyFlowHost) {
       }
       const retry = bound !== null;
       if (!retry && reply.status === "failed" && reply.deliveryReason === "destination_changed") {
+        assertOrderReplyAddress(lock, null); // connections.md C-33: an order reply is never drafted again for another address.
         if (copy) throw copyOpen ? destinationChanged(copyOpen.destination, { replyId: copy.id, approvalId: copyOpen.id })
           : await repropose(copy, stepKey(k, "redraft-propose"), { replyId: copy.id });
         needsEmail();
@@ -98,9 +101,10 @@ export function createReplyMethods(host: ReplyFlowHost) {
       }
       if (!retry) {
         if (reply.status !== "draft") throw new C.Conflict("The reply is no longer a draft", { reason: "not_draft", status: reply.status });
-        needsEmail();
+        if (!lock) needsEmail();
         if (open?.status === "approved" && open.decidedBy !== actorId)
           throw new C.Conflict("Another owner approved this reply", { reason: "approved_by_other", approvedBy: open.decidedBy });
+        assertOrderReplyAddress(lock, current); // C-33: nor proposed again for one.
         if (open && open.destination !== current) throw await rebind(open.id);
         if (!open && previous && previous.destination !== current) throw await repropose(reply, stepKey(k, "repropose"));
         if (req.destination !== undefined && req.destination !== current) throw destinationChanged(current);

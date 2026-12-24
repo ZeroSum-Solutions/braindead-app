@@ -15,7 +15,7 @@ import type { ClientIpConfig } from "../src/public/client-ip.js";
 import { parseConnectionsEnv, parseShopifyNativeEnv } from "../src/connections/config.js";
 import { connectionsInternalRoutes } from "../src/connections/internal.js";
 import { shopifyWebhookRoutes } from "../src/connections/shopify-webhook.js";
-import { startConnectionsWorker } from "../src/connections/start.js";
+import { shopifyNativeReporter, startConnectionsWorker } from "../src/connections/start.js";
 import {
   call, catchMessage, clock, oc, ORIGIN, SECRET, signedInMember, sm, useHarness, type MemberSetup,
 } from "./setup/t11-helpers.js";
@@ -61,11 +61,16 @@ describe("parseShopifyNativeEnv (C-22)", () => {
       const app = startConnectionsWorker(env, { clock: { now: () => new Date(T0) } });
       try {
         return await app.native!.orderLookup({ tenantId: randomUUID(), orderNumber: "1", replyEmail: "ada@example.com" })
-          .then((a) => a.outcome, () => "asked the database");
+          .then((a) => a.outcome, (e: Error) => [e.message, (e.cause as { code?: string }).code]);
       } finally { await app.pool.end(); }
     };
     expect([await started({}), await started({ ORDER_REPLIES: "off" }), await started({ ORDER_REPLIES: "on" })])
-      .toEqual(["off", "off", "asked the database"]);
+      .toEqual(["off", "off", ["Database unavailable (connect)", "ECONNREFUSED"]]);
+    // A lookup that the database broke is a warning; every other one is an ordinary line.
+    const lines: unknown[] = [], note = (level: string) => (_m: string, e: unknown) => { lines[lines.length] = [level, (e as { code: string }).code]; };
+    const log = shopifyNativeReporter({ info: note("info"), warn: note("warn") });
+    for (const code of ["failed", "answered", "unavailable"]) log({ kind: "order_lookup", tenantId: randomUUID(), connectionId: null, code, ms: 1 });
+    expect(lines).toEqual([["warn", "failed"], ["info", "answered"], ["info", "unavailable"]]);
     for (const name of Object.keys(NATIVE_ENV)) {
       const rest = Object.fromEntries(Object.entries(NATIVE_ENV).filter(([k]) => k !== name));
       const msg = envError({ ...WORKER_ENV, ...rest, SHOPIFY_API_VERSION: "2026-10" });
@@ -130,7 +135,7 @@ const build = (shopify: ShopifyPort | null, shopifyAppHandle?: string,
     config: { allowedOrigins: [ORIGIN] },
     ...(shopify === null ? {} : { connections: {
       connector: {} as never, stateSecrets: { current: ["conn", "state", "e".repeat(32)].join("-") },
-      returnUrl: "https://app.haldenrowe.example/account/connections", limiter, shopify, ...edge } }),
+      returnUrl: "https://app.haldenrowe.example/account/connections", limiter, shopify, orderReplies: false, ...edge } }),
   });
 
 beforeEach(async () => {

@@ -1,8 +1,8 @@
 # Connections: one place a business connects its outside accounts
 
 Status: revision 5 (2026-12-24). Built: the managed tier and the native Shopify tier (C-18 to
-C-30), and the order lookup of revision 5 (C-31, C-32; matrix: `conformance.md`). Not built yet:
-the order reply draft (C-33) and its erasure (C-34). The App Store listing was submitted on 2026-11-08
+C-30), and the order lookup and the order reply draft of revision 5 (C-31 to C-33; matrix: `conformance.md`). Not built yet:
+erasing order replies (C-34). The App Store listing was submitted on 2026-11-08
 and was awaiting review on 2026-11-20. Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Extends `hub-access.md` (H-1..H-12):
 connection reads are new `/mcp` tools behind a new scope, under the same token guard,
@@ -1177,8 +1177,9 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     from another address is answered by a person.
 - **C-32 The order lookup.** Worker operation `order_lookup` (`POST /internal/shopify/order_lookup`),
   body `{tenantId, orderNumber, replyEmail}`, native tier only.
-  - **Off by default.** Worker variable `ORDER_REPLIES` (`on` or `off`, default `off`). Off
-    answers `off` and reads nothing; a worker without the native tier has no such route (404). The buyer email needs protected customer data Level 2, so
+  - **Off by default.** `ORDER_REPLIES` (`on` or `off`, default `off`), in the worker project and in the API project. The worker, when
+    off, answers `off` and reads nothing; a worker without the native tier has no such route (404). The API, when off, answers C-33's
+    route 404 before it charges a limit or asks the worker. Turn it on in the worker first, and off in the API first. The buyer email needs protected customer data Level 2, so
     production turns it on only after (1) Shopify has granted Level 2 to the app, (2) the listing's data
     answers and the privacy page name order replies, and (3) C-34 is built.
   - **The tenant's own store.** It loads the connection by `tenant_id`, tier `native`, toolkit `shopify` and
@@ -1191,6 +1192,10 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     name, `email`, created and cancelled time, fulfilment status and fulfilments (status and tracking). No other
     buyer's email is ever requested, and no line items, amounts, address, phone or `customer`
     object. The name is compared again on the second answer.
+  - **`not_matched` needs a complete answer.** It is said only when the first answer is whole and holds no order, or more
+    than one, with that name, or when the order was read and its email is empty or another one. A list, a row, an ID, a
+    name or an email that is missing or is not what was asked for, and an order that was renamed or gone at the
+    second read, are `unavailable`: nobody is told that a real order was not found.
   - **Compare in the worker.** The buyer email never leaves the worker: it is not in an answer, a log, an error
     or a table.
   - **Check again after Shopify answers.** The connection is read again by tenant and ID; if it is no longer
@@ -1207,41 +1212,59 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     `permission_denied` and leaves the connection row alone (unlike C-8), because the store's other reads still
     work. A denied `email` field arrives as a GraphQL error, so it is never read as an empty email.
   - **Logs.** One `order_lookup` line: tenant, connection ID, code and timing. `matched` and `not_matched` are both
-    logged as `answered`. Never the number, either address or the order.
-  - Deploy order: the workers first, then the API (C-33 calls it).
-- **C-33 The drafted reply (contract; not built yet).** `POST /v1/inbox/order-replies {contactId, orderNumber}` with an
-  `Idempotency-Key`, permission `inbox.drafts`. It runs one action, `inbox.order-reply.draft`, target the new reply.
-  - The API reads the contact's address (409 `no_email` without one), charges C-12's two buckets, asks the worker, and
-    only then opens the action's transaction. No transaction is held while Shopify answers. A retry with the
-    same key returns the first draft and asks nobody.
-  - In the transaction it locks the contact and the connection and checks that the address is still the one that was matched and the
-    connection still `active`; otherwise nothing is written. Then it writes the reply (`draft`) and its send proposal together
+    logged as `answered`, and a lookup that our own database broke as `failed`, a warning (the caller gets an error).
+    Never the number, either address or the order.
+  - Deploy order: the workers first, then the API (C-33 calls it). The dashboard comes before the switch is turned on in the API: one
+    from before `addressLocked` (C-33) cannot read a thread that has it.
+- **C-33 The drafted reply.** `POST /v1/inbox/order-replies {contactId, orderNumber}` with an
+  `Idempotency-Key`, permission `inbox.drafts`. It runs one action, `inbox.order-reply.draft`, target the new reply, and
+  answers 201 `{actionId, result: {replyId, approvalId, matched, connectionId, orderId}}` (the last two null when not matched). Members only: no
+  automation token has a scope for it, and it can never be a proposal (`approvals.md` A-5).
+  - The API checks that it is switched on (404, C-32), reads the contact's address (409 `no_email` without one) and the plan (409 `plan_read_only`, PL-8), charges
+    C-12's two buckets, asks the worker, and only then opens the action's transaction. No transaction is held while Shopify answers. A retry with the
+    same key returns the first draft and asks nobody; the same key for another order is refused.
+  - **When the store cannot be read** nothing is written. `off`, and an API without the native tier: 404. `not_connected`: 409
+    `store_not_connected`. `needs_reconnect`: 409 `store_needs_reconnect`. `permission_denied`: 409 `order_access_denied`.
+    `rate_limited`, or a full bucket: 429. `busy` or `unavailable`, or a worker that does not answer: 503.
+  - In the transaction, for a matched order, it locks the connection and requires it to be `active` (409
+    `store_not_connected`). Then it locks the contact and checks that the address is still the one the worker compared
+    (409 `concurrent_update`). Otherwise nothing is written. Then it writes the reply (`draft`) and its send proposal together
     (`approvals.md` A-16), bound to that address. It never sends: an owner approves it like any other
     reply (`inbox-home.md` I-6).
   - The text is a fixed template on the server. No model writes it, and nothing the customer wrote is
     repeated in it. The subject is `About your order` in both cases, because approval summaries show subjects.
-    - Matched: the order's name and date, its progress in plain words, and each shipment's status, carrier,
-      tracking number and link.
+    - Matched: the order's name and date (in the business's time zone), its progress in plain words, and each shipment's
+      status, carrier, tracking number and link. Beside shipments, the order's progress is told only as far as it is about
+      the rest of the order ("Part of it has not shipped yet"): Shopify calls an order fulfilled as soon as a label is made, and
+      "it has shipped" above "being prepared" would be two answers. When a shipment has more than one parcel, each stands apart under
+      its own number ("Parcel 2:"), so no link reads as the one of the number above it. A cancelled order says so in place of its progress.
+      A status that we do not know is said to be not available. The text stays within a reply's 5000 characters: a shipment
+      that does not fit is left out whole. When one was left out, or the lookup answered `truncated`, the text says that there may be more.
     - Not matched: "We could not match that order number to this email address, so we cannot share any order
       details here. Please check the number in your order confirmation, and write to us from the email address
       you used to place the order." It never says whether an order exists.
-  - **The address lock.** A matched draft may go to the matched address and no other, for good. A changed contact address
-    is refused (409 `order_reply_address`) at the proposal, at the approval and at the send, and the
-    re-proposal and re-draft of A-16 never apply to it. The way forward is a new lookup.
+  - **The address lock.** A matched draft may go to the matched address and no other, for good. The draft's first proposal
+    has an ID that the server derives from the reply, and its stored `destination` is that address; no caller can choose an
+    approval ID, and a stored payload never changes (A-4). While the contact's address is another one or none, a proposal,
+    an approval (from the Inbox or by its ID) and a send are refused (409 `order_reply_address`) and write nothing. The new
+    proposal and the new draft that A-16 makes for a changed address never happen for it. The way forward is a new lookup.
+    A reply that is no longer a draft, or that another owner approved, says that first. An unmatched draft names no order
+    and keeps A-16 as it is. A thread marks a matched draft with `addressLocked: true` (`inbox-home.md` I-3): when delivery stopped it
+    because the address changed, the Inbox says that the order must be looked up again and does not offer "Draft again". For a customer without an address it
+    asks for the address the order was placed from, not for any address.
   - The action's payload, result and event hold IDs, the number that was asked for and the outcome, never the text.
   - A drafted order reply is a reply like any other once it exists: whoever can read the thread can read it, an
     `inbox:read` token included (`hub-access.md` H-2).
-  - Three rules in other files say otherwise today: `approvals.md` A-16 (a new proposal and a new draft for a changed
-    address), `inbox-home.md` I-6 and `delivery.md` D-6 (the send uses the contact's current address). The change
-    that builds C-33 revises them in the same pull request, before any order reply can exist.
-- **C-34 Order data the hub keeps, and erasing it (contract; not built yet).** Once C-33 is built, the hub holds data
+  - There is no button for it in the dashboard yet. The Inbox shows, approves and discards such a draft like any other.
+- **C-34 Order data the hub keeps, and erasing it (contract; not built yet).** The hub holds data
   from a matched order in these places and no other. A test proves the list: it takes a matched reply through draft,
-  approval, send, resume and discard, and looks for the text and the IDs in every table that has a `tenant_id`.
+  approval, a second proposal, send, resume and discard, and looks for the text and the IDs in every table that has a `tenant_id`.
   - The reply's subject and text (`inbox_replies`).
   - The draft action: the number asked for, Shopify's order ID and our connection ID.
-  - Copies of the text that every reply makes today: the results of the actions `approval.approve`, `approval.reject`,
-    `approval.revoke`, `inbox.reply.send`, `inbox.reply.resume` and `inbox.reply.discard`, the outbox events of the last
-    two and of the send, and the delivery row (`subject`, `body`, `request`).
+  - Copies of the text that every reply makes today: the results of the actions `approval.request` (a proposal made again
+    after one expired or was withdrawn), `approval.approve`, `approval.reject`, `approval.revoke`, `inbox.reply.send`,
+    `inbox.reply.resume` and `inbox.reply.discard`, the outbox events of the last two and of the send, and the delivery row
+    (`subject`, `body`, `request`).
   - An unmatched draft holds nothing from an order. Its action keeps the number the customer quoted, which is the
     customer's own message to the business and says nothing about whether the order exists.
   - `customers/redact`: for each ID in `orders_to_redact`, every reply drafted from that order for that store is erased
@@ -1284,7 +1307,11 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
 - A member could tell an unknown number from another buyer's order in two ways: the two answers take different time (one
   Shopify read or two), and a second read that fails is reported as a failure, not as `not_matched`. They learn that the
   number exists and nothing else. A customer cannot: they see only what an owner later approves.
-- Staff with `inbox.drafts` can ask about an order whose buyer is one of the business's own contacts and read the draft.
+- Staff with `inbox.drafts` can ask about an order whose buyer is one of the business's own contacts and read the draft. So can
+  whoever holds an `inbox:read` token, once it is drafted.
+- An approver sees the bound address and the text. The dashboard does not mark the draft as an order reply until delivery stops it.
+- The address lock and the erasure (C-34) cover the drafted reply. Words that a member copies out of it into another
+  reply are an ordinary reply: only the owner who approves that one checks where it goes.
 
 ## Known limits (revision 2)
 
@@ -1363,6 +1390,6 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
   `CONNECTIONS_CRON_SCHEDULE`.
 - API project: `CONNECTIONS_WORKER_URL`, `CONNECTIONS_ENV`, `CONNECTIONS_INTERNAL_SECRET`,
   `CONNECTIONS_INTERNAL_PREVIOUS_SECRET` (optional), `CONNECTIONS_STATE_SECRET`,
-  `CONNECTIONS_STATE_PREVIOUS_SECRET` (optional), `CONNECTIONS_RETURN_URL`. The four secrets,
+  `CONNECTIONS_STATE_PREVIOUS_SECRET` (optional), `CONNECTIONS_RETURN_URL`, `ORDER_REPLIES` (optional, C-32). The four secrets,
   previous ones included, must all differ; the API refuses to start otherwise.
 - Dashboard project: nothing new beyond its existing API address.

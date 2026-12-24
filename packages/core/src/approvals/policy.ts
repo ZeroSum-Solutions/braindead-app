@@ -15,7 +15,7 @@ export const NEVER_APPROVED_ACTIONS: ReadonlySet<string> = new Set([
   "catalog.intake.upload", "media.asset.upload", "media.variant.generate", "media.variant.stage", "media.variant.fail",
   "media.variant.reject", "tenant.template.apply", C.OUTREACH_CAMPAIGN_CREATE_ACTION, C.OUTREACH_PROSPECTS_IMPORT_ACTION,
   C.OUTREACH_CAMPAIGN_PAUSE_ACTION, C.OUTREACH_PROSPECT_STOP_ACTION, C.OUTREACH_MAILBOX_CONNECT_ACTION,
-  C.OUTREACH_MAILBOX_DISCONNECT_ACTION,
+  C.OUTREACH_MAILBOX_DISCONNECT_ACTION, C.ORDER_REPLY_DRAFT_ACTION,
 ]);
 export const cannotBeApproved = (t: string) => isApprovalAction(t) || isSiteAction(t) || NEVER_APPROVED_ACTIONS.has(t);
 export function approvalPolicy(
