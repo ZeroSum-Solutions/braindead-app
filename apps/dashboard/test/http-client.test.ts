@@ -1,5 +1,6 @@
 // HTTP client core, proxy, intake, booking actions (B-29, B-37..39, BC-3..6), stage editor (C-32), plan read (PL-26/27).
 import { describe, expect, it } from "vitest";
+import { briefingLine, type HomeBriefing } from "@zs/contracts";
 import { ApiError, isDealChanged, isReplyConflict, isSlotTaken, isStaleRevision } from "../src/lib/api/errors";
 import { weekStripQuery } from "../src/components/home/home-model";
 import { createHttpClient, MAX_PAGES } from "../src/lib/api/http-client";
@@ -279,6 +280,20 @@ describe("http client: inbox (I-8), home (H-1), deal details (H-3), and reads pa
       ["GET", "/api/v1/home/results?zone=America%2FNew_York&weekStart=monday"], ["GET", "/api/v1/home/results?zone=UTC&weekStart=sunday"],
       ["POST", `/api/v1/crm/deals/${DEAL_ID}/details`, { body: { expectedRevision: 3, value, leadSource: "website" } }],
       ["POST", `/api/v1/crm/deals/${DEAL_ID}/details`, { body: { expectedRevision: 3, value: null, leadSource: null } }]]);
+  });
+
+  it("reads the briefing in a zone, refuses a line whose text and count differ, and opens it by its asOf (H-9..H-11)", async () => {
+    const briefing: HomeBriefing = { asOf: "2026-10-20T13:00:00.000Z", zone: NY, since: "2026-10-19T13:00:00.000Z", opened: false,
+      lines: [briefingLine("approvals", 3)], setup: null };
+    const wrong = { ...briefing, lines: [{ ...briefing.lines[0]!, count: 4 }] };
+    const openedAs = { openedAt: briefing.asOf, since: briefing.since };
+    const { api, calls } = httpClient([json(200, briefing), json(200, wrong), json(201, act(openedAs))]);
+    expect(await api.getBriefing(NY)).toEqual(briefing);
+    await rej(api.getBriefing(NY), INVALID);
+    expect(await api.openBriefing({ asOf: briefing.asOf }, ikey(1))).toEqual(openedAs);
+    expectCalls(calls, [["GET", "/api/v1/home/briefing?zone=America%2FNew_York", { cache: "no-store" }],
+      ["GET", "/api/v1/home/briefing?zone=America%2FNew_York"],
+      ["POST", "/api/v1/home/briefing/open", { key: ikey(1).idempotencyKey, body: { asOf: briefing.asOf } }]]);
   });
 
   it("explains an order reply that cannot go to the customer's new address, and each reason a store cannot be asked (C-33)", async () => {

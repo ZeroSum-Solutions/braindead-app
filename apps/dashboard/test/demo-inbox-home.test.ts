@@ -1,6 +1,6 @@
 // Demo Inbox, Home results, and deal details (inbox-home.md).
 import { describe, expect, it } from "vitest";
-import { homeResultsSchema, replyRecordSchema, threadDetailSchema, threadPageSchema } from "@zs/contracts";
+import { homeBriefingSchema, homeResultsSchema, replyRecordSchema, threadDetailSchema, threadPageSchema } from "@zs/contracts";
 import { isDealChanged } from "../src/lib/api/errors";
 import { DEMO_BUSINESS_SUBJECT, DEMO_PIPELINE, REPAIR_ID, STAGE_IDS } from "../src/lib/api/demo/seed";
 import { type DemoWithClock, expectFail, expectFails, failure, FB, makeDemo, mkKeys, NF, NY } from "./fixture-kit";
@@ -78,6 +78,26 @@ describe("demo adapter: inbox, home results, and deal details", () => {
     await api.linkIntakeItem({ itemId: item.id, contactId: item.matchedContactIds[0]! }, key());
     await expectFail(api.getThread(vis.id), NF);
     expect([await hasClasp(), (await thread(api, "Marguerite Okafor")).needsReply]).toEqual([true, true]);
+  });
+
+  it("counts the briefing from the same data, and starts the next one where the last was opened (H-9, H-10)", async () => {
+    const api = adapter(), read = async () => homeBriefingSchema.parse(await api.getBriefing(NY));
+    const counts = async () => Object.fromEntries((await read()).lines.map((l) => [l.kind, l.count]));
+    const first = await read(), threads = (await api.listThreads({ limit: 100 })).items;
+    expect(first).toMatchObject({ asOf: NOW.toISOString(), since: "2026-10-17T13:00:00.000Z", opened: false, setup: null });
+    expect(await counts()).toMatchObject({ approvals: (await api.countApprovals()).pending,
+      threads: threads.filter((t) => t.needsReply || t.needsReview).length });
+    expect(await api.openBriefing({ asOf: first.asOf }, key())).toEqual({ openedAt: first.asOf, since: first.since });
+    api.advance(60_000);
+    const before = (await counts()).new_leads ?? 0;
+    await api.createOrFindContact({ displayName: "Lior Benzaquen", email: "lior@example.com", phone: null }, key());
+    expect([await counts(), (await read()).opened, (await read()).since]).toMatchObject([{ new_leads: before + 1 }, true, first.since]);
+    api.advance(4 * 3_600_000);
+    expect([await counts(), (await read()).opened, (await read()).since]).toMatchObject([{ new_leads: 1 }, false, first.asOf]);
+    api.actAs("staff");
+    expect([await counts(), (await read()).since]).toEqual([expect.not.objectContaining({ approvals: expect.anything() }),
+      "2026-10-17T17:01:00.000Z"]);
+    await expectFail(api.getBriefing("Mars/Olympus"), { kind: "validation" });
   });
 
   it("computes home results and updates deal details/wonAt/revenue with validation", async () => {
