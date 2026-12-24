@@ -1,5 +1,6 @@
 import { shopifyClaimStartResponseSchema, shopifyClaimStatusResponseSchema, type ShopifyClaimView } from "@zs/contracts";
 import { z } from "zod";
+import { openedForHeader } from "./opened-for";
 
 const BASE = "/api/v1/shopify/claims";
 const reasonSchema = z.object({ error: z.object({ details: z.object({ reason: z.string().max(64) }).partial().optional() }) });
@@ -9,7 +10,8 @@ export class ClaimsUnavailable extends Error { constructor(readonly status: numb
 async function send(method: "GET" | "POST" | "DELETE", path: string, signal?: AbortSignal) {
   const res = await fetch(path, {
     method, credentials: "same-origin", cache: "no-store",
-    ...(method === "POST" ? { headers: { "Content-Type": "application/json" }, body: "{}" } : {}),
+    headers: { ...openedForHeader(), ...(method === "POST" ? { "Content-Type": "application/json" } : {}) },
+    ...(method === "POST" ? { body: "{}" } : {}),
     ...(signal ? { signal } : {}),
   });
   return { status: res.status, body: await res.json().catch(() => null) as unknown };

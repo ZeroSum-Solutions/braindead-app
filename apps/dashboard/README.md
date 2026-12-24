@@ -228,6 +228,12 @@ browser sent the old pilot cookie; 403 `no_access` when the person is not a memb
 clears the query cache and shows the signed-out screen (in live mode, "Sign out" only once
 `/api/sign-out` answers 2xx; until then a "Signing out" screen says so and offers Try again). API reads use `cache: "no-store"`.
 
+All tabs share the sign-in cookies, so when another tab signs in as someone else, this one stops: it drops what it holds and
+shows "This tab has stopped" with a link to the new sign-in. A tab looks when another one opens (`BroadcastChannel`) and each
+time the person comes back to it (`watchSession` in `src/lib/session.tsx`). Until it has looked, the proxy guards it: every
+request says whom the tab was opened for (`X-ZS-Opened-For`, `src/lib/opened-for.ts`), and `requireLiveSession` answers 401
+with the reason `other_sign_in` when that is not who is signed in. Nothing reaches the API, and the tab stops.
+
 Writes: the client never makes up an `Idempotency-Key`; every write method requires one
 and throws without it. Every write path (booking, contact, deal move) gets it from
 `useIntentKey()` (`src/lib/intent-key.ts`). The key belongs to the full request body (for

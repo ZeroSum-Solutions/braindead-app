@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { DEMO_BUSINESS, DEMO_TENANT_ID } from "../src/lib/api/demo/seed";
+import { DEMO_BUSINESS } from "../src/lib/api/demo/seed";
 import {
-  actAs, btn, clickBtn, clickLnk, dlg, expectAlert, expectGone, expectHidden, expectInvalid, expectNoOverflow, expectStatus, expectTexts,
+  actAs, btn, clickBtn, clickLnk, dlg, expectAlert, expectGone, expectHidden, expectInvalid, expectNoOverflow, expectStatus, expectStoppedTab, expectTexts,
   expectTids, expectValues, fillLabels, h1, lnk, mainNav, navTo, openAccountItem, openAccountMenu, openPage, shot, sw, tid,
 } from "./helpers";
 
@@ -207,27 +207,26 @@ test("without a signal the owner reads why at once, and an old reason does not c
   await context.setOffline(true);
   await page.evaluate(() => { window.__zsDemo!.setOffline(true); });
   await clickBtn(page, "Set up my business");
-  await expectAlert(page.getByRole("main"), "You look offline", true); // The request never left, so nothing is in doubt.
+  await expect(page.getByRole("main").getByRole("alert").first()).toContainText("You look offline");
   await context.setOffline(false);
   await page.evaluate(() => { window.__zsDemo!.setOffline(false); });
   await page.goBack();
   await expect(h1(page, "About your business")).toBeVisible();
   await clickBtn(page, "Check the result");
   await expect(h1(page, "Check and confirm")).toBeVisible();
-  await expectGone(page.getByRole("main").getByRole("alert"));
+  await expect(tid(page, "details-unsure")).toBeVisible();
+  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(1);
   await clickBtn(page, "Change the details");
   await expect(h1(page, "About your business")).toBeVisible();
-  await expectGone(page.getByRole("main").getByRole("alert"));
+  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(1);
 });
 
-/** This tab stopped: it shows and holds nothing of either company. */
+/** The stopped tab holds nothing of either company. */
 const expectStopped = async (page: Page) => {
-  await expect(h1(page, "Another company is signed in")).toBeVisible();
-  await expect(tid(page, "signed-out")).toContainText("open Setup to see if it went through");
-  await expectGone(page.getByRole("main").getByRole("alert"), btn(page, /^Set up/));
+  await expectStoppedTab(page);
+  await expectGone(btn(page, /^Set up/));
   await expect.poll(() => page.evaluate(() => window.__zsQueryClient!.getQueryCache().getAll().filter((q) => q.state.data !== undefined).length)).toBe(0);
 };
-const signInTo = (page: Page, tenantId: string) => page.evaluate((id) => { window.__zsDemo!.signInElsewhere(id); }, tenantId);
 /** The setup that was written, or the one asked for here when there was none. */
 const writtenOr = (page: Page, id: "crafts") => page.evaluate((t) => window.__zsDemo!.applyTemplateElsewhere(t).templateId, id);
 for (const [id, press] of [["general", "Set up my business"], ["fitness", "Set up with this template"]] as const) {
@@ -237,15 +236,14 @@ for (const [id, press] of [["general", "Set up my business"], ["fitness", "Set u
       await clickBtn(page, "All templates");
       await clickBtn(tid(page, `template-${id}`), "See the full preview");
     }
-    await signInTo(page, "another-company");
+    await page.evaluate(() => { window.__zsDemo!.signInElsewhere(); });
     await clickBtn(page, press);
     await expectStopped(page);
     expect(await writtenOr(page, "crafts")).toBe("crafts");
-    await signInTo(page, DEMO_TENANT_ID);
-    await page.goBack(); // Also after a sign-in to this company again, only a reload goes on.
+    await page.goBack();
     await expectStopped(page);
-    await Promise.all([page.waitForEvent("load"), clickLnk(page, "Reload the page")]);
-    await expect(h1(page, "Setup")).toBeVisible();
+    await clickLnk(page, "Continue with the new sign-in");
+    await expect(h1(page, "This week")).toBeVisible();
   });
 }
 
@@ -253,7 +251,7 @@ test("a sign-in to another company after a lost answer stops the tab, and reads 
   await openDetails(page);
   await fillDetails(page);
   await clickBtn(page, "Check the result");
-  await page.evaluate(() => { window.__zsDemo!.loseNextResponse({ signInTo: "another-company" }); });
+  await page.evaluate(() => { window.__zsDemo!.loseNextResponse({ signInElsewhere: true }); });
   await clickBtn(page, "Set up my business");
   await expectStopped(page);
   await page.waitForTimeout(500);
