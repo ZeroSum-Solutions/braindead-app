@@ -24,6 +24,7 @@ export {
   senderAddress, type InboundEmailEvent, type RecipientRouting, type RoutedRecipient,
 } from "./inbound-email/routing.js";
 export { homeResults } from "./reads/home.js";
+export { briefingHandlers } from "./home/briefing.js";
 export { firstInstantAtOrAfter, weekRanges } from "./home/week.js";
 export {
   intakeHandlers, linkIntakeItem, rejectIntakeItem, requestPublicBooking, signBookingKey, verifyBookingKey,

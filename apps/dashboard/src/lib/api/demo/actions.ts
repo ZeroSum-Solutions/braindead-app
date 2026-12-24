@@ -26,11 +26,13 @@ const SEED: [string, string, Actor, C.ActionLogEntry["target"]["type"], string, 
   [id(8), "transcription.complete", TRANSCRIPTION, "transcription_job", rec(8), "completed", 4320],
 ];
 
-export function createDemoActions(options: { clock?: S.DemoClock; latencyMs?: number } = {}) {
-  const start = S.clockOf(options.clock).now().getTime(), wait = S.createWait(options.latencyMs ?? 0);
-  const all = SEED.map(([aid, actionType, actor, type, tid, outcome, mins, approval]) => C.actionLogEntrySchema.parse({
+export const demoActionLog = (start: number) =>
+  SEED.map(([aid, actionType, actor, type, tid, outcome, mins, approval]) => C.actionLogEntrySchema.parse({
     id: aid, actionType, actor, target: { type, id: tid }, approval: approval ?? null, outcome, createdAt: S.isoAt(start, -mins * S.MIN_MS),
   }));
+
+export function createDemoActions(options: { clock?: S.DemoClock; latencyMs?: number } = {}) {
+  const all = demoActionLog(S.clockOf(options.clock).now().getTime()), wait = S.createWait(options.latencyMs ?? 0);
   const badCursor = () => new ApiError("validation", "That page of the log is no longer available.", 400, "ValidationFailed");
   return {
     listActions: async (q: { cursor?: string | undefined; limit?: number | undefined } = {}) => {

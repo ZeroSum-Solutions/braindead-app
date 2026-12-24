@@ -124,6 +124,10 @@ export async function listThreads(
   const scanned = pageWithCursor(rows, query, "inbox.recent");
   return { ...scanned, items: await summaries(tx, tenantId, scanned.items) };
 }
+/** H-9: every thread that needs a reply or a review, received email included, so for member sessions only. */
+export const countWaitingThreads = async (tx: Transaction, tenantId: string): Promise<number> =>
+  (await qFirst<{ n: number }>(tx, `SELECT count(*)::int AS n FROM (${threads("$2", "$3", true)}) t WHERE needs_reply OR needs_review`,
+    [tenantId, null, null]))!.n;
 interface RequestRow extends JoinedBookingCols {
   id: string; created_at: Date; channel: IntakeChannel; status: IntakeStatus; submitted_name: string; notes: string | null;
 }

@@ -13,11 +13,12 @@ const startExportHandler = actionHandler(
     return t.id === t.tenantId && await tenantVisible(tx, t.tenantId) ? { tenantId: t.tenantId, type: C.EXPORT_TARGET, id: t.id } : null;
   },
   C.startExportCommandSchema,
-  async ({ tx, binding, now }) => {
+  async ({ tx, binding, clock }) => {
     // EX-5: checked here too, so no other principal or permissive dispatch can start one.
     await requireMember(tx, binding.tenantId, binding.actorId, "export");
-    // EX-8: the last lock of the transaction, so the count sees every earlier start.
+    // EX-8: the last lock of the transaction, so the count sees every earlier start; the clock is read after the wait.
     await lockKey(tx, `tenant-export:${binding.tenantId}`);
+    const now = clock();
     const used = await countRows(tx, "SELECT count(*) AS n FROM actions WHERE tenant_id=$1 AND action_type=$2 AND created_at>$3",
       [binding.tenantId, C.EXPORT_START_ACTION, new Date(now.getTime() - DAY_MS)]);
     if (used >= C.EXPORT_DAILY_LIMIT) throw new C.Conflict("The daily export limit is reached", { reason: "export_limit" });

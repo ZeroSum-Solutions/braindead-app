@@ -27,6 +27,7 @@ import { suppressionHandlers } from "../delivery/suppression.js";
 import { documentIntakeHandlers } from "../document-intake/handlers.js";
 import { enrichmentHandlers } from "../enrichment/handlers.js";
 import { exportHandlers } from "../export/handlers.js";
+import { briefingHandlers, homeBriefing } from "../home/briefing.js";
 import * as img from "../images/handlers.js";
 import { pngIsComplete, readImageInfo, sizeAllowed } from "../images/png.js";
 import { sha256Hex } from "../images/port.js";
@@ -103,7 +104,7 @@ const dispatch = createDispatcher({
   ...browserHandlers, ...businessHandlers, ...enrichmentHandlers, ...outreachHandlers, ...transcriptionHandlers,
   ...img.imageHandlers, ...documentIntakeHandlers, ...setup.setupHandlers,
   ...agents.agentTaskHandlers, ...agents.agentStopHandlers, ...alerts.alertHandlers,
-  ...exportHandlers,
+  ...exportHandlers, ...briefingHandlers,
 });
 const permMap = (entries: ReadonlyArray<readonly [C.Permission, readonly string[]]>) =>
   Object.fromEntries(entries.flatMap(([p, list]) => list.map((a) => [a, p] as const))) as Record<string, C.Permission>;
@@ -113,7 +114,8 @@ export const ACTION_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object
     ["calendar", ["booking.create", "booking.cancel", "booking.outcome.set", "booking.contact.link", "booking.contact.unlink"]],
     ["customers", ["crm.contact.create-or-find", "crm.deal.create", "crm.deal.move-stage", "crm.deal.set-details", "crm.stage.create",
       "crm.stage.rename", "crm.stage.reorder", "crm.stage.archive", "crm.stage.restore", "contact.enrichment.block"]],
-    ["inbox.drafts", ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", C.ORDER_REPLY_DRAFT_ACTION]],
+    ["inbox.drafts", ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", C.ORDER_REPLY_DRAFT_ACTION,
+      C.BRIEFING_OPEN_ACTION]],
     ["approve", ["inbox.reply.resume", "inbox.reply.rebind", "approval.approve", "approval.reject"]],
     ["intake", ["intake.item.link", "intake.item.reject"]],
     ["members", ["member.invite", "member.change-role", "member.remove"]],
@@ -233,7 +235,7 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
   /** Reads the clock once the transaction runs: what expired while it waited for a connection counts as expired. */
   const readAt = <T>(p: C.Permission | null, work: (tx: Transaction, now: Date, a: mem.MemberAccess) => Promise<T>) =>
     read(p, (tx, a) => work(tx, nowDate(), a));
-  const readSnap = async <T>(p: C.Permission | null, work: (tx: Transaction) => Promise<T>): Promise<T> => {
+  const readSnap = async <T>(p: C.Permission | null, work: (tx: Transaction, a: mem.MemberAccess) => Promise<T>): Promise<T> => {
     for (let i = 1; ; i += 1) {
       try { return await read(p, work, { isolation: "repeatable read" }); }
       catch (err) { if (i >= 3 || pgErrCode(err) !== "40001") throw err; }
@@ -345,6 +347,8 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
   const sends = createSendRebind({ tenantId, run, runApproved, read });
   const agentAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.followUpStatusOutputSchema);
   const decideSend = (a: string) => ct(a, "agent_send", "messageId", "message ID", C.decideHeldSendRequestSchema, C.heldSendOutputSchema);
+  const openBriefing = ct(C.BRIEFING_OPEN_ACTION, C.BRIEFING_TARGET, "asOf", "tenant ID", C.openBriefingRequestSchema, C.openBriefingOutputSchema,
+    (_id, r) => r);
   const kindAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.agentKindStatusOutputSchema, true);
   return {
     principal: { tenantId, actorId } as Principal,
@@ -385,6 +389,12 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       const p = parseInput(C.resultsQuerySchema, q, "query"), now = readClock(deps.clock);
       return read("reports", (tx) => homeResults(tx, tenantId, p, now));
     },
+    homeBriefing: (q: unknown) => {
+      // The clock before the snapshot: what commits in between is told again by the next briefing, not lost (H-10).
+      const { zone } = parseInput(C.briefingQuerySchema, q, "query"), now = nowDate();
+      return readSnap("inbox.drafts", (tx, a) => homeBriefing(tx, tenantId, a, zone, now));
+    },
+    openBriefing: (body: unknown, key: unknown) => openBriefing(tenantId, body, key),
     getBooking: rId("calendar", "booking ID", (tx, id) => rBook.getBooking(tx, tenantId, id)),
     listBookings: rQ("calendar", C.listBookingsQuerySchema, (tx, q) => rBook.listBookings(tx, tenantId, q)),
     listContacts: rQ("customers", C.listContactsQuerySchema, (tx, q) => rCrm.listContacts(tx, tenantId, q)),

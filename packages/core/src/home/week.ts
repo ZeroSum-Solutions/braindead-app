@@ -17,3 +17,8 @@ export function weekRanges(now: number, zone: string, weekStart: WeekStart): { t
     lastWeek: { from: firstInstantAtOrAfter(zone, start - 7 * DAY_MS), to: firstInstantAtOrAfter(zone, label - 7 * DAY_MS) },
   };
 }
+/** The local day `now` is in (H-9): 23, 24 or 25 hours long. */
+export function dayRange(now: number, zone: string): Range {
+  const start = Math.floor((now + offsetAt(zone, now)) / DAY_MS) * DAY_MS;
+  return { from: firstInstantAtOrAfter(zone, start), to: firstInstantAtOrAfter(zone, start + DAY_MS) };
+}

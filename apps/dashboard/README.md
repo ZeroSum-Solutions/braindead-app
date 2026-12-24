@@ -1,7 +1,8 @@
 # @zs/dashboard
 
 The owner dashboard: a phone-first Next.js 16 PWA with six areas (Home, Inbox, Calendar,
-Customers, Site, Agents). Settings, Connections and Plan sit under the account menu.
+Customers, Site, Agents). Settings, Connections, Plan, Activity and
+"Export your data" sit under the account menu.
 
 ## Run it
 
@@ -113,7 +114,8 @@ All data goes through one typed client in `src/lib/api/`. Components use the hoo
   `apps/api`. The API checks the token, that its session is still live in Supabase Auth,
   and the person's membership and role on every request. All settings are server-only; the
   build only learns `NEXT_PUBLIC_API_MODE=live`. The proxy passes only GET, POST, PUT and DELETE
-  to `/v1/booking/*`, `/v1/crm/*`, `/v1/intake/*`, `/v1/inbox/*`, `/v1/home/*`, `/v1/agents/*`, `/v1/approvals*`, `/v1/sources*`, `/v1/sites*`, `/v1/me` and `/v1/members*`, only `Accept`,
+  to `/v1/booking/*`, `/v1/crm/*`, `/v1/intake/*`, `/v1/inbox/*`, `/v1/home/*`, `/v1/agents/*`, `/v1/approvals*`, `/v1/sources*`, `/v1/sites*`, `/v1/me` and `/v1/members*`,
+  a start and the file pages of `/v1/exports`, only `Accept`,
   `Content-Type` and `Idempotency-Key`, refuses cross-site callers and non-JSON POST and PUT bodies, and
   answers `no-store`. A POST or PUT body may be 64 KiB and must arrive within 15 seconds; it is
   read through `src/lib/server/body.ts`, which never holds more than the limit: a larger

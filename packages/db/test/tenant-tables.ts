@@ -3,7 +3,8 @@ import type { Transaction } from "../src/scoped.js";
 
 interface TenantTable { name: string; rls: boolean; forced: boolean; policy: boolean; public_grants: boolean }
 const q = (n: string) => `"${n.replaceAll('"', '""')}"`;
-export const RUNTIME_INSERTED = new Set(["inbound_emails", "agent_tasks", "agent_stops", "agent_send_holds", "alert_devices", "approval_alerts"]);
+export const RUNTIME_INSERTED = new Set(["inbound_emails", "agent_tasks", "agent_stops", "agent_send_holds", "alert_devices", "approval_alerts",
+  "home_briefings"]);
 export interface DeferredRow { readonly sql: string; readonly params: unknown[] }
 
 export async function catalogTenantTables(tx: Transaction): Promise<TenantTable[]> {
@@ -37,6 +38,7 @@ const OVER: Record<string, () => Record<string, unknown>> = {
   agent_tasks: () => ({ seat: "assistant", task_type: "inquiry_followup_run" }),
   agent_stops: () => ({ stopped: true }), agent_send_holds: () => ({ decision: null }),
   alert_devices: () => ({ endpoint: "https://fcm.googleapis.com/fixture", p256dh: "B".repeat(87), auth: "a".repeat(22) }),
+  home_briefings: () => ({ covers_from: "2026-10-17T11:00:00Z" }),
   outreach_inbound_events: () => ({ kind: "reply" }),
   inbound_emails: () => ({ provider: "resend", address_id: "fk", from_address: "fixture@example.com" }),
   document_intake_jobs: () => ({ file_sha256: "a".repeat(64), page_count: 1, status: "review",
