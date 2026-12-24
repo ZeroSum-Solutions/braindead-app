@@ -140,7 +140,9 @@ export function ApprovalsView() {
   };
 
   const busy = act.isPending ? { id: act.variables.approval.id, decision: act.variables.decision } : null;
-  const loaded = list.data?.pages.flatMap((page) => page.items) ?? [], isLinked = (a: ApprovalView) => a.id === linked.id;
+  const isLinked = (a: ApprovalView) => a.id === linked.id;
+  // The list can be older than the linked one's own answer: what is decided or out of sight shows its note, not a card.
+  const loaded = (list.data?.pages.flatMap((page) => page.items) ?? []).filter((a) => !(linked.note && isLinked(a) && !failures.has(a.id)));
   // The linked one comes first, also when it is on a page that is not loaded yet.
   const all = queueRows(linked.waiting && !loaded.some(isLinked) ? [linked.waiting, ...loaded] : loaded, failures, list.hasNextPage);
   const rows = [...all.filter((row) => isLinked(row.approval)), ...all.filter((row) => !isLinked(row.approval))];

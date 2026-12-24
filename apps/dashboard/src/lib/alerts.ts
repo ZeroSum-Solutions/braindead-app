@@ -40,8 +40,11 @@ export async function subscribeHere(publicKey: string, waitMs = 10_000): Promise
   const { endpoint, keys } = (await manager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey })).toJSON();
   return { endpoint: endpoint ?? "", keys: { p256dh: keys?.p256dh ?? "", auth: keys?.auth ?? "" } };
 }
-/** Never fails and never waits long. Once the browser dropped it, the push service refuses the next alert and our server forgets the device. */
-export const unsubscribeHere = (waitMs = 2_000): Promise<void> => Promise.race([
-  subscription().then((sub) => sub?.unsubscribe()).then(() => undefined, () => undefined),
-  new Promise<void>((done) => { setTimeout(done, waitMs); }),
+/** For a member who gets no alerts of their own: does this browser still take somebody else's? */
+export const takesAlertsHere = async (): Promise<boolean> =>
+  "Notification" in window && Notification.permission === "granted" && await subscription() !== null;
+/** Never fails and never waits long. True only when this browser holds no subscription any more. Once the browser dropped it, the push service refuses the next alert and our server forgets the device. */
+export const unsubscribeHere = (waitMs = 2_000): Promise<boolean> => Promise.race([
+  subscription().then((sub) => sub?.unsubscribe()).then(subscription).then((left) => left === null, () => false),
+  new Promise<boolean>((done) => { setTimeout(() => done(false), waitMs); }),
 ]);

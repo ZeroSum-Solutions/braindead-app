@@ -8,7 +8,7 @@ import { ApprovalsView } from "../src/components/approvals/approvals-view";
 import { linkedNote } from "../src/components/approvals/approvals-model";
 import { AlertsLine } from "../src/components/home/alerts-line";
 import { SessionGate } from "../src/components/shell/session-gate";
-import { alertsHere, subscribeHere, unsubscribeHere, type DeviceAlerts } from "../src/lib/alerts";
+import { alertsHere, subscribeHere, takesAlertsHere, unsubscribeHere, type DeviceAlerts } from "../src/lib/alerts";
 import { ApiError } from "../src/lib/api";
 import { safeNextUrl, signInHref } from "../src/lib/safe-next";
 import { requestSignOut, SessionContext } from "../src/lib/session";
@@ -60,13 +60,15 @@ describe("this browser", () => {
     const b = browser({ bound: bytes(1) });
     expect(await subscribeHere(KEY)).toEqual({ endpoint: ENDPOINT, keys: { p256dh: "p", auth: "a" } });
     expect(b.asked).toEqual([{ userVisibleOnly: true, applicationServerKey: KEY }]);
-    await unsubscribeHere(); expect(b.sub).toBeNull();
+    expect([await takesAlertsHere(), await unsubscribeHere(), b.sub, await takesAlertsHere()]).toEqual([true, true, null, false]);
+    const stuck = browser({ bound: bytes(1) }); stuck.sub!.unsubscribe = async () => { throw new Error("push service"); };
+    expect([await unsubscribeHere(), stuck.sub]).toEqual([false, stuck.sub]);
     vi.stubGlobal("navigator", { serviceWorker: { getRegistration: () => new Promise(() => undefined) } });
-    await unsubscribeHere(5);
+    expect(await unsubscribeHere(5)).toBe(false);
     vi.stubGlobal("navigator", { serviceWorker: { getRegistration: async () => { throw new Error("no worker"); } } });
-    await unsubscribeHere();
+    expect(await unsubscribeHere()).toBe(false);
     vi.stubGlobal("navigator", {});
-    await unsubscribeHere();
+    expect(await unsubscribeHere()).toBe(true);
     vi.stubGlobal("navigator", { serviceWorker: { ready: new Promise(() => undefined) } });
     await expect(subscribeHere(OTHER, 5)).rejects.toThrow(/service worker/);
   });
@@ -105,6 +107,11 @@ describe("the screens", () => {
     expectHas(home, ["Alerts are off for you on this device.", "Turn on alerts"]);
     expectHas(card, ["Somebody else who signed in here may still get theirs on it.", "Turn on alerts", "Turn off alerts"]);
   });
+  it("lets a member who does not approve turn off somebody else's, and offers nothing else", () => {
+    const [home, card] = [AlertsLine, AlertsCard].map((view) => plainText(renderScreen(h(view), { staff: true, fill: (c) => c.setQueryData(keys.othersAlerts, true) }))) as [string, string];
+    expect(home.trim()).toBe(""); expectHas(card, ["Somebody else who signed in here may still get theirs on it.", "Turn off alerts"]);
+    expectLacks(card, ["Turn on alerts", "waits for your approval"]);
+  });
   it("says nothing on Home while they are on, not known, not offered, or for staff", () => {
     const [home, card] = show("on");
     expect(home.trim()).toBe(""); expectHas(card, ["Alerts are on for this device.", "Turn off alerts"]);
@@ -130,6 +137,7 @@ describe("the link of an alert", () => {
   it("says so when it no longer waits, or is not this person's to see", () => {
     search = `approval=${uid(2)}`;
     expectHas(plainText(screen(row(2, { status: "rejected", standing: "rejected" }), [])), ["The approval you opened no longer waits: it was rejected.", "Nothing is waiting"]);
+    for (const old of [screen(new ApiError("not_found", "")), screen(row(2, { status: "rejected", standing: "rejected" }))]) expect(order(old)).toEqual([uid(1)]);
     expectHas(plainText(screen(new ApiError("not_found", ""))), ["The approval you opened is not here."]);
     expect([linkedNote("pending"), linkedNote("expired")]).toEqual([null, "The approval you opened no longer waits: it expired."]);
   });
