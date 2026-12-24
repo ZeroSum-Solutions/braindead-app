@@ -37,6 +37,8 @@ const running = (waitMs: number) => Promise.race([navigator.serviceWorker.ready,
 export async function subscribeHere(publicKey: string, waitMs = 10_000): Promise<AlertSubscription> {
   const manager = (await running(waitMs)).pushManager;
   await (await manager.getSubscription())?.unsubscribe();
+  // A browser that kept the old one would hand it out again, and the other member's alerts would go on arriving unseen.
+  if (await manager.getSubscription()) throw new Error("The browser kept its old subscription");
   const { endpoint, keys } = (await manager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey })).toJSON();
   return { endpoint: endpoint ?? "", keys: { p256dh: keys?.p256dh ?? "", auth: keys?.auth ?? "" } };
 }

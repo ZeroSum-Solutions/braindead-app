@@ -63,6 +63,8 @@ describe("this browser", () => {
     expect([await takesAlertsHere(), await unsubscribeHere(), b.sub, await takesAlertsHere()]).toEqual([true, true, null, false]);
     const stuck = browser({ bound: bytes(1) }); stuck.sub!.unsubscribe = async () => { throw new Error("push service"); };
     expect([await unsubscribeHere(), stuck.sub]).toEqual([false, stuck.sub]);
+    const kept = browser({ bound: bytes(1) }); kept.sub!.unsubscribe = async () => false;
+    await expect(subscribeHere(KEY)).rejects.toThrow(/kept its old subscription/); expect(kept.asked).toEqual([]);
     vi.stubGlobal("navigator", { serviceWorker: { getRegistration: () => new Promise(() => undefined) } });
     expect(await unsubscribeHere(5)).toBe(false);
     vi.stubGlobal("navigator", { serviceWorker: { getRegistration: async () => { throw new Error("no worker"); } } });
