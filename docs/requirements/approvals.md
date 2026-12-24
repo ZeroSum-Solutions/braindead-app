@@ -1,6 +1,6 @@
 # M3b: approval and source records
 
-Status: contract for M3b (2026-10-20), revision 12 (2026-12-24). Revision 2 (review round 1):
+Status: contract for M3b (2026-10-20), revision 15 (2026-12-24). Revision 2 (review round 1):
 A-2, A-6, A-7, A-14, F-5. Revision 3 (audit B1): F-4 limits `observedAt` to UTC years 0001
 through 9999, the range CRM consent (crm.md C-9) and booking instants also apply. Records and
 replays accept any stored UTC ISO instant, and a derived `fresh_until` or a clock outside the
@@ -19,7 +19,7 @@ Revision 10 (2026-12-24, ZSB-25): A-16's re-approve rule also covers an `approve
 ID (A-6), so a send whose address changed comes back to the queue instead of staying approved
 and unsent. A-11 says when a read takes the time.
 Revision 11 (2026-12-24, ZSB-25): A-12 says which cards of the approvals queue may offer "Approve".
-Revision 12 (2026-12-24, ZSB-38): adds A-18 to A-20, a push alert on an owner's phone when an approval waits.
+Revision 15 (2026-12-24, ZSB-38): adds A-18 to A-20, a push alert on an owner's phone when an approval waits.
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
 
 Scope: two tenant records the rest of M3 builds on.
@@ -316,7 +316,7 @@ every action type, whatever client renders it, so what a card needs comes from t
   and body, the requester and the expiry. Any other card shows the action type, the target and
   the payload (A-12).
 
-**A-18. Alert devices (revision 12).** An owner can ask for an alert on a phone when an approval waits:
+**A-18. Alert devices (revision 15).** An owner can ask for an alert on a phone when an approval waits:
 - A device is one browser's push subscription (`alert_devices`): the endpoint address its push service gave it, the two
   keys that encrypt messages to it (`p256dh`, `auth`), the member who turned alerts on and `enabled_at`. Its ID derives from
   the tenant and the endpoint, so a phone has one row in a company, and it belongs to the member who turned alerts on last.
@@ -334,7 +334,7 @@ every action type, whatever client renders it, so what a card needs comes from t
   turned on then, and `POST` answers `NotFound`.
 - A member has at most 10 devices; the oldest goes when an 11th is added. A member who is removed loses theirs.
 
-**A-19. One alert per approval (revision 12).** A worker looks for waiting approvals and sends the alerts:
+**A-19. One alert per approval (revision 15).** A worker looks for waiting approvals and sends the alerts:
 - A device gets an alert for an approval that is `pending` and unexpired, was requested at or after its `enabled_at`, and
   was requested by someone else: nobody is alerted to their own request. The device's member must hold
   `approve` at that moment, so an owner who became staff gets none.
@@ -348,7 +348,7 @@ every action type, whatever client renders it, so what a card needs comes from t
   lock screen. It is also encrypted to the device, so the push service cannot read it.
 - A push service that answers 404 or 410 has dropped the subscription, and the device is deleted.
 
-**A-20. Turning alerts on and opening one (revision 12).** Every owner client follows these:
+**A-20. Turning alerts on and opening one (revision 15).** Every owner client follows these:
 - It asks for permission only after the owner taps "Turn on alerts". A refusal changes nothing else: every screen works as
   before, and Home says that alerts are off.
 - Tapping an alert about one approval opens that approval's card, and one about several opens the queue. A signed-out
