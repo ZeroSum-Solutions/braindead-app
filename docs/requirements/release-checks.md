@@ -22,9 +22,10 @@ fake provider. It covers:
 **RC-2. Every test is named, and every guard is proven by its own tests.** `apps/api/test/release/cases.ts` names the tests and the
 guards of each case, and for each test the guards without which it must break. The checks run the case again without each guard: its
 source text is replaced while the test loads it (no file changes), or its SQL is removed in the test's own database. A guard is proven
-when exactly its own tests then break an expectation and the other tests of the case still pass. A timeout or a lost connection, an
-error from outside the tests and a run that was cut short prove nothing. A guard that moved in the source fails `pnpm -r test`:
-correct `cases.ts` in the same pull request. A new way to send, a new test or a new guard is added to `cases.ts` with it.
+when exactly its own tests then break an expectation and the other tests of the case still pass. A test that fails with any other
+error, such as its own timeout, an error from outside the tests and a run that was cut short prove nothing. A fault that the API turns
+into a wrong answer does look like a broken expectation. A guard that moved in the source fails `pnpm -r test`: correct `cases.ts` in
+the same pull request. A new way to send, a new test or a new guard is added to `cases.ts` with it.
 
 **RC-3. The release record.** `pnpm release:checks` runs the suite and the proofs against `ZS_TEST_DATABASE_URL` (about a minute) and
 writes `release-record/agent-path.json`, which git ignores. It removes the record of an earlier run first, so a run that ends early
@@ -41,18 +42,20 @@ checkout of that commit. The record goes into a new, empty folder, so that a fai
 
     run=$(gh run list --repo ZeroSum-Solutions/braindead-app --workflow ci.yml --branch main --event push \
       --commit <full commit> --status success --limit 1 --json databaseId --jq '.[0].databaseId')
-    dir=$(mktemp -d)
-    gh run download "$run" --repo ZeroSum-Solutions/braindead-app --name release-record-<full commit> --dir "$dir"
-    pnpm release:checks read "$dir/agent-path.json" <full commit>
+    test -n "$run" && dir=$(mktemp -d) &&
+      gh run download "$run" --repo ZeroSum-Solutions/braindead-app --name release-record-<full commit> --dir "$dir" &&
+      pnpm release:checks read "$dir/agent-path.json" <full commit>
 
-The run ID matters: a pull request can upload an artifact of any name, and only the run of `main` counts. `read` works the verdict out
+The run ID matters: a pull request can upload an artifact of any name, and only the run of `main` counts. Without a run ID `gh` would
+take that artifact from any run, so the steps stop when there is no green run of `main`. `read` works the verdict out
 again from the runs in the record and does not trust the number that the record states. It refuses a record of another commit, of
 uncommitted files, of a failed suite, with a critical failure, or whose tests and guards are not those of the checkout. When there is
 no such artifact, `pnpm release:checks` on a clean checkout of the commit makes the record again. The promotion copies the record's
 result into `docs/gates/stage-0.md`.
 
 A green record of format 1, from a commit before revision 2, says only that these tests ran and passed. It does not prove on its own
-that a release is safe, and `read` refuses it.
+that a release is safe. Do not promote such a commit on its record: the `read` of its own checkout still accepts format 1, and only
+the `read` of this revision refuses it.
 
 **RC-5. What the record does not prove.** It uses a fake model and fake providers on a local database. A real provider, the hosted
 database, the phone screens and the preview run of a person who did not build the product are checked in ZSB-33.
