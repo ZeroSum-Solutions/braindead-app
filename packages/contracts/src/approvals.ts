@@ -36,7 +36,7 @@ export const approvalSendSchema = obj({
   destination: z.string().nullable(), subject: z.string().nullable(), body: z.string(),
 });
 /** A-17: the customer an approval concerns: whom a send goes to, or the contact the action targets. */
-export const approvalContactSchema = obj({ id: idSchema, displayName: z.string().nullable() });
+const approvalContactSchema = obj({ id: idSchema, displayName: z.string().nullable() }).nullable();
 export const approvalRecordSchema = obj({
   id: idSchema, tenantId: idSchema, actionType: z.string(), target: targetSchema, payload: jsonValueSchema,
   summary: z.string(), status: approvalStatusSchema, standing: approvalStandingSchema,
@@ -44,11 +44,14 @@ export const approvalRecordSchema = obj({
   decidedBy: idSchema.nullable(), decidedAt: instantSchema.nullable(), decisionNote: z.string().nullable(),
   revokedBy: idSchema.nullable(), revokedAt: instantSchema.nullable(), revokeNote: z.string().nullable(),
   executedActionId: idSchema.nullable(), send: approvalSendSchema.nullable().default(null),
-  // A-17: filled by the A-11 reads only. An action result is kept for good, so it carries null instead of names.
-  contact: approvalContactSchema.nullable().default(null), requester: approvalRequesterSchema.nullable().default(null),
+  // On the A-11 reads only: an action result is stored for good, so it leaves these names out.
+  contact: approvalContactSchema.optional(), requester: approvalRequesterSchema.optional(),
 });
 export type ApprovalRecord = z.infer<typeof approvalRecordSchema>;
 export const approvalOutputSchema = actionOutSchema(approvalRecordSchema);
+/** A-11, A-17: an approval as the reads answer it. */
+export const approvalViewSchema = approvalRecordSchema.extend({ contact: approvalContactSchema, requester: approvalRequesterSchema });
+export type ApprovalView = z.infer<typeof approvalViewSchema>;
 export const requestApprovalRequestSchema = obj({
   action: proposedActionSchema, summary: noteSchema, expiresInMinutes: expiresInMinutesSchema.default(APPROVAL_DEFAULT_MINUTES),
 });
@@ -58,7 +61,7 @@ export type ApproveApprovalResponse = z.infer<typeof approveApprovalResponseSche
 /** A-11: `pending` lists only what can still be decided, so not an expired request; any other value is the stored status. */
 export const listApprovalsQuerySchema = pageQuerySchema.extend({ status: approvalStatusSchema.optional() });
 export type ListApprovalsQuery = z.infer<typeof listApprovalsQuerySchema>;
-export const approvalPageSchema = pageSchema(approvalRecordSchema);
+export const approvalPageSchema = pageSchema(approvalViewSchema);
 /** A-17: how many approvals the caller's `status=pending` list holds. */
 export const approvalSummarySchema = obj({ pending: nonnegInt });
 export type ApprovalSummary = z.infer<typeof approvalSummarySchema>;

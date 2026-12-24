@@ -1,6 +1,6 @@
 // approvals.md A-11, A-17: the approvals queue reads under zs_runtime.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { ApprovalRecord, ListApprovalsQuery } from "@zs/contracts";
+import type { ApprovalView, ListApprovalsQuery } from "@zs/contracts";
 import { agentActorId, derivedId } from "../src/index.js";
 import { DAY, HOUR, expectErr, openTwoTenant, uid } from "./edge-helpers.js";
 
@@ -18,7 +18,7 @@ const put = async (r: Row = {}) => {
 const decide = (id: string, status: "approved" | "rejected") => env.exec(
   "UPDATE approvals SET status=$2,decided_by=$3,decided_at=$4 WHERE id=$1", [id, status, m.owner.userId, AT]);
 const list = (s = m.o(), q: Partial<ListApprovalsQuery> = {}) => s.listApprovals({ status: "pending", ...q });
-const ids = (p: { items: ApprovalRecord[] }) => p.items.map((i) => i.id);
+const ids = (p: { items: ApprovalView[] }) => p.items.map((i) => i.id);
 const find = async (id: string, s = m.o()) => (await list(s, { limit: 100 })).items.find((i) => i.id === id);
 const contact = async (email: string, displayName = "Mara Quill") =>
   (await m.o().upsertContact({ displayName, email }, uid())).result.contact.id;
@@ -112,11 +112,11 @@ describe("what a card needs (A-12, A-16, A-17)", () => {
     expect(await find(id)).toMatchObject({ contact: null, requester: { kind: "person", memberId: null, role: null, email: null } });
   });
 
-  it("keeps names out of the action results that are stored for good", async () => {
+  it("leaves the contact and the requester out of an action result, which is stored for good", async () => {
     const target = { type: "contact", id: await contact("ada@example.com", "Ada Private") };
     const action = { actionType: "booking.create", target, payload: {} };
     const made = await m.s().requestApproval({ action, summary: "Book" }, uid()), no = await m.o().rejectApproval(made.result.id, {}, uid());
-    expect([made, no].map((r) => [r.result.contact, r.result.requester])).toEqual([[null, null], [null, null]]);
+    for (const { result } of [made, no]) for (const key of ["contact", "requester"]) expect(result).not.toHaveProperty(key);
     const stored = JSON.stringify(await env.rows("SELECT result FROM actions WHERE target->>'id'=$1", [made.result.id]));
     expect(stored).toContain(made.result.id);
     for (const secret of ["Ada Private", await emailOf(m.staff.memberId)]) expect(stored).not.toContain(secret);

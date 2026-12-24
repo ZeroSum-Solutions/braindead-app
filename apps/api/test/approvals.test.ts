@@ -107,7 +107,6 @@ describe("approval and source routes", () => {
     const m = await signedInMember(h.database, h.fixture, h.a.tenantId, "staff"), c = api(h.app, m.token);
     const count = async (who = c) => approvalSummarySchema.parse((await who.get("/v1/approvals/summary")).body).pending;
     const [before, live, dead] = [await count(api(h.app, h.a.token)), await requested(c), [await requested(c), await requested(c)]];
-    expect([live.approval.requester, live.approval.contact]).toEqual([null, null]);
     await h.database.pool.query("UPDATE approvals SET requested_at=$2, expires_at=$3 WHERE id=ANY($1)",
       [dead.map((d) => d.approval.id), at(-1), NOW]);
     await h.database.pool.query("UPDATE approvals SET requested_at=$2 WHERE id=$1", [live.approval.id, at(-60)]);

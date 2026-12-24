@@ -24,8 +24,8 @@ Scope: two tenant records the rest of M3 builds on.
   until when it counts as fresh. Readers that act on a fact (an agent, a delivery, a sync)
   require a fresh record instead of trusting whatever row is there.
 
-Out of scope: how a screen looks (the dashboard's queue is in `apps/dashboard/README.md`; the
-rules it needs are A-11, A-12 and A-17), multi-step or quorum approvals, automatic expiry jobs,
+Out of scope: how a screen looks (the dashboard's queue screen is a later change; the rules
+it needs are A-11, A-12 and A-17), multi-step or quorum approvals, automatic expiry jobs,
 provider syncs (M5), standing approvals of anything but a message template revision (A-15).
 
 ## Evidence and decisions
@@ -266,8 +266,9 @@ every action type, whatever client renders it, so what a card needs comes from t
   `inbox.reply.send`, or the target of an action on a contact. Null for any other action and
   when the contact is gone. The name is the current one; the address a send goes to is the
   bound `send.destination` (A-16), never the contact's current address.
-- Both fields are filled by the A-11 reads only. An action's stored result is kept for good, so
-  there they are null: neither the customer's name nor the requester's email is copied into it.
+- Only the A-11 reads carry these two fields. The result of an action (request, approve, reject,
+  revoke) is stored for good, so it does not gain the contact's current name or the requester's
+  email. It holds the proposed payload and the `send` view as before.
 - A card of a send shows the contact's name, `send.destination`, the channel, the full subject
   and body, the requester and the expiry. Any other card shows the action type, the target and
   the payload (A-12).
@@ -332,8 +333,8 @@ recently observed first, each with `fresh`. Same permission as F-2.
 - A-11, A-17: `packages/core/test/approvals-queue.test.ts` under the runtime role: a first page
   that would be full of expired requests, the next cursor, the instant of expiry between two
   pages, the count, staff and tenant B, the recipient's name beside a bound address that has
-  since changed, each kind of requester, another tenant's contact never named, and no name in a
-  stored result.
+  since changed, each kind of requester, another tenant's contact never named, and neither
+  field in a stored result.
 - `packages/core/test/sources.test.ts`: observe, monotonic replays, freshness edges, subject
   ownership, permission per subject, `requireFresh`, lock order that differs from clock order.
 - API and MCP tests cover the routes and tools.
@@ -397,6 +398,3 @@ owner approves revision 2; a reminder from revision 1 still in the outbox is not
 - When a draft reply is discarded by a member who may not withdraw its approval (A-8), that
   approval stays pending until it is decided or expires. Approving it answers `not_draft` and
   sends nothing.
-- The new fields default to null in `approvalRecordSchema`, so a client built with revision 7
-  also reads an older API. An older dashboard refuses the new fields: deploy the dashboard
-  before the API, or both together.

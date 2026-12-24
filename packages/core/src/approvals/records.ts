@@ -33,13 +33,14 @@ function sendView(r: ApprovalRow): C.ApprovalSend | null {
     destination: typeof bound === "string" ? bound : null, subject: r.send_subject, body: r.send_body,
   };
 }
-export const approvalRecord = (r: ApprovalRow, now: Date): C.ApprovalRecord => ({
+/** As an action stores it: without the names that only the A-11 reads add (A-17). */
+export const approvalRecord = (r: ApprovalRow, now: Date): Omit<C.ApprovalRecord, "contact" | "requester"> => ({
   id: r.id, tenantId: r.tenant_id, actionType: r.action_type,
   target: { tenantId: r.tenant_id, type: r.target_type, id: r.target_id }, payload: r.payload, summary: r.summary,
   status: r.status, standing: standing(r, now), requestedBy: r.requested_by, requestedAt: r.requested_at.toISOString(),
   expiresAt: r.expires_at.toISOString(), decidedBy: r.decided_by, decidedAt: iso(r.decided_at), decisionNote: r.decision_note,
   revokedBy: r.revoked_by, revokedAt: iso(r.revoked_at), revokeNote: r.revoke_note,
-  executedActionId: r.executed_action_id, send: sendView(r), contact: null, requester: null,
+  executedActionId: r.executed_action_id, send: sendView(r),
 });
 export const loadApproval = async (tx: Transaction, tId: string, id: string, lock?: "update" | "share") =>
   (await qFirst<ApprovalRow>(tx, `SELECT ${APPROVAL_COLUMNS} FROM ${APPROVAL_FROM}

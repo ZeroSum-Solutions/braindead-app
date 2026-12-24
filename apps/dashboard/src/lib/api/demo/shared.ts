@@ -128,8 +128,7 @@ export const makeApproval = (
   > & Partial<ApprovalRecord>,
 ): ApprovalRecord => ({
   tenantId: DEMO_TENANT_ID, decidedBy: null, decidedAt: null, decisionNote: null,
-  revokedBy: null, revokedAt: null, revokeNote: null, executedActionId: null, send: null,
-  contact: null, requester: null, ...fields,
+  revokedBy: null, revokedAt: null, revokeNote: null, executedActionId: null, send: null, ...fields,
 });
 export const makeRun = (
   id: string, agent: FollowUpRun["agent"], requestedBy: string | null, startedAt: string, finishedAt: string,

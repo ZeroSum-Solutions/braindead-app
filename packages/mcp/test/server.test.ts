@@ -149,8 +149,8 @@ describe("MCP tools over an in-memory transport", () => {
       expect((await ok(c, "list_bookings", { from: at("13:00"), to: at("14:00") }, S.bookingPageSchema)).items).toEqual([]);
       expect((await ok(mcp, "list_approvals", { status: "pending" }, S.approvalPageSchema)).items.map((i) => i.id)).toEqual([ap.id]);
       expect((await ok(c, "list_approvals", {}, S.approvalPageSchema)).items.map((i) => i.id)).toContain(ap.id);
-      expect(await ok(mcp, "get_approval", { approvalId: ap.id }, S.approvalRecordSchema))
-        .toEqual({ ...ap, requester: { kind: "person", memberId: expect.any(String), role: "staff", email: expect.stringContaining("@") } });
+      expect(await ok(mcp, "get_approval", { approvalId: ap.id }, S.approvalViewSchema))
+        .toEqual({ ...ap, contact: null, requester: { kind: "person", memberId: expect.any(String), role: "staff", email: expect.stringContaining("@") } });
       expect([(await ok(o, "list_approvals", {}, S.approvalPageSchema)).items,
         await ecode(o, "get_approval", { approvalId: ap.id }), await actionsOf(TA, staff.actorId),
         await ecode(mcp, "upsert_contact", k(`approval:${ap.id}`, { displayName: "Ada" }))])
