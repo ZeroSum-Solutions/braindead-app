@@ -319,20 +319,21 @@ every action type, whatever client renders it, so what a card needs comes from t
 **A-18. Alert devices (revision 15).** An owner can ask for an alert on a phone when an approval waits:
 - A device is one browser's push subscription (`alert_devices`): the endpoint address its push service gave it, the two
   keys that encrypt messages to it (`p256dh`, `auth`), the member who turned alerts on and `enabled_at`. Its ID derives from
-  the tenant and the endpoint, so a phone has one row in a company, and it belongs to the member who turned alerts on last.
+  the tenant and the endpoint, so one subscription has one row in a company, and it belongs to the member who turned alerts on last.
 - `POST /v1/alerts/devices` `{endpoint, keys: {p256dh, auth}}` turns alerts on (action `alert.device.add`) and
   `DELETE /v1/alerts/devices/:id` turns them off (`alert.device.remove`). Both need `approve`, and neither can be
   proposed as an approval. Turning on again changes nothing but the keys; for another member it starts over. Turning off
   a device that is gone or is not the caller's answers `removed: false`.
 - The endpoint must be an `https` address of a known push service (Google, Apple, Mozilla, Microsoft), because our server
   calls it. Any other address is `ValidationFailed`.
-- The endpoint and its keys never enter the action, its result or the outbox: those carry the device ID and one digest of
-  the subscription. No read returns them.
+- The endpoint and its keys never enter the action, its result or the outbox: the action holds the device ID and a digest of
+  the subscription, and the result the device as `GET` shows it. No read returns them.
 - `GET /v1/alerts` (`approve`) answers `{publicKey, devices: [{id, fingerprint, enabledAt}]}`: the caller's own devices,
   where `fingerprint` is the SHA-256 of the endpoint, so a phone finds itself in the list. `publicKey` is the server's
   key that a browser subscribes with (`WEB_PUSH_PUBLIC_KEY`). It is null when the server has none: alerts cannot be
   turned on then, and `POST` answers `NotFound`.
-- A member has at most 10 devices; the oldest goes when an 11th is added. A member who is removed loses theirs.
+- A member has at most 10 devices; the oldest goes when an 11th is added. A member who is removed, or whose
+  new role lacks `approve`, loses theirs.
 
 **A-19. One alert per approval (revision 15).** A worker looks for waiting approvals and sends the alerts:
 - A device gets an alert for an approval that is `pending` and unexpired, was requested at or after its `enabled_at`, and

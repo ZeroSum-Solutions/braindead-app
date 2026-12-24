@@ -13,8 +13,8 @@ export const isPushEndpoint = (value: string): boolean => {
   return url !== null && url.href === value && url.protocol === "https:" && url.port === "" && url.username === ""
     && url.password === "" && url.hash === "" && PUSH_SERVICE.test(url.hostname);
 };
-/** An uncompressed P-256 point, base64url without padding. */
-export const webPushPublicKeySchema = z.string().regex(/^B[A-Za-z0-9_-]{86}$/, "Expected a P-256 public key in base64url");
+/** An uncompressed P-256 point (first byte 4), base64url without padding. */
+export const webPushPublicKeySchema = z.string().regex(/^B[A-P][A-Za-z0-9_-]{85}$/, "Expected a P-256 public key in base64url");
 /** What a browser's `PushSubscription.toJSON()` holds, without `expirationTime`. */
 export const alertSubscriptionSchema = obj({
   endpoint: z.string().max(1000).refine(isPushEndpoint, "Not the address of a known push service"),

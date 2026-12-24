@@ -4,7 +4,7 @@ import type { Transaction } from "@zs/db";
 import { createPublicKey } from "node:crypto";
 import type { ActionHandler } from "../actions/dispatch.js";
 import { qAll, qFirst, qHit } from "../common.js";
-import { iso, parseOrFail } from "../crm/rows.js";
+import { iso, lockKey, parseOrFail } from "../crm/rows.js";
 import { derivedId } from "../edge/ids.js";
 import { sha256Hex } from "../images/port.js";
 import { requireMember } from "../members/access.js";
@@ -19,7 +19,7 @@ export const addAlertDevicePayload = (tenantId: string, s: C.AlertSubscription) 
   subscriptionSha256: digest(JSON.stringify([s.endpoint, s.keys.p256dh, s.keys.auth])),
 });
 /** Node checks that the point is on the curve. */
-const isCurvePoint = (key: string): boolean => {
+export const isCurvePoint = (key: string): boolean => {
   const raw = Buffer.from(key, "base64url"), part = (from: number) => raw.subarray(from, from + 32).toString("base64url");
   try { createPublicKey({ key: { kty: "EC", crv: "P-256", x: part(1), y: part(33) }, format: "jwk" }); return true; } catch { return false; }
 };
@@ -41,11 +41,14 @@ export const alertHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
       if (own.deviceId !== p.deviceId || own.subscriptionSha256 !== p.subscriptionSha256)
         throw new C.ValidationFailed("The subscription is not the one the command names");
       if (!isCurvePoint(s.keys.p256dh)) throw new C.ValidationFailed("The subscription's key is not valid");
+      // One member's phones are counted and trimmed one at a time.
+      await lockKey(tx, `alert-devices:${t}:${memberId}`);
       const row = (await qFirst<DeviceRow>(tx, `INSERT INTO alert_devices AS d (tenant_id,id,member_id,endpoint,p256dh,auth,enabled_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (tenant_id,id) DO UPDATE SET member_id=EXCLUDED.member_id,p256dh=EXCLUDED.p256dh,
           auth=EXCLUDED.auth,enabled_at=CASE WHEN d.member_id=EXCLUDED.member_id THEN d.enabled_at ELSE EXCLUDED.enabled_at END
         RETURNING id,endpoint,enabled_at`, [t, p.deviceId, memberId, s.endpoint, s.keys.p256dh, s.keys.auth, now]))!;
-      await tx.query(`DELETE FROM alert_devices WHERE tenant_id=$1 AND id IN (SELECT id FROM alert_devices
+      // `member_id` again: a phone that another member takes over at this moment is theirs, and stays.
+      await tx.query(`DELETE FROM alert_devices WHERE tenant_id=$1 AND member_id=$2 AND id IN (SELECT id FROM alert_devices
         WHERE tenant_id=$1 AND member_id=$2 ORDER BY id=$3 DESC,enabled_at DESC,id OFFSET ${C.ALERT_DEVICES_MAX})`, [t, memberId, p.deviceId]);
       return { result: view(row) };
     },

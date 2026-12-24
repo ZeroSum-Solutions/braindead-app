@@ -57,15 +57,46 @@ it("moves a shared phone to the owner who turned alerts on last", async () => {
   expect([(await s().getAlerts()).devices, (await s(other.userId).getAlerts()).devices.length]).toEqual([[], 1]);
   expect((await s().removeAlertDevice(id, uid())).result.removed).toBe(false);
   expect((await s(other.userId).getAlerts()).devices).toHaveLength(1);
-  // A member who is removed takes the phone's row along.
+  // An owner who becomes staff loses the phone's row, for good; so does a member who is removed.
+  const rows = () => stored("SELECT id FROM alert_devices");
+  await s().changeMemberRole(other.memberId, { role: "staff" }, uid());
+  expect(await rows()).toEqual([]);
+  await s().changeMemberRole(other.memberId, { role: "owner" }, uid());
+  expect(await rows()).toEqual([]);
+  await s(other.userId).addAlertDevice(p, uid());
   await s().removeMember(other.memberId, uid());
-  expect(await stored("SELECT id FROM alert_devices")).toEqual([]);
+  expect(await rows()).toEqual([]);
 });
 
 it(`keeps the newest ${ALERT_DEVICES_MAX} phones of a member`, async () => {
   const ids: string[] = [];
   for (let i = 0; i <= ALERT_DEVICES_MAX; i += 1) { env.clk.now = START + i * 1000; ids.push((await s().addAlertDevice(phone(), uid())).result.id); }
   expect((await s().getAlerts()).devices.map((d) => d.id)).toEqual(ids.slice(1).reverse());
+  // Also when several are added at the same moment.
+  for (let round = 0; round < 3; round += 1) {
+    env.clk.add(1000);
+    await Promise.all(Array.from({ length: 4 }, () => s().addAlertDevice(phone(), uid())));
+    expect(await stored("SELECT id FROM alert_devices")).toHaveLength(ALERT_DEVICES_MAX);
+  }
+});
+
+it("never takes away a phone that another owner takes over at the same moment", async () => {
+  const other = await env.addMember(env.a, "owner"), shared = phone();
+  for (let i = 0; i < ALERT_DEVICES_MAX; i += 1) { env.clk.now = START + i * 1000; await s().addAlertDevice(i === 0 ? shared : phone(), uid()); }
+  env.clk.add(1000);
+  // The other owner's change of the shared phone waits, uncommitted, while the first owner adds an 11th.
+  let commit = () => undefined as void, eleventh: Promise<unknown> = Promise.resolve();
+  const held = new Promise<void>((done) => { commit = done; });
+  const takeover = env.database.db.tenant(env.a, async (tx) => {
+    await tx.query("UPDATE alert_devices SET member_id=$1 WHERE endpoint=$2", [other.memberId, shared.endpoint]);
+    eleventh = s().addAlertDevice(phone(), uid());
+    await held;
+  });
+  await expect.poll(async () => (await env.database.pool.query("SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted")).rows[0].n).toBeGreaterThan(0);
+  commit(); await Promise.all([takeover, eleventh]);
+  expect((await s(other.userId).getAlerts()).devices).toHaveLength(1);
+  expect((await s().getAlerts()).devices).toHaveLength(ALERT_DEVICES_MAX);
+  await s().removeMember(other.memberId, uid());
 });
 
 it("is for owners of the company, and only when the server has a key", async () => {
@@ -107,7 +138,8 @@ it("accepts the known services' addresses only, exactly as written", async () =>
     "https://169.254.169.254/latest", "https://fcm.googleapis.com\\@evil.test/x", "https://fcm.googleapis.com./x", `https://fcm.googleapis.com/${"x".repeat(1000)}`, "", "fcm"];
   for (const e of bad) await expectErr(s().addAlertDevice(phone(e), uid()), "ValidationFailed");
   const good = phone(), off = Buffer.from(good.keys.p256dh, "base64url"); off[40] = off[40]! ^ 1; // no longer on the curve
-  for (const keys of [{ ...good.keys, auth: "short" }, { ...good.keys, p256dh: "x".repeat(87) }, { ...good.keys, p256dh: off.toString("base64url") }, { auth: good.keys.auth }])
+  for (const keys of [{ ...good.keys, auth: "short" }, { ...good.keys, p256dh: "x".repeat(87) }, { ...good.keys, p256dh: off.toString("base64url") },
+    { ...good.keys, p256dh: `BQ${good.keys.p256dh.slice(2)}` }, { auth: good.keys.auth }])
     await expectErr(s().addAlertDevice({ ...good, keys }, uid()), "ValidationFailed");
   await expectErr(s().addAlertDevice({ ...good, expirationTime: null }, uid()), "ValidationFailed");
   expect(await stored("SELECT id FROM alert_devices")).toEqual([]);

@@ -37,5 +37,6 @@ it("offers nothing while the server has no key, and refuses a key that is not on
   expect((await off.get("")).body).toEqual({ publicKey: null, devices: [] });
   expectErr(await off.post("/devices", phone()), 404, "NotFound");
   expect([parseServerEnv(BASE_ENV).alerts, parseServerEnv({ ...BASE_ENV, WEB_PUSH_PUBLIC_KEY: publicKey }).alerts]).toEqual([null, { publicKey }]);
-  checkBadEnv(parseServerEnv, BASE_ENV, [[{ WEB_PUSH_PUBLIC_KEY: "" }, "WEB_PUSH_PUBLIC_KEY"], [{ WEB_PUSH_PUBLIC_KEY: `${publicKey}=` }, "WEB_PUSH_PUBLIC_KEY"]]);
+  checkBadEnv(parseServerEnv, BASE_ENV, [[{ WEB_PUSH_PUBLIC_KEY: "" }, "WEB_PUSH_PUBLIC_KEY"], [{ WEB_PUSH_PUBLIC_KEY: `${publicKey}=` }, "WEB_PUSH_PUBLIC_KEY"],
+    [{ WEB_PUSH_PUBLIC_KEY: `B${"A".repeat(85)}B` }, "WEB_PUSH_PUBLIC_KEY"]]);
 });
