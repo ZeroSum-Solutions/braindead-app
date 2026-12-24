@@ -40,7 +40,7 @@ export const loadTask = async (tx: Transaction, tid: string, id: string): Promis
   return r ? view(r) : null;
 };
 
-interface Step<P> { readonly tx: Transaction; readonly tid: string; readonly row: TaskRow; readonly p: P; readonly now: Date }
+interface Step<P> { readonly tx: Transaction; readonly tid: string; readonly row: TaskRow; readonly p: P; readonly now: Date; readonly clock: () => Date }
 type Parser<P> = { safeParse(v: ActionCommand): { success: true; data: { payload: P } } | { success: false; error: { message: string } } };
 const bySeat = (tid: string, row: TaskRow) => seatActorId(tid, row.seat);
 /** Locks the row, proves the caller is the principal this step belongs to, then runs it. */
@@ -57,11 +57,11 @@ const step = <P extends { taskId: string }>(
     await gate?.(tx);
     const row = await taskRow(tx, tid, p.taskId, true);
     if (!row || who(tid, row) !== binding.actorId) throw new TenantDenied();
-    await run({ tx, tid, row, p, now: clock() });
+    await run({ tx, tid, row, p, now: clock(), clock });
     return { result: (await loadTask(tx, tid, p.taskId))! };
   },
 });
-const move = ({ tx, tid, row, now }: Omit<Step<unknown>, "p">, status: AgentTaskStatus, sets: Record<string, unknown> = {}) => {
+const move = ({ tx, tid, row, now }: Omit<Step<unknown>, "p" | "clock">, status: AgentTaskStatus, sets: Record<string, unknown> = {}) => {
   const all: Record<string, unknown> = { status, lease_token: null, lease_expires_at: null, updated_at: now,
     finished_at: status === "done" || status === "failed" || status === "cancelled" ? now : null, ...sets };
   return tx.query(`UPDATE agent_tasks SET ${Object.keys(all).map((c, i) => `${c}=$${i + 3}`).join(", ")} WHERE tenant_id=$1 AND id=$2`,
@@ -131,10 +131,10 @@ export const agentTaskHandlers: Readonly<Record<string, ActionHandler>> = Object
   [TASK_SETTLE_ACTION]: step(settleTaskCommandSchema, async (s) => {
     if (s.row.status !== "waiting_approval") throw new Conflict("The task waits for no approval", { reason: "task_not_waiting" });
     await loadApproval(s.tx, s.tid, s.row.approval_id!, "update");
-    const approval = (await loadApproval(s.tx, s.tid, s.row.approval_id!))!, now = standing(approval, s.now);
-    if (approval.executed_action_id) return move(s, "done");
-    if (now === "pending" || now === "approved") throw new Conflict("The approval is still open", { reason: "approval_open" });
-    return move(s, "cancelled");
+    const at = { ...s, now: s.clock() }, approval = (await loadApproval(s.tx, s.tid, s.row.approval_id!))!, state = standing(approval, at.now);
+    if (approval.executed_action_id) return move(at, "done");
+    if (state === "pending" || state === "approved") throw new Conflict("The approval is still open", { reason: "approval_open" });
+    return move(at, "cancelled");
   }),
   [TASK_CANCEL_ACTION]: step(cancelTaskCommandSchema, async (s) => {
     if (s.row.status !== "queued" && s.row.status !== "claimed")

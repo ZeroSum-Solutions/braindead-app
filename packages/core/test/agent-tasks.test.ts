@@ -252,6 +252,14 @@ describe("approvals, cancelling and delegation (G-24, G-27)", () => {
     await match(settled, { status: "done" });
   });
 
+  it("reads the clock after the approval lock, so an approval that ran out during the wait closes the task", async () => {
+    const p = await proposal(), c = await claimed(); await worker().waitForApproval(c, p.approvalId);
+    const held = await holdLock(w.service, "SELECT 1 FROM approvals WHERE tenant_id=$1 AND id=$2 FOR SHARE", [w.a, p.approvalId]);
+    const settled = worker().settle(c.task.id);
+    await waitForLock(w.database.pool, held.pid); w.clk.add(8 * DAY); held.release(); await held.done;
+    await match(settled, { status: "cancelled", finishedAt: w.clk.clock.now().toISOString() });
+  });
+
   it("cancels queued and claimed work for the seat that queued it, and the worker's lease is gone", async () => {
     const t = await queue(), c = await claimed();
     await expect(raw("assistant", "agent.task.cancel", t.id)).rejects.toBeInstanceOf(TenantDenied);
@@ -322,6 +330,8 @@ describe("approvals, cancelling and delegation (G-24, G-27)", () => {
     await worker().complete(c); await bad("status='queued', finished_at=NULL, result=NULL", guard); await bad("result='{}'", guard);
     await expect(w.runA("INSERT INTO agent_tasks (tenant_id,id,seat,task_type,input,status,requested_by,next_attempt_at,created_at,updated_at,"
       + "finished_at) VALUES ($1,$2,'assistant','booking_reply','{}','done',$2,now(),now(),now(),now())", [w.a, uid()])).rejects.toMatchObject(guard);
+    await expect(w.runA("INSERT INTO agent_tasks (tenant_id,id,seat,task_type,input,failure_counts,requested_by,next_attempt_at,created_at,updated_at)"
+      + " VALUES ($1,$2,'assistant','inquiry_followup_run','{}','{\"refused\":1}',$2,now(),now(),now())", [w.a, uid()])).rejects.toMatchObject(guard);
     for (const [who, type, constraint] of [["sales", "inquiry_followup_run", "agent_tasks_seat_type"], ["assistant", "booking_reply", "agent_tasks_delegated"]])
       await expect(w.runA("INSERT INTO agent_tasks (tenant_id,id,seat,task_type,input,requested_by,next_attempt_at,created_at,updated_at)"
         + " VALUES ($1,$2,$3,$4,'{}',$2,now(),now(),now())", [w.a, uid(), who, type])).rejects.toMatchObject({ constraint });

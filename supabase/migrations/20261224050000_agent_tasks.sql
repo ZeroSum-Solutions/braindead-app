@@ -48,6 +48,7 @@ CREATE TABLE public.agent_tasks (
 CREATE UNIQUE INDEX agent_tasks_approval ON public.agent_tasks (tenant_id, approval_id) WHERE approval_id IS NOT NULL;
 CREATE INDEX agent_tasks_due ON public.agent_tasks (next_attempt_at, id) WHERE status = 'queued';
 CREATE INDEX agent_tasks_leased ON public.agent_tasks (lease_expires_at, id) WHERE status = 'claimed';
+CREATE INDEX agent_tasks_waiting ON public.agent_tasks (updated_at, id) WHERE status = 'waiting_approval';
 
 -- G-24: only the stated moves, for every role. What a task is never changes, each claim adds one
 -- attempt, nothing else does, and a closed task stays closed.
@@ -56,7 +57,7 @@ LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE prior text := CASE TG_OP WHEN 'INSERT' THEN 'none' ELSE OLD.status END;
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    IF NEW.status = 'queued' AND NEW.attempts = 0 AND NEW.last_failure IS NULL THEN RETURN NEW; END IF;
+    IF NEW.status = 'queued' AND NEW.attempts = 0 AND NEW.last_failure IS NULL AND NEW.failure_counts = '{}'::jsonb THEN RETURN NEW; END IF;
   ELSIF (OLD.status, NEW.status) IN (('queued', 'claimed'), ('queued', 'cancelled'),
       ('claimed', 'queued'), ('claimed', 'waiting_approval'), ('claimed', 'done'), ('claimed', 'failed'), ('claimed', 'cancelled'),
       ('waiting_approval', 'done'), ('waiting_approval', 'cancelled'))
@@ -73,7 +74,12 @@ END $$;
 CREATE TRIGGER agent_tasks_guard
   BEFORE INSERT OR UPDATE ON public.agent_tasks
   FOR EACH ROW EXECUTE FUNCTION public.agent_tasks_guard();
-REVOKE ALL ON FUNCTION public.agent_tasks_guard() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.agent_tasks_guard() FROM PUBLIC, authenticated, service_role;
+DO $$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE ALL ON FUNCTION public.agent_tasks_guard() FROM anon;
+  END IF;
+END $$;
 -- Same owner as every invoker function (20261018090000); CREATE only for the transfer.
 GRANT CREATE ON SCHEMA public TO zs_function_owner;
 ALTER FUNCTION public.agent_tasks_guard() OWNER TO zs_function_owner;
@@ -88,7 +94,6 @@ REVOKE ALL ON public.agent_tasks FROM PUBLIC, authenticated, service_role;
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
     REVOKE ALL ON public.agent_tasks FROM anon;
-    REVOKE ALL ON FUNCTION public.agent_tasks_guard() FROM anon;
   END IF;
 END $$;
 -- The scheduler only finds work across tenants with the service role; every change runs as a seat (G-23).
