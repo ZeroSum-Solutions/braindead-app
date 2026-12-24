@@ -37,6 +37,9 @@ const events = (type: string, id: string) => w.cnt("outbox", "event_type=$1 AND 
 const lost = (p: Promise<unknown>) => expectErr(p, "Conflict", "lease_lost");
 const raw = (s: Seat, action: string, id: string, payload: object = {}, key = uid()) =>
   directDispatch(w.deps(), w.a, seatActorId(w.a, s), seatAuthorizeFor(s))(mkCmd(w.a, action, "agent_task", id, { taskId: id, ...payload }, key));
+const plan = (readOnly: boolean) => w.exec(`INSERT INTO tenant_plans (tenant_id,plan,plan_interval,status,read_only_after,created_at,updated_at)
+  VALUES ($1,'studio','month',$2,$3,$4,$4) ON CONFLICT (tenant_id) DO UPDATE SET status=$2, read_only_after=$3`,
+[w.a, readOnly ? "canceled" : "active", readOnly ? w.clk.clock.now() : null, w.clk.clock.now()]);
 /** A real proposal: the follow-up agent drafts a reply and asks for the send. */
 const proposal = async () => {
   await w.nextEpoch(); await w.dueInquiries(1);
@@ -97,15 +100,12 @@ describe("durable tasks (G-24..G-26)", () => {
 
   it("recovers a task whose worker died: the lease ends, the task is queued again and done once", async () => {
     const t = await queue(), model = createFakeFollowUpModel(), prompt = { customerName: "Halden Guest", company: { name: "Tenant A" } } as never;
-    const work = async (c: TaskClaim) => {
-      const { output } = await model.draft(prompt, new AbortController().signal);
-      return { drafted: output ? 1 : 0, attempt: c.task.attempt };
-    };
+    const replyId = uid(), work = async () => ((await model.draft(prompt, new AbortController().signal)).output ? { replyId } : {});
     const first = await worker().claim(t.id, LEASE), late = async () => {
-      await lost(worker().complete(first, { drafted: 1 })); await lost(worker().fail(first, "worker_error"));
+      await lost(worker().complete(first, { replyId })); await lost(worker().fail(first, "worker_error"));
       await lost(worker().waitForApproval(first, uid()));
     };
-    await work(first); // The process dies here: nothing was completed.
+    await work(); // The process dies here: nothing was completed.
     await expectErr(worker().expire(t.id, 1), "Conflict", "lease_active"); await steps(t.id, []);
     w.clk.add(LEASE);
     await late(); // At its end a lease is worth nothing, swept or not.
@@ -117,24 +117,33 @@ describe("durable tasks (G-24..G-26)", () => {
     await match(worker().expire(t.id, 1), { status: "queued", attempt: 1 }); // A replay of the first sweep moves nothing,
     await lost(raw("assistant", "agent.task.expire", t.id, { attempt: 1 })); // and neither does a new sweep that saw claim one.
     await match(row(t.id), { status: "claimed", attempts: 2, lease_token: second.leaseToken });
-    await match(worker().complete(second, await work(second)), { status: "done", attempt: 2, result: { drafted: 1, attempt: 2 } });
+    await match(worker().complete(second, await work()), { status: "done", attempt: 2, result: { replyId } });
     expect(model.prompts).toHaveLength(2);
     w.clk.add(DAY); await steps(t.id, []);
   });
 
   it("completes once however often it is asked, and never after another end", async () => {
-    const c = await claimed(), { id } = c.task, result = { drafted: 1 };
+    const c = await claimed(), { id } = c.task, result = { replyId: uid() };
     const [a, b] = await Promise.all([worker().complete(c, result), worker().complete(c, result)]);
     expect(b).toEqual(a);
     w.clk.add(DAY); expect(await worker().complete(c, result)).toEqual(a);
     await eq(events("agent.task.complete", id), 1);
-    await expectErr(worker().complete(c, { drafted: 2 }), "IdempotencyConflict");
+    await expectErr(worker().complete(c, { replyId: uid() }), "IdempotencyConflict");
     await lost(raw("assistant", "agent.task.complete", id, { leaseToken: c.leaseToken, result }));
     await lost(worker().fail(c, "worker_error")); await expectErr(chief().cancel(id), "Conflict", "task_not_cancellable");
     await match(row(id), { status: "done" });
     const again = await queue("same-key"); expect(await queue("same-key")).toEqual(again);
-    await expect(raw("assistant", "agent.task.complete", id, { leaseToken: uid(), result: { note: "Call Mira on Monday" } }))
-      .rejects.toBeInstanceOf(ValidationFailed);
+  });
+
+  it("takes only the result its type names: IDs, counts and fixed words, never a customer's text", async () => {
+    const reply = await claimed(), t = await worker().queue(uid(), "inquiry_followup_run", { runId: uid() }, null), run = await worker().claim(t.id, LEASE);
+    const done = { status: "completed", drafted: 1, skipped: 0, stopReason: null };
+    const bad = (c: TaskClaim, result: object) => () => raw("assistant", "agent.task.complete", c.task.id, { leaseToken: c.leaseToken, result });
+    await expectAll([
+      ...[{ note: "Call Mira on Monday" }, { name: "mira" }, { replyId: "mira" }, done].map((r) => bad(reply, r)),
+      ...[{}, { replyId: uid() }, { ...done, stopReason: "mira" }, { ...done, name: "mira" }, { ...done, drafted: -1 }].map((r) => bad(run, r)),
+    ], ValidationFailed);
+    await match(worker().complete(reply), { status: "done", result: {} }); await match(worker().complete(run, done), { status: "done", result: done });
   });
 
   it("reads the clock after the row lock, so a completion that waited past its lease is late", async () => {
@@ -182,14 +191,13 @@ describe("durable tasks (G-24..G-26)", () => {
     const claim = expectErr(worker().claim(t.id, LEASE), "Conflict", "global_killed");
     await waitForLock(w.database.pool, held.pid, 2); held.release(); await held.done; await off; await claim;
     await match(worker().fail(gone, "worker_error"), { status: "queued" }); await match(chief().cancel(dead.id), { status: "cancelled" });
-    await match(worker().complete(c, { drafted: 1 }), { status: "done" });
+    await match(worker().complete(c), { status: "done" });
     await flip(false); const open = await claimed();
-    await w.exec("INSERT INTO tenant_plans (tenant_id,plan,plan_interval,status,read_only_after,created_at,updated_at)"
-      + " VALUES ($1,'studio','month','canceled',$2,$2,$2)", [w.a, w.clk.clock.now()]);
+    await plan(true);
     try {
       await expectErr(worker().claim(t.id, LEASE), "Conflict", "plan_read_only"); await expectErr(queue(), "Conflict", "plan_read_only");
       await match(worker().complete(open), { status: "done" }); await match(chief().cancel(t.id), { status: "cancelled" });
-    } finally { await w.exec("UPDATE tenant_plans SET status='active', read_only_after=NULL WHERE tenant_id=$1", [w.a]); }
+    } finally { await plan(false); }
   });
 });
 
@@ -205,10 +213,10 @@ describe("finding work across tenants (G-24)", () => {
     expect((await find(100, ["inquiry_followup_run"])).filter((s) => s.step === "claim").every((s) => s.type === "inquiry_followup_run")).toBe(true);
     const only = async (tid: string) => (await find(100)).filter((s) => s.step === "claim" && s.tenantId === tid).length;
     expect(await only(w.a)).toBeGreaterThan(4);
-    await w.exec("UPDATE tenant_plans SET status='canceled', read_only_after=$2 WHERE tenant_id=$1", [w.a, w.clk.clock.now()]);
+    await plan(true);
     expect(await only(w.a)).toBe(0); expect(await only(w.b)).toBe(1);
     expect((await find(100)).filter((s) => s.taskId === dead.task.id)).toMatchObject([{ step: "expire" }]);
-    await w.exec("UPDATE tenant_plans SET status='active', read_only_after=NULL WHERE tenant_id=$1", [w.a]);
+    await plan(false);
     await w.service((tx) => setGlobalAgentSwitch(tx, { killed: true, now: w.clk.clock.now() }));
     expect((await find(100)).every((s) => s.step !== "claim")).toBe(true);
     await w.service((tx) => setGlobalAgentSwitch(tx, { killed: false, now: w.clk.clock.now() }));
@@ -238,6 +246,19 @@ describe("approvals, cancelling and delegation (G-24, G-27)", () => {
     const theirs = uid(); await w.runA(`INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
       VALUES ($1,$2,'inbox.reply.send','inbox_reply',$2,'{}','Review',$3,now(),now() + interval '1 day')`, [w.a, theirs, agentActorId(w.a, "review_request")]);
     for (const id of [mine.result.id, theirs]) await expect(worker().waitForApproval(await claimed(), id)).rejects.toBeInstanceOf(TenantDenied);
+  });
+
+  it("runs no approval: a step that names one is refused, so a seat cannot mark its own proposal as done", async () => {
+    const { approvalId } = await proposal(), { task, leaseToken } = await claimed(), taskId = task.id, now = { taskId, leaseToken };
+    const go = (s: Seat, action: string, id: string, payload: object) => () => directDispatch(w.deps(), w.a, seatActorId(w.a, s), seatAuthorizeFor(s))(
+      { ...mkCmd(w.a, action, "agent_task", id, payload as never), approvalReference: { tenantId: w.a, id: approvalId } });
+    const fresh = uid();
+    await expectAll([
+      go("assistant", "agent.task.wait", taskId, { ...now, approvalId }), go("assistant", "agent.task.complete", taskId, { ...now, result: {} }),
+      go("assistant", "agent.task.fail", taskId, { ...now, failure: "refused" }), go("chief_of_staff", "agent.task.cancel", taskId, { taskId }),
+      go("chief_of_staff", "agent.task.queue", fresh, { taskId: fresh, type: "booking_reply", input: { contactId, intakeItemId }, onBehalfOf: w.owner }),
+    ], TenantDenied);
+    await match(w.o().getApproval(approvalId), { status: "pending", executedActionId: null }); await match(row(taskId), { status: "claimed" });
   });
 
   it("settles as done when the approved send commits while the approval runs out", async () => {

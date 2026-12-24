@@ -18,6 +18,7 @@ async function dueTenants(tx: Transaction, kind: AgentKind, now: Date, key: stri
   let rows = (await qRows<SettingsRow & { tenant_id: string }>(tx,
     `SELECT s.tenant_id, ${SETTINGS_COLUMNS} FROM agent_settings s
       WHERE s.agent_kind = $1 AND s.enabled AND s.killed_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM agent_stops t WHERE t.tenant_id = s.tenant_id AND t.stopped)
       ORDER BY (SELECT max(r.started_at) FROM agent_runs r WHERE r.tenant_id = s.tenant_id${agentFilter}) ASC NULLS FIRST, s.tenant_id`,
     [kind])).filter((r) => gate(controlsFromRow(r, kind), false, now) === null);
   if (kind === "inquiry_followup" && rows.length) {

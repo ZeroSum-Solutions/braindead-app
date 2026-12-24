@@ -44,7 +44,7 @@ const CONFLICT_REASONS = new Set([
   "artifact_cap", "variant_expired", "variant_changed", "variant_not_staged", "variant_not_running", "image_not_approved",
   "upload_missing", ...ENRICHMENT_ERROR_CODES, ...OUTREACH_ERROR_CODES, "consent_required", "lease_lost", "intake_not_in_review",
   "intake_changed", "intake_target_changed", "plan_exists", "checkout_open", "checkout_closed", "no_customer", "founding_full",
-  "billing_provider", "plan_read_only", "plan_limit", "plan_price_hold", "company_budget",
+  "billing_provider", "plan_read_only", "plan_limit", "plan_price_hold", "company_budget", "agents_stopped", "not_stopped", "not_held", "outcome_unknown",
 ]);
 const PLAN_LIMIT_RESOURCES = new Set([
   "seats", "bookableResources", "managedConnections", "automationTokens", "sitePublishesPerDay", "modelAgents", "emailsPerMonth",

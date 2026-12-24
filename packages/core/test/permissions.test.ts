@@ -8,7 +8,7 @@ import { templateHandlers } from "../src/templates/handlers.js";
 import { templatedKindHandlers } from "../src/templates/send.js";
 import { createPublicSession } from "../src/edge/public-session.js";
 import {
-  AGENT_ACTIONS, agentHandlers, agentTaskHandlers, approvalHandlers, bookingCancelHandlers, bookingContactHandlers, bookingHandlers,
+  AGENT_ACTIONS, agentActorId, agentHandlers, agentStopHandlers, agentTaskHandlers, approvalHandlers, bookingCancelHandlers, bookingContactHandlers, bookingHandlers,
   bookingOutcomeHandlers, bookingSelfServiceHandlers, browserHandlers, businessHandlers, calendarHandlers, connectionHandlers,
   createFakeImageWorkflowPort, createImageWorker, createMemorySiteStore, crmHandlers, dealDetailsHandlers, documentIntakeHandlers,
   enrichmentHandlers, generateSealKeyPair, imageHandlers, inboxHandlers, intakeHandlers, memberHandlers, outreachHandlers,
@@ -24,8 +24,9 @@ const BY_PERM: Record<string, string[]> = {
   calendar: ["booking.create", "booking.cancel", "booking.outcome.set", "booking.contact.link", "booking.contact.unlink"],
   customers: ["crm.contact.create-or-find", "crm.deal.create", "crm.deal.move-stage", "crm.deal.set-details",
     "crm.stage.create", "crm.stage.rename", "crm.stage.reorder", "crm.stage.archive", "crm.stage.restore", "contact.enrichment.block"],
-  "inbox.drafts": ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", "agent.kill", "agent.kind.kill", "browser.kill"],
-  approve: ["inbox.reply.resume", "approval.approve", "approval.reject"],
+  "inbox.drafts": ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", "agent.kill", "agent.kind.kill", "browser.kill",
+    "agent.tenant.stop", "agent.send.discard"],
+  approve: ["inbox.reply.resume", "approval.approve", "approval.reject", "agent.send.release"],
   intake: ["intake.item.link", "intake.item.reject"],
   members: ["member.invite", "member.change-role", "member.remove"],
   publish: ["media.asset.upload", "media.variant.generate", "media.variant.approve", "media.variant.reject", "site.create",
@@ -33,7 +34,7 @@ const BY_PERM: Record<string, string[]> = {
     "catalog.intake.apply", "catalog.intake.discard", "catalog.intake.upload"],
   billing: ["wallet.topup.create", "plan.checkout.create"],
   integrations: ["connection.connect", "connection.disconnect"],
-  agents: ["agent.settings.update", "agent.resume", "agent.kind.settings.update", "agent.kind.resume", "template.revision.create",
+  agents: ["agent.settings.update", "agent.tenant.resume", "agent.resume", "agent.kind.settings.update", "agent.kind.resume", "template.revision.create",
     "template.standing.grant", "browser.resume", "browser.run.request", "browser.settings.update", "browser.target.save"],
   business: ["business.profile.update", "tenant.template.apply", "booking.page.set_published", "booking.page.update"],
   enrich: ["enrichment.request", "contact.enrichment.unblock", "contact.region.attest", "contact.profile.apply"],
@@ -105,6 +106,17 @@ const calConn = async () => {
   [t.tenantId, id, r, sealRefreshToken(tokenKey, { tenantId: t.tenantId, connectionId: id }, "1//r"), t.ownerId, NOW]));
   return id;
 };
+/** A message an agent asked for, held by a stop; the agents run again. */
+const heldSend = async () => {
+  const id = randomUUID();
+  await env.service((tx) => tx.query(`WITH a AS (INSERT INTO actions (tenant_id,id,actor_id,action_type,target,payload,idempotency_key,result,created_at)
+      VALUES ($1,$2::uuid,$3,'agent.review.send',jsonb_build_object('type','agent_run','id',$2::uuid),'{}',$2::uuid::text,'{}',$4) RETURNING id)
+    INSERT INTO outbox (tenant_id,id,action_id,event_type,payload,created_at) SELECT $1,$2::uuid,id,'message.send_requested',$5,$4 FROM a`,
+  [t.tenantId, id, agentActorId(t.tenantId), NOW, { messageId: id, contactId: t.contactId, channel: "email", subject: "Hi" }]));
+  const { revision } = (await ownerS().stopAgents({}, randomUUID())).result;
+  await ownerS().resumeAgents({ expectedRevision: revision }, randomUUID());
+  return id;
+};
 const prop = (next = false) => {
   const bookingId = randomUUID();
   const startsAt = next ? `2026-10-19T${String(hour++).padStart(2, "0")}:00:00.000Z` : "2026-10-19T09:00:00.000Z";
@@ -163,6 +175,8 @@ function operations(s: Session, actorId: string = randomUUID()) {
       getFollowUpStatus: () => s.getFollowUpStatus(), killFollowUp: () => s.killFollowUp({ note: "Stop" }, k()),
       getAgentKindStatus: () => s.getAgentKindStatus("review_request"),
       killAgentKind: () => s.killAgentKind("review_request", { note: "Stop" }, k()),
+      getAgentStop: () => s.getAgentStop(), stopAgents: () => s.stopAgents({ note: "Stop" }, k()),
+      discardHeldSend: async () => s.discardHeldSend(await heldSend(), {}, k()),
       listFollowUpRuns: () => s.listFollowUpRuns({}),
       getFollowUpRun: async () => { const id = k();
         await env.service((tx) => tx.query("INSERT INTO agent_runs (tenant_id,id,started_at,finished_at,status,max_decisions) "
@@ -171,6 +185,7 @@ function operations(s: Session, actorId: string = randomUUID()) {
     }],
     ["approve", {
       approveReply: async () => s.approveReply(await ownDraft(), {}, k()),
+      releaseHeldSend: async () => s.releaseHeldSend(await heldSend(), {}, k()),
       approveApproval: async () => s.approveApproval(await ownProp(true), {}, k()),
       rejectApproval: async () => s.rejectApproval(await ownProp(), {}, k()),
       revokeApproval: async () => s.revokeApproval(await ownProp(), {}, k()),
@@ -233,6 +248,7 @@ function operations(s: Session, actorId: string = randomUUID()) {
       updateAgentKindSettings: async () => { const st = await o().getAgentKindStatus("review_request");
         return s.updateAgentKindSettings("review_request", { ...st.settings, expectedRevision: st.revision }, k()); },
       resumeAgentKind: () => s.resumeAgentKind("review_request", {}, k()),
+      resumeAgents: async () => s.resumeAgents({ expectedRevision: (await o().stopAgents({}, k())).result.revision }, k()),
     }],
   ];
   return groups.flatMap(([permission, map]) => Object.entries(map).map(([name, run]) => ({ name, permission, run })));
@@ -264,7 +280,7 @@ describe("permission map and session matrix", () => {
       ...crmHandlers, ...dealDetailsHandlers, ...stageHandlers, ...inboxHandlers, ...intakeHandlers, ...memberHandlers, ...approvalHandlers,
       ...sourceHandlers, ...topUpHandlers, ...planHandlers, ...calendarHandlers, ...connectionHandlers, ...siteHandlers, ...agentHandlers,
       ...templateHandlers, ...templatedKindHandlers, ...browserHandlers, ...businessHandlers, ...imageHandlers, ...enrichmentHandlers,
-      ...outreachHandlers, ...documentIntakeHandlers, ...setupHandlers, ...agentTaskHandlers,
+      ...outreachHandlers, ...documentIntakeHandlers, ...setupHandlers, ...agentTaskHandlers, ...agentStopHandlers,
     }).filter((a) => !excluded.has(a)).sort();
     expect([...PAYLOAD_PERMISSION_ACTIONS].sort()).toEqual(["approval.request", "approval.revoke", "source.observe"]);
     expect(Object.keys(ACTION_PERMISSIONS).sort()).toEqual(registered);
@@ -300,7 +316,14 @@ describe("permission map and session matrix", () => {
     await expect(sFor(promoted.userId).inviteMember({ email: `${randomUUID()}@example.com`, role: "owner" }, randomUUID()))
       .rejects.toBeInstanceOf(TenantDenied);
     await expect(sFor(promoted.userId).listContacts({})).resolves.toBeDefined();
-    const staff = await env.addMember(t.tenantId, "staff"), target = await env.addMember(t.tenantId, "staff");
+    const staff = await env.addMember(t.tenantId, "staff"), target = await env.addMember(t.tenantId, "staff"), message = await heldSend();
+    const outsider = randomUUID(), direct = (actor: string, action: string, type: string, id: string, payload: Record<string, string | number>) =>
+      expect(dispatchDirect(env, { ...agentStopHandlers }, t.tenantId, actor, mkCmd(t.tenantId, action, type, id, payload), false), action)
+        .rejects.toBeInstanceOf(TenantDenied);
+    await direct(staff.userId, "agent.tenant.resume", "agent_settings", t.tenantId, { expectedRevision: 1 });
+    await direct(staff.userId, "agent.send.release", "agent_send", message, { messageId: message });
+    await direct(outsider, "agent.send.discard", "agent_send", message, { messageId: message });
+    await direct(outsider, "agent.tenant.stop", "agent_settings", t.tenantId, {});
     await expect(dispatchDirect(env, { ...memberHandlers }, t.tenantId, staff.userId,
       mkCmd(t.tenantId, "member.change-role", "member", target.memberId, { memberId: target.memberId, role: "owner" }), false))
       .rejects.toBeInstanceOf(TenantDenied);

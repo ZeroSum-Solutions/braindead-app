@@ -1,6 +1,7 @@
 # M3d: prepaid wallet and message delivery
 
-Status: draft contract for M3d (2026-10-20), revision 6 (2026-11-22), with a D-6 addition on 2026-11-11 (a queued review
+Status: draft contract for M3d (2026-10-20), revision 7 (2026-12-24, ZSB-29: D-12, the hold of a tenant stop;
+D-3 skips held messages; D-8, a definite `failed` answer ends the dedupe window). Revision 6 (2026-11-22), with a D-6 addition on 2026-11-11 (a queued review
 request needs a `completed` booking at send time). Revision 6 (ZSB-41, `approvals.md` A-16): an
 approved send binds the normalized destination and the rendered subject and body as shown to the
 approver; D-1's event carries the bound `destination`, the content digest covers it, and D-6
@@ -74,7 +75,8 @@ the event unprocessed for a later pass.
 **D-3. Leases.** A worker claims deliveries that are due (`pending` or `uncertain` with
 `next_attempt_at` reached) or whose lease expired, by setting `status = leased`, a fresh
 lease token, an owner and an expiry, under `FOR UPDATE SKIP LOCKED`. Every later write for
-that delivery checks the token; a worker that lost its lease writes nothing. Time comes from
+that delivery checks the token; a worker that lost its lease writes nothing. A message held by a
+tenant stop is not claimed, unless an earlier attempt's outcome is unknown (D-12). Time comes from
 the injected clock, never from SQL `now()`.
 
 **D-4. Wallet.** One wallet per tenant holds `balance` and `reserved` in integer minor units.
@@ -170,8 +172,10 @@ instead, as after any window: accepted captures (`sent`); not found releases the
 ends as the check that blocked it or `dedupe_window_expired`. Unlike after a closed window, no
 answer keeps the delivery `uncertain`, with backoff by the number of lookups, until
 `first_attempt_at + outcomeWaitMs` (evidence such as a status callback may still arrive), and only
-then is it a dead letter `outcome_unknown` with the reservation held. A send after a definite
-answer (`failed`) is not limited by the window, because it cannot repeat an accepted one.
+then is it a dead letter `outcome_unknown` with the reservation held. For every provider, a send after a
+definite answer (`failed`, with no earlier attempt uncertain) is not limited by the window, because it
+cannot repeat an accepted one: `first_attempt_at` is cleared and the next attempt starts a new window. A
+message held for days (D-12) can therefore still go out once it is released.
 
 **D-9. Suppression and stop.** `suppressions` holds (channel, address) pairs that must not be
 messaged, with a reason (`marketing_unsubscribe`, `unsubscribe`, `stop`, `bounce`, `complaint`,
@@ -245,6 +249,19 @@ worker keeps its D-5 behaviour through `reserveFunds`, which calls `reserveForJo
 `message_delivery`. Tests: two concurrent reservations for different kinds can never overdraw;
 a second hold for the same job is refused by the index; a partial capture returns the rest to
 `available`; and a two-tenant denial test covers the new columns.
+
+**D-12. The hold of a tenant stop (revision 7).** `agents.md` G-28 stops a tenant's agents and holds
+their messages in `agent_send_holds`. In the transaction of D-6, before any other check, the worker takes
+the tenant's stop lock shared and reads the hold:
+- held, and no attempt was ever recorded without an answer: the lease ends, the delivery is `pending`
+  again, no money is reserved and no attempt counted; D-3 does not claim it while it is held;
+- held or discarded, and an earlier attempt's outcome is unknown: only `provider.lookup` runs, and a
+  message that was not found ends blocked `agents_stopped`;
+- discarded: blocked `agents_stopped`.
+
+When this transaction commits a new attempt, the send can no longer be stopped, and only then is the
+provider called. The stop takes the same lock exclusive, so for every message either the stop or the
+dispatch is first, never both.
 
 ## Known limits (revision 5)
 

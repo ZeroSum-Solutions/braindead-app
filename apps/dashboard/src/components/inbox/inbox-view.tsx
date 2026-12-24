@@ -202,6 +202,7 @@ function ReplyBubble({ reply, zone, agentId = null, viewerId = null, children }:
     reply.approvedAt && <>Approved by {actorName(reply.approvedBy, agentId, viewerId)}, <When at={reply.approvedAt} zone={zone} /></>,
     reply.settledAt && <>{reply.status === "failed" ? "Delivery failed" : "Delivered"} <When at={reply.settledAt} zone={zone} /></>,
     reply.deliveryReason === "destination_changed" && "Not sent: the customer's address changed after approval.",
+    reply.deliveryReason === "agents_stopped" && "Not sent: your team stopped the agents before it went out.",
   ].filter(Boolean);
   return (
     <li className="flex flex-col items-end outline-none" tabIndex={-1}

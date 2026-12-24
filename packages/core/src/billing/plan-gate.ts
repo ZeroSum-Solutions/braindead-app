@@ -100,7 +100,7 @@ export const READ_ONLY_ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
   "agent.run.finish", "agent.run.stall", "agent.kind.run.finish", "agent.cost.warn", "member.remove", "connection.disconnect",
   "calendar.google.disconnect", "automation.token.revoke", "approval.reject", "approval.revoke", "inbox.reply.discard",
   "outreach.campaign.pause", "outreach.prospect.stop", "outreach.mailbox.disconnect", "booking.self_cancel", "inbound.email.receive",
-  "agent.task.expire", "agent.task.complete", "agent.task.fail", "agent.task.wait", "agent.task.settle", "agent.task.cancel",
+  "agent.task.expire", "agent.task.complete", "agent.task.fail", "agent.task.wait", "agent.task.settle", "agent.task.cancel", "agent.tenant.stop", "agent.send.discard",
 ]);
 const COUNTED: Readonly<Record<string, { resource: keyof PlanLimits; count: string }>> = {
   "member.invite": { resource: "seats", count: "SELECT count(*)::int AS used FROM tenant_members WHERE tenant_id=$1" },
