@@ -36,7 +36,7 @@ describe("http client: setup, business profile, and media", () => {
       json(200, { applied: null, timeZone: null, templates }),
       json(200, { applied: appliedRead, timeZone: "Europe/London", templates }),
       json(200, { applied: old, timeZone: null, templates }), json(200, act(applied, { replayed: true })),
-      conflict({ reason: "template_already_applied", templateId: "crafts" }),
+      conflict({ reason: "template_already_applied", templateId: "crafts" }), conflict({ reason: "setup_facts_differ" }),
       apiErr(422, "ValidationFailed", { reason: "invalid_time_zone" }),
       json(200, act(pub, { replayed: false })), json(200, act(edited, { replayed: false })),
       json(200, { items: [summary, { ...summary, id: RESOURCE_ID, description: "Pick a time." }] }), json(201, act(deal)),
@@ -50,15 +50,22 @@ describe("http client: setup, business profile, and media", () => {
     const dup = await errOf(api.applyTemplate({ templateId: "jewelry", timeZone: "Europe/London" }));
     expect([isApiError(dup, "conflict") && dup.reason, dup.message])
       .toEqual(["template_already_applied", "This business already has a setup. It cannot be changed here."]);
+    const general = { templateId: "general", timeZone: "Europe/London",
+      facts: { expectedRevision: 2, displayName: "Rowe Pianos", description: "We tune pianos.", services: ["Tuning"], hours } };
+    const other = await errOf(api.applyTemplate(general));
+    expect([isApiError(other, "conflict") && other.reason, other.message])
+      .toEqual(["setup_facts_differ", "This business is already set up with other details. You can change them in Settings."]);
     const zone = await errOf(api.applyTemplate({ templateId: "jewelry", timeZone: "Mars/Olympus" }));
     expect([isApiError(zone, "validation"), zone.message]).toEqual([true, "We do not know that time zone. Choose one from the list."]);
     expect([await api.setBookingPagePublished(PAGE, true, { idempotencyKey: "key-1" }),
       await api.updateBookingPage(PAGE, { title: "Visit us", description: null }, { idempotencyKey: "key-3" }),
       (await api.listBookingPages()).map((p) => p.description), await api.createDeal(dealReq, { idempotencyKey: "key-2" })])
       .toEqual([pub, edited, [null, "Pick a time."], deal]);
-    expectCalls([0, 3, 6, 7, 9].map((i) => calls[i]!), [
+    expect(calls[0]!.url.search).toBe("?general=1");
+    expectCalls([0, 3, 5, 7, 8, 10].map((i) => calls[i]!), [
       ["GET", "/api/v1/setup"],
       ["POST", "/api/v1/setup/apply", { noKey: true, body: { templateId: "jewelry", timeZone: "Europe/London" } }],
+      ["POST", "/api/v1/setup/apply", { noKey: true, body: general }],
       ["POST", `/api/v1/setup/booking-pages/${PAGE}/published`, { key: "key-1", body: { published: true } }],
       ["PUT", `/api/v1/booking/pages/${PAGE}`, { key: "key-3", body: { changes: { title: "Visit us", description: null } } }],
       ["POST", "/api/v1/crm/deals", { key: "key-2", body: dealReq }]]);

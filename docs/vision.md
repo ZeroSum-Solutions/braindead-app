@@ -90,7 +90,7 @@ Verdicts: **Keep** (build it in its stage), **Reshape** (build a safer or cheape
 | ID | Idea | Verdict | Today | Next |
 |---|---|---|---|---|
 | V-01 | Voice-first intake after sign-up | Reshape | No public sign-up (B09). Voice serves only uploaded audio and voicemail (`packages/core/src/transcription`). No owner microphone path | One resumable interview with an editable transcript; voice and text feed the same record (B17, B24, ZSB-75). Whether launch is voice-first or text-first is D-6. Voice never approves a recipient, an amount or a term (`direction.md` rule 5) |
-| V-02 | Routing that picks the next questions | Keep | Setup applies one of four templates (`packages/core/src/setup/handlers.ts`, `industry-templates.md`) | ZSB-70: a typed, resumable question graph with two entry points |
+| V-02 | Routing that picks the next questions | Keep | Setup applies one of four trade templates, or a general one with the facts the owner confirms on one screen (`packages/core/src/setup/handlers.ts`, `industry-templates.md`) | ZSB-70: a typed, resumable question graph with two entry points |
 | V-03 | New business: idea to plan from zero | Keep | Nothing in ZSB. ZAB-58 builds a guided start flow for 2027-01-14 | ZSB-70 and ZSB-71. Who builds the flow is D-3; records stay in ZSB |
 | V-04 | Existing business: problems and goals | Keep | Nothing | ZSB-70: its own first questions; confirm current tools and data before suggesting change |
 | V-05 | GenUI cards in the chat | Reshape | Nothing | A fixed set of typed cards only (URL, cited finding, correction, plan step). Never free HTML |

@@ -82,3 +82,4 @@ export { createBookingLinkProvider } from "./templates/booking-link.js";
 export * from "./browser/index.js";
 export * from "./enrichment/index.js";
 export * from "./shopify/index.js";
+export * from "./sign-up/index.js";

@@ -48,42 +48,46 @@ export async function readRequestBytes(
   } catch { return c.json(apiErrorBody("ValidationFailed", "Invalid request body"), 400); }
 }
 
-export function connectionsInternalRoutes(config: {
-  readonly worker: Pick<ConnectionsWorker, "link" | "complete" | "cancel" | "run" | "disconnect" | "takeNonce"> | null;
-  readonly native?: ShopifyWorkerOps | null; readonly env: ConnectorEnv;
-  readonly secrets: { readonly current: string; readonly previous?: string }; readonly clock: { now(): Date };
+export interface SignedDispatchConfig {
+  readonly env: ConnectorEnv; readonly secrets: { readonly current: string; readonly previous?: string };
+  readonly clock: { now(): Date }; readonly readTimeoutMs?: number;
   readonly onRefused?: (op: string, reason: string) => void; readonly onError?: (e: unknown) => void;
-  readonly readTimeoutMs?: number;
+}
+/** C-3: bounded body, signature, then nonce, before `exec` sees anything. A failure is a bare 503. */
+export const signedDispatch = (config: SignedDispatchConfig, offMessage: string) => async (
+  c: Context, label: string, worker: Pick<ConnectionsWorker, "takeNonce">,
+  exec: (body: string, signal: AbortSignal) => Promise<Response>,
+): Promise<Response> => {
+  const unavailable = () => c.json(apiErrorBody("Unavailable", offMessage), 503);
+  c.header("Cache-Control", "no-store");
+  const url = new URL(c.req.url);
+  if (url.search !== "") return c.json(apiErrorBody("ValidationFailed", "No query string is accepted"), 400);
+  const bytes = await readRequestBytes(c, MAX_BODY_BYTES, config.readTimeoutMs, 400);
+  if (bytes instanceof Response) return bytes;
+  let body: string;
+  try { body = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch { return c.json(apiErrorBody("ValidationFailed", "Invalid request body"), 400); }
+  const verified = await verifyConnectorRequest({
+    secrets: config.secrets, env: config.env, host: c.req.header("host") ?? url.host,
+    method: c.req.method, path: url.pathname, headers: c.req.raw.headers, body, now: config.clock.now(),
+    takeNonce: (jti, expiresAt) => worker.takeNonce(jti, expiresAt),
+  }).catch((e: unknown) => { config.onError?.(e); return null; });
+  if (verified === null) return unavailable();
+  if (!verified.ok) {
+    config.onRefused?.(label, verified.reason);
+    return c.json(apiErrorBody("Unauthorized", "Invalid internal credentials"), 401);
+  }
+  try { return await exec(body, AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(OPERATION_BUDGET_MS)])); }
+  catch (e) { config.onError?.(e); return unavailable(); }
+};
+
+export function connectionsInternalRoutes(config: SignedDispatchConfig & {
+  readonly worker: Pick<ConnectionsWorker, "link" | "complete" | "cancel" | "run" | "disconnect" | "takeNonce"> | null;
+  readonly native?: ShopifyWorkerOps | null;
 }) {
   const app = new Hono().use("*", responseHeaders);
   const notFound = (c: Context) => c.json(apiErrorBody("NotFound", "Route not found"), 404);
-  const unavailable = (c: Context) => c.json(apiErrorBody("Unavailable", "Connections are unavailable"), 503);
-  const badBody = (c: Context) => c.json(apiErrorBody("ValidationFailed", "Invalid request body"), 400);
-
-  async function dispatch(
-    c: Context, label: string, worker: Pick<ConnectionsWorker, "takeNonce">,
-    exec: (body: string, signal: AbortSignal) => Promise<Response>,
-  ): Promise<Response> {
-    c.header("Cache-Control", "no-store");
-    const url = new URL(c.req.url);
-    if (url.search !== "") return c.json(apiErrorBody("ValidationFailed", "No query string is accepted"), 400);
-    const bytes = await readRequestBytes(c, MAX_BODY_BYTES, config.readTimeoutMs, 400);
-    if (bytes instanceof Response) return bytes;
-    let body: string;
-    try { body = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return badBody(c); }
-    const verified = await verifyConnectorRequest({
-      secrets: config.secrets, env: config.env, host: c.req.header("host") ?? url.host,
-      method: c.req.method, path: url.pathname, headers: c.req.raw.headers, body, now: config.clock.now(),
-      takeNonce: (jti, expiresAt) => worker.takeNonce(jti, expiresAt),
-    }).catch((e: unknown) => { config.onError?.(e); return null; });
-    if (verified === null) return unavailable(c);
-    if (!verified.ok) {
-      config.onRefused?.(label, verified.reason);
-      return c.json(apiErrorBody("Unauthorized", "Invalid internal credentials"), 401);
-    }
-    try { return await exec(body, AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(OPERATION_BUDGET_MS)])); }
-    catch (e) { config.onError?.(e); return unavailable(c); }
-  }
+  const dispatch = signedDispatch(config, "Connections are unavailable");
 
   return app
     .post("/internal/connections/:operation", async (c) => {

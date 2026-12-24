@@ -5,19 +5,19 @@ import { DEMO_BOOKING_PAGE, DEMO_PIPELINE, DEMO_RESOURCES } from "../src/lib/api
 import { expectFail, expectFails, FB, makeDemo, mkKeys, NF } from "./fixture-kit";
 
 const [NOW, MISSING] = [new Date("2026-11-07T10:00:00.000Z"), "7c9e1b3d-5f7a-4b9c-8d1e-000000000000"];
-const LISTED = INDUSTRY_TEMPLATE_IDS.filter((id) => id !== GENERAL_TEMPLATE_ID);
+const INDUSTRIES = INDUSTRY_TEMPLATE_IDS.filter((id) => id !== GENERAL_TEMPLATE_ID);
 const [adapter, key] = [() => makeDemo(NOW), mkKeys("setup")];
 
 describe("demo adapter: setup", () => {
-  it("starts empty with four previews and hides internals", async () => {
+  it("starts empty with five previews and hides internals", async () => {
     const api = adapter(), read = setupReadSchema.parse(await api.getSetup());
-    expect([read.applied, read.timeZone, read.templates.map((t) => t.id)]).toEqual([null, null, LISTED]);
+    expect([read.applied, read.timeZone, read.templates.map((t) => t.id)]).toEqual([null, null, [...INDUSTRY_TEMPLATE_IDS]]);
     expect(read.templates[0]!.resource.weekly.length).toBeGreaterThan(0);
     for (const n of ["seedWording", "confirmTimeZone", "profileTimeZone"]) expect((api as unknown as Record<string, unknown>)[n])
       .toBeUndefined();
   });
 
-  it.each(LISTED)("applies %s beside seed records, offline, in confirmed zone", async (id) => {
+  it.each(INDUSTRIES)("applies %s beside seed records, offline, in confirmed zone", async (id) => {
     const api = adapter(), tpl = INDUSTRY_TEMPLATES[id], ans = await api.applyTemplate({ templateId: id, timeZone: "Europe/London" });
     const [pipelines, resources, pages] = await Promise.all([api.listPipelines(), api.listResources(), api.listBookingPages()]);
     expect([ans.replayed, ans.result, pipelines.map((p) => p.id), pipelines[1]!.stages.map((s) => [s.name, s.outcome]),
@@ -38,6 +38,31 @@ describe("demo adapter: setup", () => {
     }
   });
 
+  it("applies general with its facts, replays them, and refuses other facts or a stale revision (IT-12)", async () => {
+    const api = adapter(), closed = { wed: null, thu: null, fri: null, sat: null, sun: null };
+    const facts = { expectedRevision: 2, displayName: "Rowe Pianos", description: "We tune pianos.", services: ["Tuning"],
+      hours: { mon: { open: "09:05", close: "12:00" }, tue: { open: "18:00", close: "24:00" }, ...closed } };
+    const apply = (patch: object = {}, timeZone = "Europe/London") =>
+      api.applyTemplate({ templateId: "general", timeZone, facts: { ...facts, ...patch } });
+    api.editBusinessElsewhere({ tone: "Warm." });
+    await expectFail(apply({ expectedRevision: 1 }), { kind: "conflict", reason: "stale_revision" });
+    await expectFail(api.applyTemplate({ templateId: "general", timeZone: "Europe/London" }), { kind: "validation" });
+    expect([(await api.getSetup()).applied, (await api.listPipelines()).length]).toEqual([null, 1]);
+
+    const first = await apply(), after = await api.getBusiness();
+    expect([first.replayed, Object.keys(first).sort(), after]).toMatchObject([false, ["actionId", "replayed", "result"],
+      { displayName: "Rowe Pianos", services: ["Tuning"], hours: facts.hours, tone: "Warm.", timeZone: "Europe/London", revision: 3 }]);
+    expect(Object.keys(after.factMarks).sort()).toEqual(["description", "displayName", "hours", "services", "timeZone", "tone"]);
+    expect(await apply({ expectedRevision: 3 })).toEqual({ ...first, replayed: true });
+    for (const again of [apply({ services: ["Repairs"] }), apply({}, "UTC")])
+      await expectFail(again, { kind: "conflict", reason: "setup_facts_differ" });
+
+    // Monday 9 November in London: the slot grid starts at 09:15, and Tuesday's last visit ends at midnight.
+    const { slots } = await api.getSlots({ resourceId: first.result.resourceId, from: "2026-11-09T00:00:00.000Z", to: "2026-11-11T00:00:00.000Z" });
+    expect([slots[0]!.startsAt, slots.at(-1)!.endsAt]).toEqual(["2026-11-09T09:15:00.000Z", "2026-11-11T00:00:00.000Z"]);
+    expect((await api.listBookingPages()).find((p) => p.id === first.result.bookingPageId)!.published).toBe(false);
+  });
+
   it("handles replay, existing wording, error order, zone aliases, staff reads, horizon, and page edits (P-24)", async () => {
     const api = adapter(), apply = (templateId: string, timeZone: string) => api.applyTemplate({ templateId, timeZone });
     const first = await apply("agency", "America/Chicago");
@@ -51,11 +76,8 @@ describe("demo adapter: setup", () => {
     const er = adapter();
     er.actAs("staff");
     await expectFail(er.applyTemplate({ templateId: "nope", timeZone: "Mars/Olympus" }), { ...FB, status: 403 });
+    await expectFail(er.applyTemplate({ templateId: "general", timeZone: "UTC" }), { ...FB, status: 403 }); // Before the missing facts.
     er.actAs("owner");
-    // The demo has no screen for the facts yet, so it does not take them and then drop them.
-    const nine = { open: "09:00", close: "17:00" }, facts = { expectedRevision: 1, displayName: "Rowe Pianos", description: "We tune pianos.",
-      services: ["Tuning"], hours: { mon: nine, tue: null, wed: null, thu: null, fri: null, sat: null, sun: null } };
-    await expectFail(er.applyTemplate({ templateId: "general", timeZone: "UTC", facts } as { templateId: string; timeZone: string }), { ...NF, status: 404 });
     expect((await er.getSetup()).applied).toBeNull();
     await expectFails([[er.applyTemplate({ templateId: "nope", timeZone: "Mars/Olympus" }), { ...NF, status: 404 }],
       [er.applyTemplate({ templateId: "jewelry", timeZone: "Mars/Olympus" }),

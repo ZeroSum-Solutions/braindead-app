@@ -784,6 +784,24 @@ signed attempt token and the browser key, both forwarded by the dashboard in hea
 URL. `invalid` is a 400; everything else is a 303 to `CONNECTIONS_RETURN_URL?connection=connected|confirm|pending|error`
 (with `&reason=` on error). All answers are `Cache-Control: no-store` with `Referrer-Policy: no-referrer`.
 
+## Sign-up worker (`POST /internal/sign-up/<operation>`)
+
+docs/requirements/sign-up.md. Public sign-up is off by default. It can be switched on for preview only: on a
+production deployment (`VERCEL_ENV=production`, which Vercel sets) it stays off whatever these variables say.
+Before switching it on, set the hosted Auth limit on emails per hour as SU-8 says.
+This worker is the only code that creates a signed-up user (`start`) or its tenant (`complete`). The API
+will call it with requests signed as in connections.md C-3, under a secret of its own. It has its own
+function and database pool, and no cron. Off, both paths answer 404. Errors name the variable, never the value.
+
+| Variable | Meaning |
+|---|---|
+| `SIGN_UP_WORKER` | `on` or `off` (default). On requires every variable below except the previous secret. |
+| `SIGN_UP_ENV` | `preview`. Any other value is refused until production sign-up opens (sign-up.md SU-1). |
+| `SIGN_UP_INTERNAL_SECRET` | 32+ characters, for sign-up alone (`openssl rand -hex 32`). |
+| `SIGN_UP_INTERNAL_PREVIOUS_SECRET` | Optional, during a rotation; must differ from the current one. |
+| `SIGN_UP_DATABASE_URL` | A login that may `SET ROLE service_role`, through the **session** pooler (port 5432): the locks that stop two tenants for one address need one session. Non-loopback hosts need `DATABASE_CA_CERT` and no query string. |
+| `ZS_TARGET_REF`, `SUPABASE_SERVICE_ROLE_KEY` | The Supabase project and its `service_role` key, as for the native Shopify tier. |
+
 ## Response headers (`src/response-headers.ts`)
 
 One middleware, first in `createApp`, in every cron function's Hono app, and inside `connectionsInternalRoutes` and
@@ -1005,7 +1023,7 @@ against the pinned Supabase Root 2021 CA.
    | Project | Build command | Output |
    |---|---|---|
    | API (`prj_rQtMc5wZyNnH6MnVmFvfRwFepawQ`) | `pnpm build:vercel` | One Node 24 function from `src/vercel.ts` for every path. No cron functions, no crons. **The build fails while any `*_CRON_SCHEDULE` is set**, so a deploy cannot drop a live cron unnoticed. |
-   | Workers (`prj_9lJeWdmlzOJ8WMx99PaCU7l8UGdl`) | `pnpm build:vercel:worker` | Twenty-four functions, `/cron/delivery`, `/cron/billing`, `/cron/calendar`, `/cron/activepieces`, `/cron/followup`, `/cron/connections`, `/cron/outreach`, `/cron/intake-sweep` and the five `/internal/connections/<operation>` routes, each reached only by its exact path (anchored routes, `^/cron/<name>$`), and the `crons` from the `*_CRON_SCHEDULE` build variables. No API app: any other path matches no route and is a 404. |
+   | Workers (`prj_9lJeWdmlzOJ8WMx99PaCU7l8UGdl`) | `pnpm build:vercel:worker` | Twenty-six functions, `/cron/delivery`, `/cron/billing`, `/cron/calendar`, `/cron/activepieces`, `/cron/followup`, `/cron/connections`, `/cron/outreach`, `/cron/intake-sweep`, the five `/internal/connections/<operation>` routes, the ten `/internal/shopify/<operation>` routes with `/webhooks/shopify`, and the two `/internal/sign-up/<operation>` routes, each reached only by its exact path (anchored routes, `^/cron/<name>$`), and the `crons` from the `*_CRON_SCHEDULE` build variables. No API app: any other path matches no route and is a 404. |
 
    `build-vercel.mjs <api|worker> [dir]` cleans only its default `.vercel/output`; a directory
    given as `dir` must not exist or be empty, or the script stops before writing anything.
@@ -1062,6 +1080,8 @@ against the pinned Supabase Root 2021 CA.
    | `IMAGE_WORKER`, `IMAGE_DATABASE_URL`, `IMAGE_SERVICE_DATABASE_URL`, `IMAGE_INTERVAL_MS` | **no** | no (the Mac's image worker) |
    | `CONNECTIONS_DATABASE_URL`, `CONNECTIONS_SHOPIFY_AUTH_CONFIG_ID`, `CONNECTIONS_CALLBACK_URL` (with `COMPOSIO_API_KEY`, listed above) | **no** | yes |
    | `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`, `SHOPIFY_CLIENT_SECRET_PREVIOUS`, `SHOPIFY_TOKEN_SEAL_KEY`, `SHOPIFY_TOKEN_SEAL_KEY_ID`, `SHOPIFY_TOKEN_SEAL_KEY_PREVIOUS`, `SHOPIFY_TOKEN_SEAL_KEY_PREVIOUS_ID`, `SHOPIFY_API_VERSION`, `SHOPIFY_PLAN_GRACE_DAYS`, `SUPABASE_SERVICE_ROLE_KEY`, `HUB_SIGN_IN_URL` (the native Shopify tier) | **no** | yes |
+   | `SIGN_UP_WORKER`, `SIGN_UP_DATABASE_URL` (with `ZS_TARGET_REF` and `SUPABASE_SERVICE_ROLE_KEY`, above) | **no** | yes (preview only) |
+   | `SIGN_UP_ENV`, `SIGN_UP_INTERNAL_SECRET`, `SIGN_UP_INTERNAL_PREVIOUS_SECRET` | not yet (the API side of sign-up.md comes next) | yes (preview only) |
    | `CONNECTIONS_ENV`, `CONNECTIONS_INTERNAL_SECRET`, `CONNECTIONS_INTERNAL_PREVIOUS_SECRET` (the signing secrets and environment; the same values in both projects) | yes (the API signs with them) | yes |
    | `ORDER_REPLIES` (the switch of order replies; no secret; the same value in both projects) | yes (off: the route is 404) | yes |
    | `CONNECTIONS_WORKER_URL`, `CONNECTIONS_STATE_SECRET`, `CONNECTIONS_STATE_PREVIOUS_SECRET`, `CONNECTIONS_RETURN_URL`, `CONNECTIONS_EMBEDDED_ADDRESS_SECRET` (the API side only; the last one also on the dashboard project) | yes | no |

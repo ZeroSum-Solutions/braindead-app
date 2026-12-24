@@ -14,11 +14,14 @@ export const PreviewCard = ({ id, title, children }: { id: string; title: string
   <Card aria-labelledby={id}><CardHeader className="mb-2"><CardTitle id={id}>{title}</CardTitle></CardHeader>{children}</Card>
 );
 
-/** Everything one apply adds. */
-export function TemplatePreview({ template: t, headingRef }: { template: IndustryTemplatePreview; headingRef?: Ref<HTMLHeadingElement> }) {
+/** Everything one apply adds. The confirm step of `general` passes its own heading, hours label and first card. */
+export function TemplatePreview({ template: t, headingRef, title = t.label, lead = t.summary, hoursLabel = "Opening hours", businessName, first }: {
+  template: IndustryTemplatePreview; headingRef?: Ref<HTMLHeadingElement>;
+  title?: string; lead?: string; hoursLabel?: string; businessName?: string; first?: ReactNode;
+}) {
   const { resource: r, bookingPage: p } = t;
   const hourRows: [string, ReactNode][] = [
-    ["Opening hours", hoursNodes(r.weekly)],
+    [hoursLabel, hoursNodes(r.weekly)],
     ["Length", `${durationLabel(r.slotLengthMinutes)}, starting every ${durationLabel(r.slotStepMinutes)}`],
     ...(r.bufferBeforeMinutes > 0 ? [["Kept free before", durationLabel(r.bufferBeforeMinutes)] as [string, ReactNode]] : []),
     ...(r.bufferAfterMinutes > 0 ? [["Kept free after", durationLabel(r.bufferAfterMinutes)] as [string, ReactNode]] : []),
@@ -27,7 +30,8 @@ export function TemplatePreview({ template: t, headingRef }: { template: Industr
   const msgRows: [string, ReactNode][] = [
     ...t.messages.map((m): [string, ReactNode] => [
       KIND_COPY[m.agentKind].title,
-      <>{m.subject ? <span className="block">{m.subject}</span> : null}<span className="block text-meta">{messageTimingLine(m)}</span></>,
+      <>{m.subject ? <span className="block break-words">
+        {businessName ? m.subject.replaceAll("{business_name}", () => businessName) : m.subject}</span> : null}<span className="block text-meta">{messageTimingLine(m)}</span></>,
     ]),
     ["Recommended connections", connectionsLine(t)],
   ];
@@ -42,11 +46,12 @@ export function TemplatePreview({ template: t, headingRef }: { template: Industr
     <>
       <header className="mb-6 lg:mb-8">
         <h1 ref={headingRef} tabIndex={-1} className="text-2xl leading-tight font-extrabold tracking-display outline-none lg:text-3xl">
-          {t.label}
+          {title}
         </h1>
-        <p className="mt-2 text-body text-muted">{t.summary}</p>
+        <p className="mt-2 text-body text-muted">{lead}</p>
       </header>
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-cols-2 lg:gap-4">
+        {first}
         <PreviewCard id="preview-pipeline-title" title={`Pipeline: ${t.pipeline.name}`}>
           <ol className="divide-y divide-border-soft" data-testid="preview-stages">
             {t.pipeline.stages.map((s) => (

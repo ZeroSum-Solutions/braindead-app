@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import type { ApprovalView } from "@zs/contracts";
 import { ActionButton, FactList, LINK_CLS, queryFallback, useIntentMutation, When } from "@/components/account/shared";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,7 @@ import { createIntentKeys, type IntentKeys } from "@/lib/intent-key";
 import { useApprovals, useDisplayZone, useKeys } from "@/lib/queries";
 import { APPROVE_REPLIES, useCan, useTenantId } from "@/lib/session";
 import {
-  canApproveHere, canRetry, cardTitle, channelLabel, customerName, doneMessage, elsewhereText, failureText, goneText, lookLink, noteFailure,
+  canApproveHere, canRetry, cardTitle, channelLabel, customerName, doneMessage, elsewhereText, failureText, focusOrder, goneText, lookLink, noteFailure,
   payloadRows, queueRows, requesterLabel, retryLabel, settleFailures, type Decision, type Failures, type QueueRow,
 } from "./approvals-model";
 
@@ -26,12 +26,12 @@ const Text = ({ children, className = "", id }: { children: string; className?: 
 const RecordLink = ({ href, children }: { href: string; children: string }) => (
   <Link href={href} className={`${LINK_CLS} max-w-full`}><span className="min-w-0 [overflow-wrap:anywhere]">{children}</span></Link>
 );
-/** What tells two cards with the same title apart: it describes their buttons. */
-const aboutId = (a: ApprovalView) => `approval-${a.id}-about`;
+/** What tells two cards with the same title apart: it describes their buttons. For a send, the address and the words. */
+const aboutId = (a: ApprovalView) => `approval-${a.id}-about`, toId = (a: ApprovalView) => `approval-${a.id}-to`;
 
 const sendFacts = (a: ApprovalView, send: NonNullable<ApprovalView["send"]>): Fact[] => [
   ["To", <><RecordLink href={`/customers/${encodeURIComponent(send.contactId)}`}>{customerName(a) ?? "No name on file"}</RecordLink>
-    <Text>{send.destination ?? "No address when this was written"}</Text></>, "approval-to"],
+    <Text id={toId(a)}>{send.destination ?? "No address when this was written"}</Text></>, "approval-to"],
   ["Channel", channelLabel(send.channel), "approval-channel"],
   ...(send.subject === null ? [] : [["Subject", <Text>{send.subject}</Text>, "approval-subject"] satisfies Fact]),
   ["Message", <Text id={aboutId(a)}>{send.body}</Text>, "approval-body"],
@@ -58,7 +58,7 @@ function ApprovalCard({ row: { approval: a, failure, gone }, zone, canDecide, bu
   const [title, look, titleId] = [cardTitle(a), lookLink(a), `approval-${a.id}`];
   const button = (decision: Decision, label: string, busyLabel: string) => (
     <ActionButton variant={decision === "approve" ? "primary" : "secondary"} label={label} busyLabel={busyLabel}
-      aria-label={`${label}: ${title}`} aria-describedby={aboutId(a)} busy={busy?.id === a.id && busy.decision === decision} disabled={busy !== null}
+      aria-label={`${label}: ${title}`} aria-describedby={a.send ? `${toId(a)} ${aboutId(a)}` : aboutId(a)} busy={busy?.id === a.id && busy.decision === decision} disabled={busy !== null}
       onClick={() => onDecide(a, decision)} />
   );
   return (
@@ -99,7 +99,7 @@ function useDesk() {
 export function ApprovalsView() {
   const [api, toast, tenantId, canDecide, zone] = [useApi(), useToast(), useTenantId(), useCan(APPROVE_REPLIES), useDisplayZone()];
   const [list, region] = [useApprovals(), useRef<HTMLDivElement>(null)];
-  const { intents, failures, change } = useDesk();
+  const { intents, failures, change } = useDesk(), [qc, listKey, order] = [useQueryClient(), useKeys().keys.approvals, useRef<string[]>([])];
   const act = useIntentMutation<{ approval: ApprovalView; decision: Decision }, unknown>({
     intents, failOffline: true,
     run: ({ approval, decision }, o) => decision === "approve" ? api.approveApproval(approval.id, o) : api.rejectApproval(approval.id, o),
@@ -107,22 +107,26 @@ export function ApprovalsView() {
     // The approved action can be of any type, so nothing read before it is trusted after it.
     invalidate: () => [[tenantId]],
     onSuccess: (_result, { approval, decision }) => {
+      // Decided for good, also when the list then fails to reload.
+      qc.setQueryData<typeof list.data>(listKey, (data) => data && { ...data,
+        pages: data.pages.map((page) => ({ ...page, items: page.items.filter((item) => item.id !== approval.id) })) });
       change((all) => settleFailures(all, approval)); toast(doneMessage(approval, decision), "success");
     },
     onError: (error, { approval, decision }) => change((all) => noteFailure(all, { approval, decision, error })),
   });
-  // The button that held the focus may be gone: its card takes it, or the list when the card left too.
+  // The button that held the focus may be gone: its card takes it, the nearest one when the card left too, or else the list.
+  const focusFirst = useCallback((ids: readonly string[]) => {
+    const cards = ids.map((id) => region.current?.querySelector<HTMLElement>(`[data-approval="${id}"]`));
+    (cards.find((card) => card) ?? region.current)?.focus({ preventScroll: true });
+  }, []);
   const decided = act.isPending ? null : act.variables?.approval.id;
-  useEffect(() => {
-    if (!decided || document.activeElement !== document.body) return;
-    (region.current?.querySelector<HTMLElement>(`[data-approval="${decided}"]`) ?? region.current)?.focus({ preventScroll: true });
-  }, [decided, act.submittedAt]);
+  useEffect(() => { if (decided && document.activeElement === document.body) focusFirst(order.current); }, [decided, act.submittedAt, focusFirst, order]);
   const dismiss = (id: string) => {
-    change((all) => new Map([...all].filter(([key]) => key !== id))); region.current?.focus({ preventScroll: true });
+    focusFirst(focusOrder(rows, id).slice(1)); change((all) => new Map([...all].filter(([key]) => key !== id)));
   };
 
   const busy = act.isPending ? { id: act.variables.approval.id, decision: act.variables.decision } : null;
-  const rows = queueRows(list.data?.pages.flatMap((page) => page.items) ?? [], failures);
+  const rows = queueRows(list.data?.pages.flatMap((page) => page.items) ?? [], failures, list.hasNextPage);
   return (
     <>
       <PageHeader title="Approvals" description={canDecide
@@ -135,7 +139,7 @@ export function ApprovalsView() {
               ? "Replies and other changes show here when they need your approval." : "Your requests show here until an owner decides."}</EmptyState>
           ) : rows.map((row) => (
             <ApprovalCard key={row.approval.id} row={row} zone={zone} canDecide={canDecide} busy={busy} onDismiss={dismiss}
-              onDecide={(approval, decision) => act.mutate({ approval, decision })} />
+              onDecide={(approval, decision) => { order.current = focusOrder(rows, approval.id); act.mutate({ approval, decision }); }} />
           ))}
           {list.isFetchNextPageError ? <ErrorNote error={list.error} retry={() => void list.fetchNextPage()} /> : null}
           {list.hasNextPage ? ( // Asking for a page would cancel a reload that is still under way, and keep a decided card.

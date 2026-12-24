@@ -19,18 +19,22 @@ export function LoadingRows({ rows = 3, label = "Loading" }: { rows?: number; la
 const NOTE_CLS = "flex items-start rounded-md text-sm text-fg-2";
 const ACTION = "mt-2 min-h-11 font-bold text-accent-ink underline-offset-4 hover:underline";
 
-export function ErrorNote({ error, retry, message: override }: {
+export function ErrorNote({ error, retry, reload = false, message: override }: {
   error: unknown; retry?: (() => void) | undefined; message?: string | undefined;
+  /** Only a new page load helps, and an app on the Home Screen has no reload button of its own. */
+  reload?: boolean;
 }) {
   const message = override ?? (isApiError(error) ? error.message : "Something went wrong. Try again.");
   const signedOut = isApiError(error) && error.kind === "unauthorized";
-  const onClick = signedOut ? () => window.location.assign(readEnvConfig().mode === "live" ? "/sign-in" : "/") : retry;
+  const onClick = signedOut ? () => window.location.assign(readEnvConfig().mode === "live" ? "/sign-in" : "/")
+    : reload ? () => window.location.reload() : retry;
+  const action = signedOut ? "Sign in again" : reload ? "Reload the page" : "Try again";
   return (
     <div role="alert" className={cn(NOTE_CLS, "gap-3 bg-danger-tint p-4")}>
       <WarningCircle size={20} aria-hidden className="mt-px shrink-0 text-danger" />
       <div className="flex-1">
         <p>{message}</p>
-        {onClick ? <button type="button" onClick={onClick} className={ACTION}>{signedOut ? "Sign in again" : "Try again"}</button> : null}
+        {onClick ? <button type="button" onClick={onClick} className={ACTION}>{action}</button> : null}
       </div>
     </div>
   );

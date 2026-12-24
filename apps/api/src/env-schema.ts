@@ -5,6 +5,8 @@ import { z } from "zod";
 export const LOOPBACK: ReadonlySet<string> = new Set(["127.0.0.1", "::1", "localhost"]);
 export const int = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
 export const switchSchema = z.enum(["on", "off"]).default("off");
+/** Vercel sets VERCEL_ENV itself, so a variable copied to the wrong target cannot change it. */
+export const isProductionDeployment = (env: Readonly<Record<string, string | undefined>>) => env.VERCEL_ENV === "production";
 export const problems = (error: z.ZodError) =>
   error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; ");
 
