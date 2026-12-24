@@ -197,4 +197,43 @@ describe("Inbox reply through the delivery worker", () => {
       "UPDATE crm_contacts SET normalized_email=NULL, e164_phone='+15555550143' WHERE tenant_id=$1 AND id=$2", [env.a, c9.contactId])))))
       .toMatchObject({ code: "Conflict", details: { reason: "destination_changed", destination: null } });
   });
+
+  it("never approves an address on a retry that no answer has shown (A-16)", async () => {
+    const asks = (id: string) => env.rows<{ status: string }>("SELECT status FROM approvals WHERE tenant_id=$1 AND target_id=$2 ORDER BY status", [env.a, id]);
+    const open = async () => { const c = await customer(), id = (await draftFor(c.contactId)).result.id; await revokePend(id); return { ...c, id }; };
+    // The address changes just before the call asks for the send, and the answer that says so is lost.
+    for (const named of [false, true]) {
+      const c = await open(), to = `lost-${c.email}`, k = randomUUID(), body = named ? { destination: c.email } : {};
+      const first = await apErr(c.id, body, k, afterFirstTenantTx(env, () => setE(c.contactId, to)));
+      expect(first).toMatchObject({ code: "Conflict", details: { reason: "destination_changed", destination: to } });
+      expect((await apErr(c.id, body, k))!.details).toEqual(first!.details);
+      expect([await asks(c.id), (await reply(c.id)).status]).toEqual([[{ status: "pending" }, { status: "revoked" }], "draft"]);
+      expect(await apErr((await open()).id, body, k)).toMatchObject({ code: "IdempotencyConflict" });
+      // Naming the new address says that the owner saw it, also with the same key.
+      const done = await s().approveReply(c.id, { destination: to }, k);
+      expect(done.result.status).toBe("approved");
+      expect(await s().approveReply(c.id, { destination: to }, k)).toEqual(done);
+      await worker().runOnce();
+      expect(provider.delivered.at(-1)!.request).toMatchObject({ to });
+    }
+    // The call dies between asking and approving. Its retry cannot tell the two apart, so it goes on only for a named address.
+    for (const named of [false, true]) {
+      const c = await open(), k = randomUUID(), body = named ? { destination: c.email } : {}, db = env.database.db;
+      const dies = { ...db, tenant: async (...a: Parameters<typeof db.tenant>) => {
+        if ((await asks(c.id)).some((r) => r.status === "pending")) throw new Error("connection lost");
+        return db.tenant(...a);
+      } } as typeof db;
+      expect(await apErr(c.id, body, k, dies)).toMatchObject({ message: "connection lost" });
+      const again = await apErr(c.id, body, k);
+      if (named) expect(again).toBeNull();
+      else expect(again).toMatchObject({ details: { reason: "destination_changed", destination: c.email, approvalId: await pendId(c.id) } });
+      expect((await reply(c.id)).status).toBe(named ? "approved" : "draft");
+    }
+    // A finished call replays, with or without the address.
+    const c = await open(), k = randomUUID(), done = await s().approveReply(c.id, {}, k);
+    expect(await s().approveReply(c.id, {}, k)).toEqual(done);
+    // A key that drafted the reply is refused as used, not answered as a changed address.
+    const own = randomUUID(), mine = (await s().draftReply({ contactId: c.contactId, subject: "Hi", body: "Hello." }, own)).result.id;
+    expect(await apErr(mine, {}, own)).toMatchObject({ code: "IdempotencyConflict" });
+  });
 });
