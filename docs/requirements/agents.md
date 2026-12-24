@@ -602,8 +602,9 @@ API, and only then a button for the stop. The new worker reads the hold table be
 needs the migration. An older dashboard rejects an Inbox reply that ended `agents_stopped`. An older
 worker does not know holds and sends a held message, so the API, which is what lets anyone stop, goes last,
 after the last run of the old workers has ended (30 seconds on Vercel; restart a worker that runs
-elsewhere). A request that the old API still runs, up to 30 seconds more, does not know the stop either:
-press stop again after that, which sweeps again.
+elsewhere). Nobody uses the stop until the last request of the old API has ended too (30 seconds after the
+deploy): such a request does not know the stop and can still queue an agent's send just after it. If someone
+did stop earlier, stop again after that, which sweeps again.
 
 To roll back, roll back the API only and keep the migration, the dashboard and the workers, which keep
 every held message held. The older API cannot resume a tenant or decide a held message, and it does not
