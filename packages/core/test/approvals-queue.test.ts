@@ -1,7 +1,7 @@
 // approvals.md A-11, A-17: the approvals queue reads under zs_runtime.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import type { ApprovalView, ListApprovalsQuery } from "@zs/contracts";
-import { agentActorId, derivedId } from "../src/index.js";
+import { approvalViewSchema, type ApprovalView, type ListApprovalsQuery } from "@zs/contracts";
+import { agentActorId, derivedId, seatActorId } from "../src/index.js";
 import { DAY, HOUR, expectErr, openTwoTenant, uid } from "./edge-helpers.js";
 
 const START = Date.parse("2026-10-19T08:00:00.000Z"), AT = new Date(START);
@@ -109,10 +109,12 @@ describe("what a card needs (A-12, A-16, A-17)", () => {
     const target: [string, string] = ["contact", id], payload = { contactId: id, resultId: uid() };
     const found = await put({ type: "contact.profile.apply", target, payload, by: derivedId(env.a, "enrichment", "actor") });
     const agent = await put({ by: agentActorId(env.a) }), gone = await put({ by: left.userId });
+    const seat = await put({ by: seatActorId(env.a, "assistant") });
     await env.exec("DELETE FROM tenant_members WHERE id=$1", [left.memberId]);
     expect(await find(found)).toMatchObject({ contact: { id, displayName: "Noor Haddad" }, payload, send: null,
       requester: { kind: "system", name: "enrichment" } });
     expect(await find(agent)).toMatchObject({ contact: null, requester: { kind: "agent", agent: "inquiry_followup" } });
+    expect(approvalViewSchema.parse(await find(seat))).toMatchObject({ contact: null, requester: { kind: "seat", seat: "assistant" } });
     expect(await find(gone)).toMatchObject({ requester: { kind: "person", memberId: null, role: null, email: null } });
   });
 

@@ -1,8 +1,12 @@
-import type { ActionActor, ActionLogEntry, AgentKind, SystemActor } from "@zs/contracts";
+import type { ActionActor, ActionLogEntry, AgentKind, Seat, SystemActor } from "@zs/contracts";
 
 const AGENT_NAMES: Record<AgentKind, string> = {
   inquiry_followup: "Follow-up agent", appointment_reminder: "Reminder agent", review_request: "Review request agent",
   document_intake: "Document agent", voice_receptionist: "Phone agent",
+};
+const SEAT_NAMES: Record<Seat, string> = {
+  chief_of_staff: "Your companion", assistant: "Assistant", sales: "Sales and follow-up", front_desk: "Front desk",
+  marketer: "Marketer", bookkeeper: "Bookkeeper",
 };
 const SYSTEM_NAMES: Record<SystemActor, string> = {
   public_intake: "Your booking page", unsubscribe: "A customer's unsubscribe link", inbound_sms: "An incoming text",
@@ -19,6 +23,7 @@ const APPROVAL_LABEL: Record<NonNullable<ActionLogEntry["approval"]>["status"], 
 
 /** People show by role: the log names no one by email address. */
 export const actorLabel = (actor: ActionActor) => actor.kind === "agent" ? AGENT_NAMES[actor.agent]
+  : actor.kind === "seat" ? SEAT_NAMES[actor.seat]
   : actor.kind === "system" ? SYSTEM_NAMES[actor.name]
   : actor.memberId === null ? "A former member" : actor.role === "owner" ? "Owner" : "Staff";
 

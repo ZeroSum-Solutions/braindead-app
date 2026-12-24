@@ -3,8 +3,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
-  ACTIVE_CURRENCIES, BUSINESS_POLICIES_MAX, WEEKDAYS, currencyLabel,
-  type BusinessProfile, type UpdateBusinessProfileRequest, type Weekday,
+  ACTIVE_CURRENCIES, BUSINESS_POLICIES_MAX, currencyLabel, type BusinessProfile, type UpdateBusinessProfileRequest,
 } from "@zs/contracts";
 import type { BusinessProfileView } from "@/lib/api/types";
 import { Button } from "@/components/ui/button";
@@ -13,20 +12,20 @@ import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { DisabledReason } from "@/components/ui/disabled-reason";
 import { ErrorNote, LoadingRows, PageHeader } from "@/components/ui/states";
 import { Segmented } from "@/components/ui/segmented";
-import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import { isApiError, isSettingsChanged } from "@/lib/api";
 import { useApi, useApiRuntime } from "@/lib/api/react";
 import { timeZoneChoices, zoneName } from "@/lib/agents";
 import {
-  WEEKDAY_NAMES, countryChoices, draftForm, factProvenance, fieldFromIssuePath, newerProfile,
+  countryChoices, draftForm, factProvenance, fieldFromIssuePath, newerProfile,
   normalizedForm, readBusinessForm, serverFieldMessage, toBusinessForm,
-  type BusinessField, type BusinessForm, type BusinessFormErrors, type BusinessTextField, type DayHours,
+  type BusinessField, type BusinessForm, type BusinessFormErrors, type BusinessTextField,
 } from "@/lib/business-profile";
 import { useBusinessProfile, useKeys } from "@/lib/queries";
 import { MANAGE_BUSINESS, useCan, useIdentity, useSession } from "@/lib/session";
 import { singleFlight } from "@/lib/single-flight";
 import { setTheme, type Theme, useTheme } from "@/lib/theme";
+import { OpeningHoursRows } from "./opening-hours";
 import { useIntentMutation } from "./shared";
 
 const THEME_OPTIONS = [
@@ -133,7 +132,6 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
   const countries = useMemo(() => countryChoices(), []);
   const locked = lockedReason !== null;
   const edit = (patch: Partial<BusinessForm>) => setDraft({ revision, form: { ...form, ...patch }, factsLocked });
-  const editDay = (day: Weekday, patch: Partial<DayHours>) => edit({ hours: { ...form.hours, [day]: { ...form.hours[day], ...patch } } });
   const editPolicy = (i: number, patch: Partial<BusinessForm["policies"][number]>) =>
     edit({ policies: form.policies.map((p, at) => (at === i ? { ...p, ...patch } : p)) });
 
@@ -221,27 +219,8 @@ function BusinessFormBody({ profile, reload, lockedReason }: {
         <fieldset id={FIELD_IDS.hours} tabIndex={-1} disabled={factsLocked} className="space-y-2"
           aria-describedby={described("hours", true)}>
           <legend className="mb-1.5 text-sm font-semibold text-fg-2">Opening hours</legend>
-          {WEEKDAYS.map((day) => {
-            const [entry, name] = [form.hours[day], WEEKDAY_NAMES[day]];
-            return (
-              <div key={day} className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-2" data-testid={`hours-${day}`}>
-                <div className="flex w-36 items-center gap-1">
-                  <Switch id={`biz-hours-${day}`} aria-label={`Open on ${name}`} checked={entry.isOpen}
-                    onCheckedChange={(isOpen) => editDay(day, isOpen ? { isOpen } : { isOpen, open: "", close: "" })} />
-                  <label htmlFor={`biz-hours-${day}`} className="text-sm text-fg">{name}</label>
-                </div>
-                {entry.isOpen ? (
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <Input type="time" aria-label={`${name} opens`} aria-invalid={errors.hours ? true : undefined}
-                      className="min-w-0 flex-1" value={entry.open} onChange={(e) => editDay(day, { open: e.target.value })} />
-                    <span className="text-sm text-meta" aria-hidden>to</span>
-                    <Input type="time" aria-label={`${name} closes`} aria-invalid={errors.hours ? true : undefined}
-                      className="min-w-0 flex-1" value={entry.close} onChange={(e) => editDay(day, { close: e.target.value })} />
-                  </div>
-                ) : <span className="text-sm text-meta">Closed</span>}
-              </div>
-            );
-          })}
+          <OpeningHoursRows idPrefix="biz-hours" hours={form.hours} invalid={() => Boolean(errors.hours)}
+            onDay={(day, next) => edit({ hours: { ...form.hours, [day]: next } })} />
           {note("hours", HINTS.hours)}{prov("hours")}
         </fieldset>
         {area("tone", "Tone of voice", 3, HINTS.tone, { disabled: factsLocked, fact: "tone" })}

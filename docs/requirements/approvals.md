@@ -1,6 +1,6 @@
 # M3b: approval and source records
 
-Status: contract for M3b (2026-10-20), revision 7 (2026-12-24). Revision 2 (review round 1):
+Status: contract for M3b (2026-10-20), revision 8 (2026-12-24). Revision 2 (review round 1):
 A-2, A-6, A-7, A-14, F-5. Revision 3 (audit B1): F-4 limits `observedAt` to UTC years 0001
 through 9999, the range CRM consent (crm.md C-9) and booking instants also apply. Records and
 replays accept any stored UTC ISO instant, and a derived `fresh_until` or a clock outside the
@@ -12,6 +12,7 @@ and the rendered subject and body as shown to the approver, and a change of addr
 A-11 reads gain the `send` view. A-1..A-15 are otherwise unchanged.
 Revision 7 (2026-12-24, ZSB-25): `status=pending` in A-11 leaves out expired requests, and
 A-17 adds what the approvals queue shows and counts. The rest is unchanged.
+Revision 8 (2026-12-24, ZSB-29): A-17 names a seat as requester (`agents.md` G-23).
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
 
 Scope: two tenant records the rest of M3 builds on.
@@ -260,8 +261,9 @@ every action type, whatever client renders it, so what a card needs comes from t
 - `GET /v1/approvals/summary` answers `{pending: n}`: the number of rows the caller's own
   `status=pending` list holds at that instant, under the same visibility (A-11) and expiry.
 - `requester` says who asked: `{kind: "person", memberId, role, email}` for a member (all three
-  null once they left the team), `{kind: "agent", agent}` for an agent kind, or `{kind:
-  "system", name}` for a service principal, with the names the action log uses.
+  null once they left the team), `{kind: "agent", agent}` for an agent kind, `{kind:
+  "seat", seat}` for a seat, or `{kind: "system", name}` for a service principal, with the names
+  the action log uses.
 - `contact` is `{id, displayName}` of the customer the approval concerns: the recipient of an
   `inbox.reply.send`, or the target of an action on a contact. Null for any other action and
   when the contact is gone. The name is the current one; the address a send goes to is the
