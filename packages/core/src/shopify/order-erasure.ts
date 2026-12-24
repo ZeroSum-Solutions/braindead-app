@@ -26,6 +26,11 @@ async function rewrite<T extends object>(tx: Transaction, table: "approvals" | "
   return rows;
 }
 const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+/** Whether a key names the order. Letters alone turn up inside any word (`A` in `approval:`), so such a number must stand by itself. */
+const names = (key: string, r: { orderId: string; number: string }) => {
+  const text = key.toLowerCase().replace(UUID, ""), number = r.number.replace(/^#/, "").toLowerCase();
+  return text.includes(r.orderId) || (/[0-9]/.test(number) ? text.includes(number) : new RegExp(`(?<![a-z0-9])${number}(?![a-z0-9])`).test(text));
+};
 
 /** Whose orders a privacy webhook is about: these orders, and any order whose reply goes to this address. */
 export interface OrderCustomer { readonly orderIds: readonly string[]; readonly email: string | null }
@@ -53,8 +58,12 @@ export async function eraseOrderReplies(tx: Transaction, scope: OrderScope, now:
   for (const { tenantId: t, replies } of held) {
     const ids = replies.map((r) => r.id);
     // Lock order everywhere: approval, event, delivery, reply. Whoever decides, sends or proposes now commits first and is then found
-    // below; nobody can start after this (a new proposal reads the first one's row under a lock, approvals/handlers.ts).
-    await tx.query("SELECT 1 FROM approvals WHERE tenant_id=$1 AND target_type='inbox_reply' AND target_id=ANY($2::uuid[]) ORDER BY id FOR UPDATE", [t, ids]);
+    // below; nobody can start after this (a new proposal reads the first one's row under a lock, approvals/handlers.ts). A proposal that
+    // was committed while this waited is not in the list it read, so it reads again until it has locked them all.
+    for (let before = -1, locked = 0; locked !== before;) {
+      before = locked;
+      locked = (await tx.query("SELECT 1 FROM approvals WHERE tenant_id=$1 AND target_type='inbox_reply' AND target_id=ANY($2::uuid[]) ORDER BY id FOR UPDATE", [t, ids])).rows.length;
+    }
     // The worker reads the approval before every attempt (delivery.md D-6), so no later one sends.
     await tx.query(
       `UPDATE approvals SET status='revoked', revoked_by=$3, revoked_at=$4, revoke_note=$5
@@ -87,13 +96,12 @@ export async function eraseOrderReplies(tx: Transaction, scope: OrderScope, now:
            SELECT id::text, target_id::text FROM approvals WHERE tenant_id=$1 AND target_type='inbox_reply' AND target_id=ANY($2::uuid[])) r
          JOIN actions x ON x.tenant_id=$1 AND x.target->>'id'=r.target`, [t, ids]);
     const clean = actions.map((a) => {
-      const r = byReply.get(a.reply)!, text = textOf(a.reply), named = a.key.toLowerCase().replace(UUID, "");
-      const told = named.includes(r.orderId) || named.includes(r.number.replace(/^#/, "").toLowerCase());
+      const r = byReply.get(a.reply)!, text = textOf(a.reply);
       // What a caller proposed is as they sent it: in the request, and for anything but a send also in every answer about the proposal.
       const sent = a.type === "approval.request" ? { ...a.payload, action: { ...a.payload.action, payload: { replyId: a.reply } } } : a.payload;
       const payload = blank(sent, text) as object;
       const answer = a.type.startsWith("approval.") && a.result.actionType !== SEND_REPLY_ACTION ? { ...a.result, payload: { replyId: a.reply } } : a.result;
-      return { id: a.id, key: told ? `redacted:${a.id}` : a.key, payload: a.id === r.draft ? { ...payload, orderNumber: ERASED } : payload,
+      return { id: a.id, key: names(a.key, r) ? `redacted:${a.id}` : a.key, payload: a.id === r.draft ? { ...payload, orderNumber: ERASED } : payload,
         result: a.id === r.draft ? { ...a.result, connectionId: null, orderId: null } : blank(answer, text) };
     });
     await tx.query(`UPDATE actions a SET idempotency_key=x.key, payload=x.payload, result=x.result

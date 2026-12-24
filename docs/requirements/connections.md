@@ -1287,18 +1287,21 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
   - The erasure is one transaction with the event's record, whatever state a reply is in. In all of those places the text reads
     `[erased]`, a typed note too, and the number, the order ID and the connection ID are gone. A proposal gets its ordinary summary back,
     and one for another action than the send keeps only the reply's ID as its payload.
-    A key that names the order, outside a UUID in it, becomes `redacted:<action id>`. IDs, times, who did what, the outcome and the
-    contact's address on the proposal stay, so an answered customer still counts as answered. No role may change a reply's text
-    (`inbox-home.md` I-4) or a rejected or withdrawn proposal (`approvals.md` A-2), so the worker, as the service role, deletes such a row and writes
-    it again without the words.
+    A key that names the order, outside a UUID in it, becomes `redacted:<action id>`. A number without a digit has to stand there as
+    a word of its own; one with a digit counts wherever it stands, because a key too many costs only a replay.
+    IDs, times, who did what, the outcome and the contact's address on the proposal stay, so an answered customer still counts as
+    answered. No role may change a reply's text (`inbox-home.md` I-4) or a rejected or withdrawn proposal (`approvals.md` A-2), so
+    the worker, as the service role, deletes such a row and writes it again without the words.
   - Nothing goes out afterwards. Every open or given approval of the reply is revoked, by an actor that the server derives
     for the tenant. A draft becomes `discarded`, and an approved reply whose send was not taken in yet becomes `failed` and its event is
     marked done. The delivery worker reads the approval before every attempt (`delivery.md` D-6), so a retry, and a repeat after an
     unknown outcome, end `approval_revoked` and release their hold. With a provider that cannot say what happened to a send, an unknown
-    outcome ends `outcome_unknown` and keeps its hold until an operator settles it, as D-8 says. An attempt that already started cannot
-    be recalled.
-  - **Work in flight.** The erasure locks the store's connections, then every proposal of the replies, then their events, deliveries and
-    rows. A step that is being saved ends first and is then erased too; one that comes later waits and finds the reply erased. A new
+    outcome ends `outcome_unknown` and keeps its hold until an operator settles it, as D-8 says.
+    **One known limit:** a message whose sending had already started when Shopify's request arrived can still go out. Nobody can
+    call it back.
+  - **Work in flight.** The erasure locks the store's connections, then every proposal of the replies, those that were being saved
+    while it waited too, then their events, deliveries and rows. A step that is being saved ends first and is then erased too; one
+    that comes later waits and finds the reply erased. A new
     proposal about an order reply, whatever action it asks for, holds the first one's row for that, and is refused (409 `not_draft`) once
     the reply is no longer a draft: words that came after the erasure would never be erased. A lookup that Shopify answered before the event must
     not be drafted after it: `customers/redact` moves the connection's `updated_at`, and a draft whose connection has moved since the

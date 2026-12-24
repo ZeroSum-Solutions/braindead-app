@@ -62,15 +62,15 @@ async function disconnect(tenantId: string) {
 
 interface Order { readonly orderId: number; readonly number: string; readonly track: string; readonly contactId: string; readonly email: string; readonly replyId: string }
 /** A customer, their order at the store and the matched draft about it. The order ID is as long as Shopify's: a short one turns up in UUIDs by chance. */
-async function drafted(tenant = env.a, shop = tenant === env.a ? SHOP : SHOP_B): Promise<Order> {
-  const n = seq += 1, email = `g-${n}@haldenrowe.example`, track = `TRACK${n}X`, order = {
-    id: 880_000_000_000 + n, name: `#N${n}`, email, created_at: "2026-11-20T10:00:00Z", fulfillmentStatus: "FULFILLED",
+async function drafted(tenant = env.a, shop = tenant === env.a ? SHOP : SHOP_B, name?: string): Promise<Order> {
+  const n = seq += 1, number = name ?? `N${n}`, email = `g-${n}@haldenrowe.example`, track = `TRACK${n}X`, order = {
+    id: 880_000_000_000 + n, name: `#${number}`, email, created_at: "2026-11-20T10:00:00Z", fulfillmentStatus: "FULFILLED",
     fulfillments: [{ status: "SUCCESS", displayStatus: "IN_TRANSIT", trackingInfo: [{ company: "Royal Mail", number: track, url: null }] }] };
   if (shop === SHOP) fake.orders = [...fake.orders, order]; else fake.ordersByShop[SHOP_B] = [...(fake.ordersByShop[SHOP_B] ?? []), order];
   const contactId = (await s(tenant).upsertContact({ displayName: "Guest", email }, randomUUID())).result.contact.id;
-  const out = (await s(tenant).draftOrderReply({ contactId, orderNumber: `N${n}` }, `Draft-n${n}-${randomUUID()}`)).result;
+  const out = (await s(tenant).draftOrderReply({ contactId, orderNumber: number }, `Draft-n${n}-${randomUUID()}`)).result;
   expect(out).toMatchObject({ matched: true, orderId: String(order.id) });
-  return { orderId: order.id, number: `N${n}`, track, contactId, email, replyId: out.replyId };
+  return { orderId: order.id, number, track, contactId, email, replyId: out.replyId };
 }
 const approve = (o: Order, tenant = env.a) => s(tenant).approveReply(o.replyId, {}, `approve-${o.orderId}-${randomUUID()}`);
 const deliver = async (after = 3_600_000) => { env.advance(after); await makeDeliveryWorker(env, provider, { settle: true, report: () => undefined }).runOnce(); };
@@ -230,6 +230,26 @@ describe("customers/redact (C-34)", () => {
     expect(keys.map((k) => k.type).sort()).toEqual(["approval.reject", "inbox.order-reply.draft", "inbox.reply.discard"]);
   });
 
+  it("takes an order number without a digit for a word of its own, and one with a digit wherever it stands", async () => {
+    const after = async (o: Order, key: string) => {
+      await s().discardReply(o.replyId, {}, key);
+      await send("customers/redact", customer([o]));
+      return (await env.one<{ key: string }>("SELECT idempotency_key AS key FROM actions WHERE target->>'id'=$1 AND action_type='inbox.reply.discard'", [o.replyId]))
+        .key.replace(/^redacted:.*/, "redacted");
+    };
+    const lettered = (name: string) => drafted(env.a, SHOP, name);
+    expect(await after(await lettered("A"), "say goodbye to Anna")).toBe("say goodbye to Anna");
+    expect(await after(await lettered("B"), "order #b, gone")).toBe("redacted");
+    expect(await after(await lettered("VIP-X"), "drop vip-x")).toBe("redacted");
+    expect(await after(await lettered("VIP-Y"), "drop vip-yes")).toBe("drop vip-yes");
+    const o = await drafted();
+    expect(await after(o, `order${o.number}gone`)).toBe("redacted");
+    // The key of a send is the server's own, and a retry of the send still finds it.
+    const sent = await lettered("P");
+    await approve(sent); await send("customers/redact", customer([sent]));
+    expect(await env.count("SELECT 1 FROM actions WHERE target->>'id'=$1 AND action_type='inbox.reply.send' AND idempotency_key LIKE 'approval:%'", [sent.replyId])).toBe(1);
+  });
+
   it("finds a customer's replies by order or by address, erases no one else's, and says when it could not read the list", async () => {
     const mine = await drafted(), theirs = await drafted(env.b), stranger = { id: 5, email: "x@example.com" };
     const ask = async (list: unknown, who: object = stranger) => {
@@ -351,6 +371,25 @@ describe("customers/redact (C-34)", () => {
     // A discard that the erasure had not reached yet stands, although its proposal was withdrawn by then.
     const early = await drafted();
     expect(await meanwhile(early, /^DELETE FROM inbox_replies/, () => s().discardReply(early.replyId, {}, randomUUID()))).toMatchObject({ value: { result: { status: "discarded" } } });
+  });
+
+  it("holds a proposal that was being saved when the erasure began, before anyone can approve it", async () => {
+    const o = await drafted(), saving = gate(/record_action_and_event/), revoking = gate(/^UPDATE approvals SET status='revoked'/);
+    const proposed = propose(o, s(env.a, saving.db));
+    await saving.reached;
+    const works = env.service;
+    env.service = (work) => works((tx) => work(revoking.wrap(tx)));
+    const redacted = send("customers/redact", customer([o]));
+    expect(await waiting()).toBe(true);
+    saving.open();
+    const { id } = (await proposed).result;
+    await revoking.reached; env.service = works;
+    // The new proposal is there for everyone to see now, and the erasure has not withdrawn it yet.
+    const late = s().approveApproval(id, {}, randomUUID()).catch((e: { details?: unknown }) => e.details);
+    const waits = await waiting();
+    revoking.open();
+    expect([waits, await late, (await redacted).status, await status(o)]).toMatchObject([true, { reason: "approval_not_pending" }, 200, "discarded"]);
+    expect(await holding([o])).toEqual([]);
   });
 
   it("locks a store's connections in one order, so two webhooks at once cannot block each other", async () => {
