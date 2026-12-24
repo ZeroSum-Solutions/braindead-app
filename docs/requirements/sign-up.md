@@ -1,9 +1,11 @@
 # Public sign-up: a new owner gets a tenant without an operator
 
-Status: contract, revision 2 (2026-12-24, backlog B09, ZSB-27). Built in steps: the worker (SU-3 to
+Status: contract, revision 3 (2026-12-24, backlog B09, ZSB-27). Built in steps: the worker (SU-3 to
 SU-7, SU-10), then the API routes and their limits (SU-8, SU-9), then the dashboard (SU-11) once the
 general template and `/setup` accept a new owner (`industry-templates.md`). Off by default everywhere
 (SU-1). Code follows this file; a change to a numbered rule needs a new revision of this file first.
+Revision 3 lets the page make the tenant, and not the request that opens the link (SU-11), and says what
+happens when Supabase does not send the email.
 
 Scope: a person with no invitation enters an email address, follows the sign-in link sent to it, and
 lands on `/setup` as the owner of a new tenant on the free allowances (`plans.md` PL-27).
@@ -24,7 +26,8 @@ app. A link page's own sign-up form (`linkpage.signup`, `public-intake.md`) is u
   already holds both credentials for the Shopify hub (`connections.md` C-21), so sign-up follows that
   shape: the API checks and limits, then asks a worker over a signed request.
 - **The tenant is created after the link is used, not before.** One address gets one tenant claim. If
-  the form created the tenant, a stranger could take someone else's address by typing it.
+  the form created the tenant, a stranger could take someone else's address by typing it. Opening the
+  link creates nothing either: mail scanners open links, so the page it leads to asks for the tenant.
 - **Supabase sign-ups stay disabled.** The worker creates the user through the admin API, so the email
   template, the sign-in link (`type=magiclink`) and the hosted Auth settings do not change, apart from the
   hourly email limit (SU-8). Switching sign-up off needs no change in Supabase.
@@ -41,7 +44,7 @@ app. A link page's own sign-up form (`linkpage.signup`, `public-intake.md`) is u
 workers project (`SIGN_UP_WORKER=on`), the API (`SIGN_UP_WORKER_URL` with its secret) and the dashboard
 (`DASHBOARD_SIGN_UP=on`). Off, the worker and API routes answer 404 and the dashboard shows no sign-up.
 `SIGN_UP_ENV` accepts `preview` only: the worker and the API refuse to start with any other value. On a
-production deployment (`VERCEL_ENV=production`) both stay off whatever else is set, because the two
+production deployment (`VERCEL_ENV=production`) all three stay off whatever else is set, because the two
 targets carry the same variable names. Opening production (ZSB-33) changes this rule and those checks
 together.
 
@@ -132,13 +135,20 @@ worker removes expired ones as it goes. Logs name the step that failed and an er
 the API too when the worker gives no answer. They never hold an address, a name, a token or a key.
 
 **SU-11. The dashboard.** `/sign-up` asks for the email only and answers "check your inbox" for every
-address. A limit or an outage is said as such, the same for every address, and no link is sent then.
-When a confirmed link gives a session without a tenant claim, and sign-up is on, the dashboard calls
-`complete`, refreshes the session so that its token carries the claim, and goes to `/setup` while the
-tenant has no template applied, or to the page asked for otherwise. The answer of `complete` alone cannot
-decide that, because a run whose answer was lost says `exists` the next time. For `email_in_use` it says
-that the address belongs to another workspace, and signs out. If `complete` is limited or down, the person
-stays signed in and can try again.
+address. A limit or an outage is said as such, the same for every address, and no link is sent then. That
+holds for Supabase too: once `start` has answered, a refusal to send the email is shown and never hidden
+as it is for a sign-in, because every address has a user by then. Only Supabase's wait between two links to
+one user reads as sent. A link did go out in the last minute, and saying otherwise after a sign-in for the
+same address would tell a stranger that it had an account.
+
+The link opens a session as for a sign-in, and creates nothing. While sign-up is on and the session has no
+tenant claim, every page starts the business instead of showing its own content: it asks the dashboard's
+server once, by itself, and the server calls `complete`, refreshes the session so that its token carries
+the claim, and says whether to go to `/setup`. That is while the tenant has no template applied; otherwise
+the page asked for loads. The answer of `complete` alone cannot decide it, because a run whose answer was
+lost says `exists` the next time. For `email_in_use` the page says that the address belongs to another
+business, and signs out. If `complete` is limited or down, the person stays signed in, every page says that
+their business is not ready yet, and one button tries again.
 
 **SU-12. The operator script is unchanged.** `tenant:create` and `db:hosted-tenant-create` behave as
 before, and their tenants are never marked free. Neither path takes an address that has a member row or a
@@ -149,6 +159,7 @@ its member row: that person then gets the operator's tenant, and the free one st
 
 | ID | Case | Where |
 |---|---|---|
+| SU-1, SU-11 | Off, limited, down, an email that was not sent; a link that is only opened; a taken address; a try that failed and the next one | `apps/dashboard/test/sign-up.test.ts`, `sign-up-ui.test.ts` |
 | SU-1 | Off with nothing set, and on a production deployment; on, every missing or bad value is refused by name, and no message holds a secret | `apps/api/test/sign-up-worker.test.ts` |
 | SU-4 | New address, known address, two requests at once, a lost answer | same |
 | SU-5 | Every row of the table; another user id for the address | same |
@@ -159,12 +170,14 @@ its member row: that person then gets the operator's tenant, and the free one st
 | SU-8, SU-9 | Each limit, the same answer for every address, a token with no claim, a dead session | `apps/api/test/sign-up-routes.test.ts` |
 | SU-11 | Sign-up through the general setup, in a phone-size browser | with the dashboard |
 
-## Known limits (revision 2)
+## Known limits (revision 3)
 
 - A new address takes one Auth call more than a known one, so timing can hint at which addresses have
   a user. Sign-in has the same trait, and both are limited per client address.
 - A `complete` that fails still counts. After an outage in which people kept trying, one person (10 tries) or
   everyone new (100 tries) has to wait until the day's window ends. Nothing they did is lost.
+- A mail scanner that opens the link uses it up, as for a sign-in, and the person has to ask for another one.
+  A scanner that also runs the page's scripts starts the business.
 - Users who never follow their link stay in Supabase Auth, without a tenant, until ZSB-31 sweeps them.
 - A sign-up that stops after its tenant is inserted, for a user whose email address then changes, cannot be
   finished: the tenant was started for the old address. If that user is deleted, a new one with the address

@@ -81,7 +81,7 @@ describe("api proxy sign-in, guards, body reader, and media routes", () => {
     const jar = await signInThroughLink(harness);
     const ask = async (userId: string) => (await proxyReq(harness, jar, "GET", "v1/crm/contacts", undefined,
       { "X-ZS-Opened-For": `${harness.tenantId}/${userId}` })).status;
-    expect([await ask(harness.owner.id), harness.apiCalls.length]).toEqual([200, 1]);
+    expect([await ask(harness.owner.id), harness.apiCalls.length]).toEqual([401, 1]); // The API's own refusal.
     expect([await ask(randomUUID()), harness.apiCalls.length]).toEqual([401, 1]);
   });
 

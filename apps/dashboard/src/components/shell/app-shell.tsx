@@ -87,7 +87,7 @@ const SKIP_CLS = "sr-only z-[70] rounded-pill bg-surface font-bold focus:not-sr-
 export function AppShell({ children }: { children: ReactNode }) {
   const [pathname, reduceMotion, layoutTransition] = [usePathname(), useReducedMotionLive(), useLayoutTransition()];
   const [waiting, { mode }, identity] = [useInboxCount(), useApiRuntime(), useIdentity()];
-  if (pathname === "/sign-in") {
+  if (pathname === "/sign-in" || pathname === "/sign-up") {
     return (
       <main id="main" className="mx-auto min-h-dvh w-full max-w-content px-4 pt-3 sm:px-6 lg:px-10 lg:pt-6">
         <div className="pb-4"><Brand identity={null} /></div>{children}

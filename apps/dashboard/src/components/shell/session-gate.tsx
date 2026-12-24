@@ -1,15 +1,16 @@
 "use client";
 
-import { SignOut, WarningCircle } from "@phosphor-icons/react";
+import { HourglassMedium, SignOut, WarningCircle, type Icon } from "@phosphor-icons/react";
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { LINK_CLS } from "@/components/account/shared";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { ErrorNote, LoadingRows } from "@/components/ui/states";
 import { useApiRuntime } from "@/lib/api/react";
 import { useSession, type SignedOutReason } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
-const COPY: Record<SignedOutReason, { title: string; body: string; action: string }> = {
+const COPY: Record<Exclude<SignedOutReason, "no_workspace">, { title: string; body: string; action: string }> = {
   signed_out: { title: "You are signed out", body: "Nothing from your session is kept on this device.", action: "Sign in" },
   expired: {
     title: "Your session ended", body: "For your security, nothing from the last session is kept on this device.", action: "Sign in again",
@@ -21,10 +22,12 @@ const COPY: Record<SignedOutReason, { title: string; body: string; action: strin
   },
 };
 
-const GateScreen = ({ id, testId, title, children }: { id: string; testId: string; title: string; children: ReactNode }) => (
+const GateScreen = ({ id, testId, title, icon: Mark = SignOut, children }: {
+  id: string; testId: string; title: string; icon?: Icon; children: ReactNode;
+}) => (
   <section aria-labelledby={id} data-testid={testId} className="mx-auto max-w-md py-12 text-center">
     <span aria-hidden className="mx-auto mb-4 flex size-12 items-center justify-center rounded-pill bg-inset text-muted">
-      <SignOut size={24} />
+      <Mark size={24} />
     </span>
     <h1 id={id} className="text-2xl leading-tight font-extrabold tracking-display">{title}</h1>{children}
   </section>
@@ -43,6 +46,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   }
   if (session.status === "signing_out") return <SigningOut failed={session.failed} />;
   if (session.status === "switched") return <SwitchedTab {...session} />;
+  if (session.reason === "no_workspace") return <StartBusiness />;
   const copy = COPY[session.reason];
   const href = mode === "live" ? `/sign-in${pathname && pathname !== "/" ? `?next=${encodeURIComponent(pathname)}` : ""}` : "/";
   return (
@@ -63,6 +67,55 @@ export const SwitchedTab = ({ businessName, email }: { businessName?: string; em
     <a href="/" className={cn(buttonVariants(), "mt-6")}>Continue with the new sign-in</a>
   </GateScreen>
 );
+
+const waitWords = (seconds: number) => seconds <= 5400 ? `${Math.max(1, Math.ceil(seconds / 60))} minute${seconds <= 60 ? "" : "s"}`
+  : `about ${Math.ceil(seconds / 3600)} hours`;
+/** Asks the server to finish signing up; a string is what to tell the person, null means the browser is leaving this page. */
+export async function finishSignUp(
+  to: Pick<Location, "replace" | "reload"> = window.location, fetchImpl: typeof fetch = fetch,
+): Promise<string | null> {
+  try {
+    const res = await fetchImpl("/api/sign-up/finish", { method: "POST", credentials: "same-origin", cache: "no-store" });
+    // This page is replaced, so that going back never shows it again.
+    if (res.ok) {
+      if (((await res.json()) as { setUp?: unknown }).setUp === false) to.reload(); else to.replace("/setup");
+      return null;
+    }
+    if (res.status === 409) { to.replace("/sign-up?error=email_in_use"); return null; }
+    // The session ended, or sign-up was switched off: loading the page again shows which.
+    if (res.status === 401 || res.status === 404) { to.reload(); return null; }
+    return res.status === 429
+      ? `Too many tries for now. Nothing is lost: try again in ${waitWords(Number(res.headers.get("retry-after")) || 3600)}.`
+      : "Nothing is lost: try again in a moment.";
+  } catch { return "You look offline. Check your connection and try again."; }
+}
+
+/** The link worked and there is no business yet (SU-11): ask for it at once, and offer another try when that fails. */
+function StartBusiness() {
+  const [[problem, setProblem], [pending, setPending], asked] = [useState<string | null>(null), useState(true), useRef(false)];
+  const run = useCallback(async () => {
+    setPending(true);
+    const failed = await finishSignUp();
+    if (failed) { setProblem(failed); setPending(false); }
+  }, []);
+  useEffect(() => { if (!asked.current) { asked.current = true; void run(); } }, [run]);
+  if (problem === null) return (
+    <GateScreen id="start-title" testId="start-business" title="Starting your business" icon={HourglassMedium}>
+      <p role="status" className="mt-2 text-sm text-muted">Your email address is confirmed. This takes a few seconds.</p>
+    </GateScreen>
+  );
+  return (
+    <GateScreen id="start-title" testId="start-business" title="Your business is not ready yet" icon={HourglassMedium}>
+      <p className="mt-2 text-sm text-muted">Your email address is confirmed, but we could not finish starting your business.</p>
+      {pending ? null : <p role="alert" className="mt-4 rounded-md bg-danger-tint p-3 text-left text-sm text-fg-2">{problem}</p>}
+      <Button type="button" className="mt-6 aria-disabled:cursor-progress aria-disabled:opacity-50"
+        aria-disabled={pending} aria-busy={pending} onClick={() => !pending && void run()}>
+        {pending ? "Finishing…" : "Finish signing up"}
+      </Button>
+      <p className="mt-2"><a href="/sign-up" className={LINK_CLS}>Use a different email</a></p>
+    </GateScreen>
+  );
+}
 
 function SigningOut({ failed }: { failed: boolean }) {
   const [{ signOut }, pending] = [useSession(), !failed];

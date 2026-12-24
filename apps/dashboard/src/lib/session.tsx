@@ -10,7 +10,8 @@ import { DEMO_BUSINESS, DEMO_OWNER, DEMO_STAFF, DEMO_TENANT_ID } from "./api/dem
 import { useApiRuntime } from "./api/react";
 import { noteReason, onOtherSignIn, openedForHeader, setOpenedFor, type Member } from "./opened-for";
 
-export type SignedOutReason = "expired" | "signed_out" | "no_access";
+/** `no_workspace`: signed in, but signing up did not finish yet (sign-up.md SU-11). */
+export type SignedOutReason = "expired" | "signed_out" | "no_access" | "no_workspace";
 export type Session =
   | { status: "loading" }
   | { status: "signed_in"; tenantId: string; userId: string; role: "owner" | "staff"; businessName?: string; email?: string }
@@ -62,11 +63,11 @@ export async function requestSignOut(fetchImpl: typeof fetch = fetch): Promise<b
 export const isEnded = (s: Session) => s.status === "signed_out" || s.status === "signing_out" || s.status === "switched";
 const readErrorCode = async (r: Response) => ((await r.json().catch(() => null)) as { error?: unknown } | null)?.error;
 
-async function fetchSession(): Promise<Session> {
+export async function fetchSession(fetchImpl: typeof fetch = fetch): Promise<Session> {
   try {
-    const r = await fetch("/api/session", { cache: "no-store", credentials: "same-origin" });
+    const r = await fetchImpl("/api/session", { cache: "no-store", credentials: "same-origin" });
     if (r.status === 401) return { status: "signed_out", reason: (await readErrorCode(r)) === "signed_out" ? "signed_out" : "expired" };
-    if (r.status === 403) return { status: "signed_out", reason: "no_access" };
+    if (r.status === 403) return { status: "signed_out", reason: (await readErrorCode(r)) === "no_workspace" ? "no_workspace" : "no_access" };
     if (r.status === 503) return { status: "unavailable", misconfigured: (await readErrorCode(r)) === "misconfigured" };
     return r.ok ? sessionFromBody(await r.json()) : { status: "unavailable" };
   } catch { return { status: "unavailable" }; }
@@ -74,7 +75,8 @@ async function fetchSession(): Promise<Session> {
 
 /** What a new look at the session means for a tab opened as `mine`: null when nothing changed or nobody can say. */
 export function sessionChange(mine: Member, now: Session): Session | null {
-  if (now.status === "signed_out") return now;
+  // Someone in another tab is signing up. That is for their own tab to finish, not for this one.
+  if (now.status === "signed_out") return now.reason === "no_workspace" ? { status: "switched" } : now;
   if (now.status !== "signed_in" || (now.tenantId === mine.tenantId && now.userId === mine.userId)) return null;
   const { businessName, email } = now;
   return { status: "switched", ...(businessName === undefined ? {} : { businessName }), ...(email === undefined ? {} : { email }) };

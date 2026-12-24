@@ -31,6 +31,8 @@ describe("a tab whose browser signed in as someone else", () => {
     expect([sessionChange(MINE, OTHER), sessionChange(MINE, as("t-1", "u-2")), sessionChange(MINE, as("t-2", "u-1"))])
       .toEqual([STOPPED, { status: "switched" }, { status: "switched" }]);
     expect(sessionChange(MINE, { status: "signed_out", reason: "expired" })).toEqual({ status: "signed_out", reason: "expired" });
+    // Someone who is still signing up in another tab: this tab stops, and does not finish it for them.
+    expect(sessionChange(MINE, { status: "signed_out", reason: "no_workspace" })).toEqual({ status: "switched" });
     const same: Session[] = [as("t-1", "u-1", { role: "staff" }), { status: "unavailable" }, { status: "loading" }];
     expect(same.map((s) => sessionChange(MINE, s))).toEqual([null, null, null]);
   });
