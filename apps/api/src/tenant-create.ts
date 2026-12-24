@@ -85,6 +85,16 @@ function refuseUnsafe(input: Checked, existing: Existing, found: { tenantId: str
   ]);
 }
 
+const LOCKS_ANSWER_MS = 2000;
+/** A connection that says nothing counts as lost. Without a limit a dead one would hold up the transaction that asked. */
+async function answered(query: Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("The lock connection does not answer")), LOCKS_ANSWER_MS);
+  });
+  try { await Promise.race([query, late]); } finally { clearTimeout(timer); }
+}
+
 /**
  * Holds session advisory locks on one dedicated connection, and destroys it when it is lost or cannot be unlocked.
  * `work` gets a check to call before each write: it throws once the locks are gone. It asks the connection itself,
@@ -107,7 +117,7 @@ export async function withSessionLocks<T>(
       }
     }
     const result = await work(async () => {
-      if (lost === undefined) try { await client.query("SELECT 1"); } catch (error) { lost ??= error as Error; }
+      if (lost === undefined) try { await answered(client.query("SELECT 1")); } catch (error) { lost ??= error as Error; }
       if (lost) throw lost;
     });
     // Without the locks nothing stopped another run, so the caller must look again.
@@ -115,7 +125,7 @@ export async function withSessionLocks<T>(
     return result;
   } finally {
     if (lost === undefined) try {
-      await client.query("SELECT pg_advisory_unlock_all()"); await client.query("RESET lock_timeout"); clean = true;
+      await answered(client.query("SELECT pg_advisory_unlock_all(); RESET lock_timeout")); clean = true;
     } catch { /* destroy client so session locks are dropped */ }
     client.off("error", onLost);
     client.release(!clean || lost !== undefined);

@@ -1,6 +1,9 @@
 // The sign-up worker (sign-up.md SU-1, SU-3..SU-7, SU-10): env, both operations, isolation and signed routes.
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { inspect } from "node:util";
+import { Pool, type PoolClient } from "pg";
 import { describe, expect, it } from "vitest";
 import { createHttpSignUpPort, signConnectorRequest } from "@zs/core";
 import { asService } from "@zs/db";
@@ -9,7 +12,7 @@ import { signUpInternalRoutes } from "../src/sign-up/internal.js";
 import { startSignUpWorker } from "../src/sign-up/start.js";
 import { createSignUpWorker, SIGN_UP_MAX_CREATIONS, signUpTenantKey, type SignUpWorker } from "../src/sign-up/worker.js";
 import { createSupabaseAuthAdmin, type SupabaseAuthAdmin } from "../src/supabase-auth-admin.js";
-import { createTenant, tenantIdForKey } from "../src/tenant-create.js";
+import { createTenant, tenantIdForKey, withSessionLocks } from "../src/tenant-create.js";
 import { CA_CERT, checkBadEnv, checkMissing, DB_PW, LOCAL_SVC, REMOTE_SVC } from "./api-test-kit.js";
 import { FAKE_REF, FAKE_SERVICE_KEY, fakeGoTrue } from "./fake-gotrue.js";
 import { clock, oc, useDb } from "./setup/t11-helpers.js";
@@ -309,6 +312,50 @@ describe("what goes wrong in the middle of a creation (SU-7)", () => {
     expect([h.calls.includes("setTenantClaim"), h.gotrue.claimOf(userId)]).toEqual([false, undefined]);
     await create(h.auth, email, other);
     expect(h.gotrue.claimOf(userId)).toBe(tenantIdForKey(other));
+  });
+
+  it("takes a silent lock connection for a lost one, and reports a loss that no check saw", async () => {
+    // Behind this proxy a connection can go silent: it is dead, and neither end is told.
+    const proxied = async (work: (pool: Pool, silence: () => void) => Promise<void>) => {
+      const url = new URL(getDb().url), target = { host: url.hostname, port: Number(url.port) };
+      let silent = false;
+      const proxy = createServer((near) => {
+        const far = connect(target);
+        for (const [from, to] of [[near, far], [far, near]] as const)
+          from.on("data", (bytes) => { if (!silent) to.write(bytes); }).on("error", () => undefined).on("close", () => to.destroy());
+      }).listen(0, "127.0.0.1");
+      await once(proxy, "listening");
+      url.port = String((proxy.address() as AddressInfo).port);
+      const pool = new Pool({ connectionString: url.href });
+      try { await work(pool, () => { silent = true; }); } finally { await pool.end(); proxy.close(); }
+    };
+    const names = () => [`test:${randomUUID()}`];
+    await Promise.all([
+      proxied(async (pool, silence) => {
+        let wrote = false;
+        await expect(withSessionLocks(pool, names(), async (checkLocks) => {
+          await checkLocks();
+          silence();
+          await checkLocks();
+          wrote = true;
+        })).rejects.toThrow("The lock connection does not answer");
+        expect([wrote, pool.totalCount]).toEqual([false, 0]);
+      }),
+      // Every write was checked, so a silent end only costs the connection.
+      proxied(async (pool, silence) => {
+        expect([await withSessionLocks(pool, names(), async () => { silence(); return "done"; }), pool.totalCount]).toEqual(["done", 0]);
+      }),
+      proxied(async (pool) => {
+        let locks!: PoolClient;
+        pool.once("connect", (client) => { locks = client; });
+        await expect(withSessionLocks(pool, names(), async () => {
+          const heard = new Promise((resolve) => { locks.once("error", resolve); });
+          const { rows } = await locks.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+          await getDb().pool.query("SELECT pg_terminate_backend($1)", [rows[0]!.pid]);
+          await heard;
+        })).rejects.toMatchObject({ code: "57P01" });
+      }),
+    ]);
   });
 
   it("gives no second tenant to an address for which another run started one", async () => {

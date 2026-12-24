@@ -69,7 +69,7 @@ Then, in this order:
 |---|---|---|
 | The user has a tenant claim | `exists` | nothing |
 | A member row in another tenant has this email or user, invited or active | `email_in_use` | nothing |
-| Another tenant was started for this email and has no member yet (an operator's run that stopped halfway) | `email_in_use` | nothing |
+| Another tenant was started for this email and has no member yet (an operator's run or a Shopify install that stopped halfway) | `email_in_use` | nothing |
 | Anything else | `created` | what is missing (SU-6) |
 
 A failure is a 503 with nothing about the person in it, and the same request can be sent again.
@@ -88,10 +88,11 @@ No template, booking page, resource, message or agent is created: setup does tha
 
 **SU-7. Retries and races.** The tenant id is derived from the user id (`su-<user id>`), so one user
 can never get two sign-up tenants. `createTenant` holds a lock on the email and on the tenant while it
-writes, and repeats SU-5's checks of the claim and the email under it. When the connection that holds
-the locks is lost, the run stops before its next write: the tenant, the member row or the claim. The
-claim is set under the user's lock, as for the operator script. A run that stopped at any step is
-finished by the next one, which keeps the name the tenant has by then and never marks an existing
+writes, and repeats SU-5's checks of the claim and the email under it (the check for a tenant that was
+only started, just before it inserts its own). When the connection that holds the locks is lost, or does
+not answer for two seconds, the run stops before its next write: the tenant, the member row or the
+claim. The claim is set under the user's lock, as for the operator script. A run that stopped at any step
+is finished by the next one, which keeps the name the tenant has by then and never marks an existing
 tenant again. A run goes on when its caller has given up, so a slow one still ends, and the next says
 `exists`. A worker runs at most two creations at once per instance, because each holds one connection
 for its locks; a third is a 503.
@@ -139,7 +140,9 @@ that the address belongs to another workspace, and signs out. If `complete` is l
 stays signed in and can try again.
 
 **SU-12. The operator script is unchanged.** `tenant:create` and `db:hosted-tenant-create` behave as
-before, and their tenants are never marked free. The two paths refuse each other's addresses.
+before, and their tenants are never marked free. Neither path takes an address that has a member row or a
+tenant claim from the other. An operator's run also goes ahead for an address whose sign-up stopped before
+its member row: that person then gets the operator's tenant, and the free one stays behind without members.
 
 ## Tests
 
@@ -149,7 +152,7 @@ before, and their tenants are never marked free. The two paths refuse each other
 | SU-4 | New address, known address, two requests at once, a lost answer | same |
 | SU-5 | Every row of the table; another user id for the address | same |
 | SU-6 | Name, free mark, profile revision 1, bound owner, claim, in that order; the free mark survives a failure right after the insert | same |
-| SU-7 | A failure at every Auth call, then a retry; two completions at once; two users for one address, together and one after the other; a lost lock connection; the worker's own pool at its limit | same |
+| SU-7 | A failure at every Auth call, then a retry; two completions at once; two users for one address, together and one after the other; a lost or silent lock connection; the worker's own pool at its limit | same |
 | SU-3 | Under the runtime role: a signed-up tenant cannot read or change another one, and the role can neither create a tenant, bind an owner nor write the free mark | same |
 | SU-10 | Unsigned, wrong secret, wrong path, stale, replayed; the port against the routes | same |
 | SU-8, SU-9 | Each limit, the same answer for every address, a token with no claim, a dead session | with the API routes |
@@ -163,6 +166,8 @@ before, and their tenants are never marked free. The two paths refuse each other
 - A sign-up that stops after its tenant is inserted, for a user whose email address then changes, cannot be
   finished: the tenant was started for the old address. If that user is deleted, a new one with the address
   gets `email_in_use`. An operator has to help in both cases.
+- A Shopify install that stopped before its owner's member row keeps that address from signing up. Opening the
+  Shopify app again finishes it. If the app was removed, an operator has to help.
 - Someone invited to a workspace cannot start their own with that address until the invitation is
   removed. Someone removed from a workspace keeps its claim, and so needs an operator or another address.
 - There is no CAPTCHA. The two limits for everyone together bound the cost of an attack. An attacker who
