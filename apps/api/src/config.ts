@@ -9,6 +9,7 @@ import { assertLocalDatabaseUrl } from "@zs/db";
 import { trustedProxyList, type ClientIpConfig } from "./public/client-ip.js";
 import { parseGoogleEnv } from "./calendar/google-env.js";
 import { parseConnectionsApiEnv } from "./connections/api-env.js";
+import { parseSignUpApiEnv } from "./sign-up/api-env.js";
 import { int, LOOPBACK, pgHostOf } from "./env-schema.js";
 
 export { jwtSecretSchema, PLACEHOLDER_JWT_SECRET } from "@zs/core";
@@ -230,6 +231,12 @@ export function parseServerEnv(env: EnvMap) {
   let tenants: string[];
   try { tenants = parseOutreachTenants(env.OUTREACH_TENANTS); }
   catch { failEnv("OUTREACH_TENANTS must hold comma-separated tenant UUIDs"); }
+  const signUp = parseSignUpApiEnv(env);
+  if (signUp !== null && signInKeys === null) failEnv("SIGN_UP_WORKER_URL needs SIGN_IN_LIMITER_SECRET");
+  if (signUp !== null && [signInKeys?.current, signInKeys?.previous].includes(signUp.internalSecret))
+    failEnv("SIGN_UP_INTERNAL_SECRET must differ from the SIGN_IN_LIMITER secrets");
+  const auth = sessionCheck.data.method === "supabase" ? sessionCheck.data : null;
+  if (signUp !== null && auth === null) failEnv("SIGN_UP_WORKER_URL needs SESSION_CHECK=supabase");
   const clientIp = bookingKeys || unsubKeys ? parseClientIp(d) : {};
   const baseLimits = definedOnly({ addressWrites: d.PUBLIC_RATE_ADDRESS_WRITES, addressReads: d.PUBLIC_RATE_ADDRESS_READS });
   return {
@@ -248,7 +255,11 @@ export function parseServerEnv(env: EnvMap) {
       compiler: d.SITE_COMPILER,
     },
     unsubscribe: unsubKeys && { tokenSecrets: unsubKeys, clientIp, limitOverrides: baseLimits },
-    signInLimiterSecrets: signInKeys, resendWebhook: resendKeys && { secrets: resendKeys },
+    signInLimiterSecrets: signInKeys,
+    signUp: signUp && signInKeys && auth && {
+      ...signUp, dashboardSecrets: signInKeys, auth: { supabaseUrl: auth.supabaseUrl, anonKey: auth.anonKey },
+    },
+    resendWebhook: resendKeys && { secrets: resendKeys },
     resendInboundWebhook: parseResendInbound(d), stripe, plans, shopifyAppHandle: parseShopifyAppHandle(env),
     google: parseGoogleEnv(env), connections: parseConnectionsApiEnv(env), twilioWebhook: parseTwilio(d),
     activepieces: apKeys && { keySecrets: apKeys, allowLoopback }, images,

@@ -1,12 +1,11 @@
 // Dashboard sign-in link rate limiter endpoint (hub-launch L9).
-import { timingSafeEqual } from "node:crypto";
 import { ActionError, SIGN_IN_DIRECT_ADDRESS, SIGN_IN_WINDOW_MS, signInAdmitBodySchema, ValidationFailed } from "@zs/contracts";
 import { apiErrorBody, type EdgeDependencies } from "@zs/core";
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import type { AppEnv } from "../app.js";
 import { jsonBody } from "../routes/request.js";
 import { addressBucket, canonicalIp } from "./client-ip.js";
-import { admitLimit, bearerOf, limitBody, NO_STORE, noStore, sha256Digest } from "./http.js";
+import { admitLimit, limitBody, NO_STORE, noStore, sharedBearer } from "./http.js";
 import { createMemoryRateLimiter, type RateLimiter } from "./limiter.js";
 import { RateLimited } from "./routes.js";
 
@@ -17,13 +16,7 @@ export interface SignInLimitConfig {
 
 export function signInLimitRoutes(edge: EdgeDependencies, config: SignInLimitConfig) {
   const limiter = config.limiter ?? createMemoryRateLimiter(edge.clock);
-  const accepted = [config.secrets.current, ...(config.secrets.previous === undefined ? [] : [config.secrets.previous])].map(sha256Digest);
-  const authorized = (c: Context<AppEnv>) => {
-    const token = bearerOf(c);
-    if (token === null) return false;
-    const given = sha256Digest(token);
-    return accepted.map((secret) => timingSafeEqual(given, secret)).some(Boolean);
-  };
+  const authorized = sharedBearer(config.secrets);
   return new Hono<AppEnv>().use("*", noStore).use("*", limitBody(1024, NO_STORE)).post("/admit", async (c) => {
     if (!authorized(c)) return c.json(apiErrorBody("Unauthorized", "Invalid credentials"), 401, NO_STORE);
     try {

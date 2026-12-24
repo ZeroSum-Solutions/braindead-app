@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { assertRuntimeLogin, checkDatabase, createRuntimePool, createScopedDatabase } from "@zs/db";
 import {
-  createGoogleClient, createHttpConnectorPort, createHttpShopifyPort, createKindSiteCompiler, createMemorySiteStore,
-  createSessionCheckFromConfig, createStripeClient, createStripePlansClient, plainSiteCompiler,
+  createGoogleClient, createHttpConnectorPort, createHttpShopifyPort, createHttpSignUpPort, createKindSiteCompiler, createMemorySiteStore,
+  createSessionCheckFromConfig, createStripeClient, createStripePlansClient, plainSiteCompiler, readLiveUser,
   type EnrichmentConfigInput, type SiteCompiler,
 } from "@zs/core";
 import { createApp, DEFAULT_RATE_LIMITS, type RateLimits, type ResendInboundWebhookConfig } from "./app.js";
@@ -49,10 +49,11 @@ export async function createServer(
       plain: plainSiteCompiler, ...(options.siteCompiler === undefined ? {} : { publisher: options.siteCompiler }),
     }),
   };
-  const { google, connections: conn, stripe, twilioWebhook: twilio, activepieces: ap } = env;
+  const { google, connections: conn, stripe, twilioWebhook: twilio, activepieces: ap, signUp } = env;
   const connPort = conn && { workerUrl: conn.workerUrl, env: conn.env, secrets: { current: conn.internalSecret }, clock };
+  const verifier = createVerifierFromConfig(env.jwt, clock);
   const app = createApp({
-    verifier: createVerifierFromConfig(env.jwt, clock), sessionCheck: createSessionCheckFromConfig(env.sessionCheck, { db, clock }),
+    verifier, sessionCheck: createSessionCheckFromConfig(env.sessionCheck, { db, clock }),
     clock, db, generateId: randomUUID, config: { allowedOrigins: env.allowedOrigins, requestTimeoutMs: env.requestTimeoutMs },
     ...(options.enrichment === undefined ? {} : { enrichment: options.enrichment }),
     ...(env.publicIntake === null ? {} : { publicIntake: { ...env.publicIntake, limits: limits(env.publicIntake.limitOverrides), ...shared } }),
@@ -63,6 +64,11 @@ export async function createServer(
     }),
     ...(env.unsubscribe === null ? {} : { unsubscribe: { ...env.unsubscribe, limits: limits(env.unsubscribe.limitOverrides), ...shared } }),
     ...(env.signInLimiterSecrets === null ? {} : { signInLimit: { secrets: env.signInLimiterSecrets, ...shared } }),
+    ...(signUp === null ? {} : { signUp: {
+      secrets: signUp.dashboardSecrets, identity: verifier, ...shared,
+      port: createHttpSignUpPort({ workerUrl: signUp.workerUrl, env: signUp.env, secrets: { current: signUp.internalSecret }, clock }),
+      readUser: (token, signal) => readLiveUser({ ...signUp.auth, clock }, token, signal),
+    } }),
     ...(env.resendWebhook === null ? {} : { resendWebhook: {
       secrets: env.resendWebhook.secrets,
       report: ({ id, type, outcome }) => {

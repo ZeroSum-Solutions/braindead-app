@@ -1,4 +1,4 @@
-// Public sign-up (sign-up.md): the two signed operations the API asks of the sign-up worker.
+// Public sign-up (sign-up.md): the API's two public routes and the two signed operations of the sign-up worker.
 import { z } from "zod";
 import { memberEmailSchema } from "./members.js";
 import { idSchema, obj } from "./primitives.js";
@@ -16,3 +16,7 @@ export const signUpCompleteRequestSchema = obj({ userId: idSchema, email: member
 export const signUpOutcomeSchema = z.enum(["created", "exists", "email_in_use"]);
 export const signUpCompleteResponseSchema = obj({ outcome: signUpOutcomeSchema });
 export type SignUpOutcome = z.infer<typeof signUpOutcomeSchema>;
+
+export const SIGN_UP_START_PATH = "/public/v1/sign-up/start", SIGN_UP_COMPLETE_PATH = "/public/v1/sign-up/complete";
+/** SU-8: a client address that is not an IP counts in one shared bucket, as for sign-in. */
+export const signUpStartBodySchema = obj({ address: z.string().max(512), email: memberEmailSchema });

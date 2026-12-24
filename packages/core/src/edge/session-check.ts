@@ -17,30 +17,39 @@ export interface SupabaseSessionCheckOptions {
   readonly fetch?: typeof fetch; readonly cacheSeconds?: number; readonly timeoutMs?: number; readonly maxCacheEntries?: number;
 }
 export const DEFAULT_SESSION_CACHE_SECONDS = 5, MAX_SESSION_CACHE_SECONDS = 30;
-const userSchema = z.object({ id: z.string(), banned_until: z.string().nullish(), deleted_at: z.string().nullish() });
+const userSchema = z.object({
+  id: z.string(), banned_until: z.string().nullish(), deleted_at: z.string().nullish(),
+  email: z.string().nullish(), email_confirmed_at: z.string().nullish(), is_anonymous: z.boolean().nullish(),
+  app_metadata: z.record(z.string(), z.unknown()).nullish(),
+});
+export type LiveUser = z.infer<typeof userSchema>;
+/** Asks Supabase Auth for the token's user. Null: the session has ended, or the user is banned or deleted. */
+export async function readLiveUser(
+  opts: Pick<SupabaseSessionCheckOptions, "supabaseUrl" | "anonKey" | "clock" | "fetch" | "timeoutMs">, token: string, signal?: AbortSignal,
+): Promise<LiveUser | null> {
+  const timeout = AbortSignal.timeout(opts.timeoutMs ?? 5_000);
+  let res: Response;
+  try {
+    res = await (opts.fetch ?? fetch)(new URL("/auth/v1/user", opts.supabaseUrl).href, {
+      headers: { Authorization: `Bearer ${token}`, apikey: opts.anonKey, Accept: "application/json" },
+      redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+  } catch { throw new AuthUnavailable(); }
+  if (res.status !== 200) {
+    void res.body?.cancel().catch(() => undefined);
+    if (res.status === 401 || res.status === 403 || res.status === 404) return null;
+    throw new AuthUnavailable();
+  }
+  let user: LiveUser;
+  try { user = userSchema.parse(await res.json()); } catch { throw new AuthUnavailable(); }
+  return !user.deleted_at && (!user.banned_until || Date.parse(user.banned_until) <= opts.clock.now().getTime()) ? user : null;
+}
 export function createSupabaseSessionCheck(opts: SupabaseSessionCheckOptions): SessionCheck {
   const cacheSeconds = opts.cacheSeconds ?? DEFAULT_SESSION_CACHE_SECONDS;
   if (!Number.isInteger(cacheSeconds) || cacheSeconds < 0 || cacheSeconds > MAX_SESSION_CACHE_SECONDS)
     throw new Error(`Session cache must be 0 to ${MAX_SESSION_CACHE_SECONDS} whole seconds`);
-  const maxEntries = opts.maxCacheEntries ?? 10_000, endpoint = new URL("/auth/v1/user", opts.supabaseUrl).href;
-  const doFetch = opts.fetch ?? fetch, live = new Map<string, number>(), now = () => opts.clock.now().getTime();
-  async function ask(input: SessionCheckInput): Promise<boolean> {
-    let res: Response;
-    try {
-      res = await doFetch(endpoint, {
-        headers: { Authorization: `Bearer ${input.token}`, apikey: opts.anonKey, Accept: "application/json" },
-        redirect: "error", signal: AbortSignal.timeout(opts.timeoutMs ?? 5_000),
-      });
-    } catch { throw new AuthUnavailable(); }
-    if (res.status !== 200) {
-      void res.body?.cancel().catch(() => undefined);
-      if (res.status === 401 || res.status === 403 || res.status === 404) return false;
-      throw new AuthUnavailable();
-    }
-    let user: z.infer<typeof userSchema>;
-    try { user = userSchema.parse(await res.json()); } catch { throw new AuthUnavailable(); }
-    return user.id === input.actorId && !user.deleted_at && (!user.banned_until || Date.parse(user.banned_until) <= now());
-  }
+  const maxEntries = opts.maxCacheEntries ?? 10_000, live = new Map<string, number>(), now = () => opts.clock.now().getTime();
+  const ask = async (input: SessionCheckInput) => (await readLiveUser(opts, input.token))?.id === input.actorId;
   return {
     async isLive(input) {
       const key = createHash("sha256").update(input.token).digest("base64url"), cached = live.get(key);
