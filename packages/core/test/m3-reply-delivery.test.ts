@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createFakeProvider, createSession, createUnsubscribeSession, settleReplyDelivery, type FakeProvider } from "../src/index.js";
-import { afterFirstTenantTx, createTestEnv, makeDeliveryWorker, SYNTH_UNSUB_SECRET, type TestEnv } from "./kit.js";
+import { afterFirstTenantTx, beforeQuery, createTestEnv, makeDeliveryWorker, SYNTH_UNSUB_SECRET, type TestEnv } from "./kit.js";
 
 const START = Date.parse("2026-10-20T09:00:00.000Z");
 let env: TestEnv, owner: string, staff: string, provider: FakeProvider;
@@ -198,9 +198,10 @@ describe("Inbox reply through the delivery worker", () => {
       .toMatchObject({ code: "Conflict", details: { reason: "destination_changed", destination: null } });
   });
 
+  const asks = (id: string) => env.rows<{ status: string }>("SELECT status FROM approvals WHERE tenant_id=$1 AND target_id=$2 ORDER BY status", [env.a, id]);
+  /** A draft without an open request. */
+  const open = async () => { const c = await customer(), id = (await draftFor(c.contactId)).result.id; await revokePend(id); env.advance(1_000); return { ...c, id }; };
   it("never approves an address on a retry that no answer has shown (A-16)", async () => {
-    const asks = (id: string) => env.rows<{ status: string }>("SELECT status FROM approvals WHERE tenant_id=$1 AND target_id=$2 ORDER BY status", [env.a, id]);
-    const open = async () => { const c = await customer(), id = (await draftFor(c.contactId)).result.id; await revokePend(id); return { ...c, id }; };
     // The address changes just before the call asks for the send, and the answer that says so is lost.
     for (const named of [false, true]) {
       const c = await open(), to = `lost-${c.email}`, k = randomUUID(), body = named ? { destination: c.email } : {};
@@ -237,5 +238,59 @@ describe("Inbox reply through the delivery worker", () => {
     // A key that drafted the reply is refused as used, not answered as a changed address.
     const own = randomUUID(), mine = (await s().draftReply({ contactId: c.contactId, subject: "Hi", body: "Hello." }, own)).result.id;
     expect(await apErr(mine, {}, own)).toMatchObject({ code: "IdempotencyConflict" });
+  });
+
+  it.each([
+    ["the open request", "AND expires_at > $4"],
+    ["the last request", "AND target_id=$3\n  ORDER BY requested_at DESC"],
+    ["the request of this key", "AND NOT EXISTS (SELECT 1 FROM actions y"],
+    ["nothing more", "pg_advisory_xact_lock"],
+  ])("sees what a call with the same key asked for just before it reads %s (A-16)", async (_l, sql) => {
+    const c = await open(), to = `both-${c.email}`, k = randomUUID();
+    let second: ReturnType<typeof apErr> | undefined, commit = () => {};
+    const go = new Promise<void>((resolve) => { commit = resolve; });
+    // The first call reads the old address and is held. The second one starts at the new address and is held at `sql`,
+    // until the first one has asked for the new address and refused it.
+    const first: ReturnType<typeof apErr> = apErr(c.id, {}, k, afterFirstTenantTx(env, async () => {
+      await setE(c.contactId, to);
+      second = apErr(c.id, {}, k, beforeQuery(env, sql, async () => { commit(); await first; }));
+      await go;
+    }));
+    const moved = { code: "Conflict", details: { reason: "destination_changed", destination: to } };
+    expect(await first).toMatchObject(moved);
+    expect(await second).toMatchObject(moved);
+    expect((await reply(c.id)).status).toBe("draft");
+  });
+
+  it("holds no key to an answer that no longer fits (A-16)", async () => {
+    // The address is removed just before the call asks for the send, so the request names none.
+    for (const [again, phone] of [["pending", "+15555550144"], ["rejected", "+15555550145"]] as const) {
+      const c = await open(), to = `back-${c.email}`, k = randomUUID();
+      expect(await apErr(c.id, {}, k, afterFirstTenantTx(env, () => env.service((tx) => tx.query(
+        "UPDATE crm_contacts SET normalized_email=NULL, e164_phone=$3 WHERE tenant_id=$1 AND id=$2", [env.a, c.contactId, phone])))))
+        .toMatchObject({ details: { reason: "destination_changed", destination: null } });
+      await setE(c.contactId, to);
+      if (again === "rejected") { // The request for none is moved from the queue, and the new one is turned down there.
+        await s().approveApproval(await pendId(c.id), {}, randomUUID()).catch(() => null);
+        await s().rejectApproval(await pendId(c.id), {}, randomUUID());
+      }
+      expect(await apErr(c.id, {}, k)).toMatchObject({ details: { reason: "destination_changed", destination: null } });
+      const now = await apErr(c.id, { destination: to }, k);
+      expect(now).toMatchObject({ details: { reason: "destination_changed", destination: to, approvalId: await pendId(c.id) } });
+      expect((await s().approveReply(c.id, { destination: to }, randomUUID())).result.status).toBe("approved");
+    }
+    // The reply was discarded, or sent with another key, after the answer was lost.
+    for (const how of ["discarded", "approved", "sent"] as const) {
+      const c = await open(), to = `gone-${c.email}`, k = randomUUID(), other = randomUUID();
+      expect(await apErr(c.id, {}, k, afterFirstTenantTx(env, () => setE(c.contactId, to)))).toMatchObject({ details: { destination: to } });
+      const send = () => s().approveReply(c.id, { destination: to }, other);
+      const done = how === "discarded" ? await s().discardReply(c.id, {}, other) : await send();
+      if (how === "sent") await worker().runOnce();
+      expect((await reply(c.id)).status).toBe(how);
+      for (const body of [{}, { destination: to }, { destination: c.email }]) {
+        expect(await apErr(c.id, body, k), how).toMatchObject({ code: "Conflict", details: { reason: "not_draft", status: how } });
+      }
+      if (how !== "discarded") expect((await send()).actionId).toBe(done.actionId);
+    }
   });
 });

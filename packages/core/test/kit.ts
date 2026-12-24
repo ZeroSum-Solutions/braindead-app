@@ -169,6 +169,16 @@ export const mkCmd = (
   idempotencyKey: key as ActionCommand["idempotencyKey"], payload,
 });
 
+/** A database where `step` runs once, just before the first statement that holds `sql`. */
+export const beforeQuery = (env: TestEnv, sql: string, step: () => Promise<unknown>) => {
+  const db = env.database.db; let done = false;
+  return { ...db, tenant: ((t, work, o) => db.tenant(t, (tx) => work(new Proxy(tx, {
+    get: (target, p) => p !== "query" ? Reflect.get(target, p) : async (...q: Parameters<typeof tx.query>) => {
+      if (!done && String(q[0]).includes(sql)) { done = true; await step(); }
+      return target.query(...q);
+    },
+  })), o)) as typeof db.tenant } as typeof db;
+};
 export const afterFirstTenantTx = (env: TestEnv, hook: () => Promise<unknown>) => {
   let pending: (() => Promise<unknown>) | null = hook;
   const db = env.database.db;

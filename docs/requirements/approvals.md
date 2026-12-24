@@ -265,9 +265,11 @@ message to one address, not to whatever address the contact has when the worker 
   the owner saw (`{ destination }`); when it is not the current one, the answer is 409
   `destination_changed` and nothing is recorded. A proposal made during the call that binds
   another address than the one the call checked (the address changed in between) is left
-  pending with the same 409, not approved. That answer may be lost, so a retry with the same key gives it again until the
-  call names the bound address; the same goes for a call that stopped, or still runs, between the proposal and the approval (revision 14,
-  not for an order reply, which has one address). A call that withdrew a stale proposal and failed
+  pending with the same 409, not approved. That answer may be lost, so while the reply is a draft a retry with the same key
+  gives it again until the call names the bound address; the same goes for a call that stopped, or still runs, between the
+  proposal and the approval (revision 14, not for an order reply, which has one address). When the retry names the current
+  address and the proposal binds another one or none, the send is proposed again as above, so no key is held to an address
+  that changed once more. A reply that is no longer a draft answers `not_draft`. A call that withdrew a stale proposal and failed
   before proposing again finishes both steps on a retry with the same key.
   An approval another owner decided stays theirs (409 `approved_by_other`) before any of this.
 - Re-approve by approval ID (revision 10). `POST /v1/approvals/:id/approve` (A-6) approves
@@ -284,7 +286,9 @@ message to one address, not to whatever address the contact has when the worker 
   the named approval `approval_not_pending`. A reply that is no longer a draft (sent or discarded
   meanwhile) is refused `not_draft` and nothing is withdrawn or proposed.
   An approval that already names the current address is refused `destination_unchanged` and nothing changes (revision 14):
-  when the address came back during the call, the call runs the approved send once more instead.
+  when the address came back during the call, the call runs the approved send once more instead. When that run meets one
+  more change, the answer is 409 `destination_changed` without an `approvalId` and the approval stays approved and unsent:
+  its decider approves it again by its ID, which moves it.
   An approval withdrawn for any other reason keeps A-7's `approval_not_approved`.
   When the customer has no address left, the new proposal is bound to none
   (`destination: null`). Approving that one is refused `no_email` and leaves it approved and
