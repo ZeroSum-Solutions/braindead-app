@@ -2,7 +2,7 @@
 
 import { ArrowLeft, ArrowRight } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent, type ReactNode, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import { weeklyFromHours, type IndustryTemplatePreview, type Weekday } from "@zs/contracts";
 import { OpeningHoursRows } from "@/components/account/opening-hours";
 import { ActionButton, FactList } from "@/components/account/shared";
@@ -24,10 +24,7 @@ import { useSetupSteps } from "./setup-steps";
 import { hoursNodes, PreviewCard, TemplatePreview } from "./template-preview";
 import { useApplyTemplate } from "./use-apply-template";
 
-/**
- * What the last attempt told, kept with the draft. The screen must not say that nothing is saved when that may be wrong,
- * also after another step, another page or the next press.
- */
+/** What the last attempt told. It is kept with the draft, so another step or another page does not lose it. */
 const NEWS = {
   changed: "The business details were saved again since you started. Nothing is set up yet, and what you typed is kept. " +
     "Where the saved value is different, it is shown under the field. Check them, then confirm again.",
@@ -36,7 +33,7 @@ const NEWS = {
   done: "This business is set up. Reload the page to see it.",
 } as const;
 type News = keyof typeof NEWS;
-const LEAD = "This is what your business gets.";
+const LEAD = "This is what your business gets. Check it, then press the button at the end.";
 const HINTS: Record<SetupField, string> = {
   displayName: "Customers see this name.",
   description: "One or two sentences, like We tune and repair pianos at home.",
@@ -45,8 +42,6 @@ const HINTS: Record<SetupField, string> = {
     "To close at midnight, set the closing time to 00:00 (12:00 AM).",
   timeZone: "Your hours and appointments use this zone.",
 };
-/** The second tap of a double tap comes this soon after the first. */
-const DOUBLE_TAP_MS = 400;
 const fieldId = (f: SetupField) => `setup-${f}`;
 
 export interface SetupDraft {
@@ -99,7 +94,7 @@ export function GeneralSetup({ template, draft, onDraft, onBack }: {
   );
 }
 
-const BackButton = ({ label, onClick, disabled }: { label: string; onClick: (e: MouseEvent) => void; disabled?: boolean }) => (
+const BackButton = ({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) => (
   <Button variant="ghost" className="-ml-2 mb-3" onClick={onClick} disabled={disabled}><ArrowLeft aria-hidden />{label}</Button>
 );
 
@@ -109,7 +104,7 @@ function DetailsFlow({ template, draft, onDraft, reload, onBack }: {
 }) {
   const { base, form, checked } = draft, steps = useSetupSteps();
   const [heading, notice] = [useRef<HTMLHeadingElement>(null), useRef<HTMLDivElement>(null)];
-  const { back } = steps, leftConfirm = useRef(-DOUBLE_TAP_MS);
+  const { back } = steps;
   const apply = useApplyTemplate(template, async (end) => {
     const latest = end === "stale" ? await reload() : undefined;
     onDraft((now) => now && (latest ? { ...now, base: latest, news: "changed", checked: null } // Signing out empties it.
@@ -129,8 +124,7 @@ function DetailsFlow({ template, draft, onDraft, reload, onBack }: {
   useEffect(() => { if (told) notice.current?.scrollIntoView({ block: "center" }); }, [told]);
   if (!confirming) return (
     <>
-      {/* This button takes the place of "Change the details", so the second tap of a double tap lands on it. */}
-      <BackButton label="All templates" onClick={(e) => { if (e.timeStamp - leftConfirm.current > DOUBLE_TAP_MS) onBack(); }} />
+      <BackButton label="All templates" onClick={onBack} />
       <DetailsForm draft={draft} onDraft={onDraft} headingRef={heading} noticeRef={notice}
         notice={<>{failed}{news ? <NewsNote news={news} /> : null}</>} saved={news === "changed" ? savedInstead(form, base) : null}
         onChecked={(request) => {
@@ -148,10 +142,9 @@ function DetailsFlow({ template, draft, onDraft, reload, onBack }: {
   ];
   return (
     <>
-      <BackButton label="Change the details" disabled={busy}
-        onClick={(e) => { leftConfirm.current = e.timeStamp; apply.reset(); back(template.id); }} />
+      <BackButton label="Change the details" onClick={() => { apply.reset(); back(template.id); }} disabled={busy} />
       <TemplatePreview template={{ ...template, resource: { ...template.resource, weekly } }} headingRef={heading}
-        title="Check and confirm" lead={busy || news ? LEAD : `Nothing is saved yet. ${LEAD}`} hoursLabel="Bookable hours"
+        title="Check and confirm" lead={LEAD} hoursLabel="Bookable hours"
         businessName={facts.displayName}
         first={<PreviewCard id="confirm-details-title" title="Your business details">
           <FactList testId="confirm-details" rows={details} className="divide-y divide-border-soft" />

@@ -15,6 +15,7 @@ import { SetupLine } from "../src/components/home/setup-line";
 import {
   ApplyTemplate, CALENDAR_CLASH_ADVICE, CHOOSE_DESCRIPTION, HOURS_YOU_GIVE, OWNER_ONLY_TOGGLE, SENDING_OFF, SetupView, STAFF_SETUP_DESCRIPTION,
 } from "../src/components/setup/setup-view";
+import { applyAndAsk } from "../src/components/setup/use-apply-template";
 import { ApiError } from "../src/lib/api";
 import { createDemoAdapter } from "../src/lib/api/demo/adapter";
 import { DEMO_PIPELINE } from "../src/lib/api/demo/seed";
@@ -95,6 +96,28 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
     expect(form((c) => c.setQueryData(keys.business, business))).not.toContain('type="time"');
     has(form((c) => c.setQueryData(keys.business, { ...business, timeZone: "EST5EDT" })), '<option value="" selected="">Choose a time zone</option>');
     has(form((c) => failQuery(c, keys.business, err())), "Something went wrong on our side", "All templates");
+  });
+
+  it("asks once more after a lost answer, and stays unsure unless the second answer tells what became of it", async () => {
+    vi.useFakeTimers();
+    try {
+      const [lost, status] = [new ApiError("network", "Gone."), (kind: "forbidden" | "conflict" | "unauthorized", code: number) => new ApiError(kind, kind, code)];
+      const [no, taken, out] = [status("forbidden", 403), status("conflict", 409), status("unauthorized", 401)];
+      const done = { actionId: PAGE, replayed: true, result: {} } as never;
+      const run = async (...answers: unknown[]) => {
+        const applyTemplate = vi.fn(async () => { const next = answers.shift(); if (next instanceof Error) throw next; return next as never; });
+        const end = applyAndAsk({ applyTemplate }, { templateId: "jewelry", timeZone: "UTC" }).catch((e: unknown) => e);
+        await vi.runAllTimersAsync();
+        return [await end, applyTemplate.mock.calls.length];
+      };
+      expect(await run(done)).toEqual([done, 1]);
+      expect(await run(no)).toEqual([no, 1]);
+      expect(await run(lost, done)).toEqual([{ actionId: PAGE, replayed: false, result: {} }, 2]);
+      for (const [second, end] of [[lost, lost], [no, lost], [taken, taken], [out, out]]) {
+        const [got, calls] = await run(lost, second);
+        expect([(got as ApiError).kind, calls]).toEqual([end!.kind, 2]);
+      }
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps the templates on screen when a refresh fails", () => {

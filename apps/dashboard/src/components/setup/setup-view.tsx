@@ -22,7 +22,7 @@ import { MANAGE_BUSINESS, useCan, useSession } from "@/lib/session";
 import { calendarConnected, durationLabel, initialZone } from "@/lib/setup";
 import { formatDay } from "@/lib/time";
 import { GeneralSetup, useSetupDraft } from "./general-setup";
-import { useSetupSteps } from "./setup-steps";
+import { useJustOpened, useSetupSteps } from "./setup-steps";
 import { connectionsLine, hoursNodes, PreviewCard, SENDING_OFF, TemplatePreview } from "./template-preview";
 import { setupKeys, useApplyTemplate } from "./use-apply-template";
 
@@ -56,8 +56,13 @@ export function SetupView() {
     : <Chooser setup={setup.data} owner={owner} />;
 }
 
-function Chooser({ setup, owner }: { setup: SetupRead; owner: boolean }) {
-  const [steps, [draft, setDraft], last] = [useSetupSteps(), useSetupDraft(), useRef<string | null>(null)];
+function Chooser(props: { setup: SetupRead; owner: boolean }) {
+  const steps = useSetupSteps(), justOpened = useJustOpened(`${steps.template} ${steps.confirming}`);
+  return <div className={justOpened ? "pointer-events-none" : undefined}><OpenStep {...props} steps={steps} /></div>;
+}
+
+function OpenStep({ setup, owner, steps }: { setup: SetupRead; owner: boolean; steps: ReturnType<typeof useSetupSteps> }) {
+  const [[draft, setDraft], last] = [useSetupDraft(), useRef<string | null>(null)];
   const template = owner ? setup.templates.find((item) => item.id === steps.template) : undefined;
   const open = template?.id ?? null, back = () => steps.back(null);
   useEffect(() => {

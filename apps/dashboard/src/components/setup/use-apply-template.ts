@@ -22,10 +22,14 @@ export const DETAILS_NOT_SAVED = "This business was set up with another template
 export const CHANGED_MEANWHILE = "Nothing was set up, because the business details were saved again meanwhile. Open Setup and check them.";
 
 /** A lost answer is asked for once more. That is safe: the server repeats the answer of a setup that went through (IT-4). */
-async function applyAndAsk(api: ZsApi, input: ApplyTemplateRequest): Promise<ApplyTemplateResponse> {
-  try { return await api.applyTemplate(input); } catch (e) { if (isDefinitive(e)) throw e; }
+export async function applyAndAsk(api: Pick<ZsApi, "applyTemplate">, input: ApplyTemplateRequest): Promise<ApplyTemplateResponse> {
+  let lost: unknown;
+  try { return await api.applyTemplate(input); } catch (e) { if (isDefinitive(e)) throw e; lost = e; }
   await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS));
-  return { ...(await api.applyTemplate(input)), replayed: false };
+  try { return { ...(await api.applyTemplate(input)), replayed: false }; } catch (e) {
+    // Only a conflict tells what became of the first try. After any other refusal it can still have gone through.
+    throw isApiError(e, "conflict") || isApiError(e, "unauthorized") ? e : lost;
+  }
 }
 
 /**

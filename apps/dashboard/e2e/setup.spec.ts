@@ -79,7 +79,6 @@ const clearOfTabBar = async (page: Page, l: Locator) => {
   const [box, bar] = [(await l.boundingBox())!, await mainNav(page).boundingBox()], bottom = page.viewportSize()!.height;
   return box.y > 0 && box.y + box.height < (bar && bar.y > bottom / 2 ? bar.y : bottom);
 };
-const unsaved = (page: Page) => page.getByText("Nothing is saved yet.");
 const DETAILS = { "Business name": "Rowe Pianos", "What it does": "We tune and repair pianos.", Services: "Tuning\nRepairs" };
 async function fillDetails(page: Page) {
   await fillLabels(page, DETAILS);
@@ -113,7 +112,6 @@ test("a business outside the four industries gives its details once and is set u
   await expectTids(page, { "preview-stages": "In conversation" }, true);
   await expect(page.getByText("The page starts off line. You take it live from Setup.")).toBeVisible();
   await expect(page.getByText(/^These replace what Settings holds\./)).toBeVisible();
-  await expect(unsaved(page)).toBeVisible();
   await expectNoOverflow(page);
   await shot(page, "setup-details-confirm", info.project.name);
 
@@ -223,11 +221,10 @@ test("pressing again after a lost answer ends with the new name and the new cale
   await clickBtn(page, "Check the result");
   await page.evaluate(() => { window.__zsDemo!.loseNextResponse({ goOffline: true }); });
   await clickBtn(page, "Set up my business");
-  // Wherever the owner goes from here, no step says that nothing is saved.
+  // Wherever the owner goes from here, the doubt stays until an answer comes.
   const unsure = tid(page, "details-unsure");
   await expect(unsure).toHaveText("We don't know if your business was set up, because the connection dropped. Confirm again to find out.");
   await expect.poll(() => clearOfTabBar(page, unsure)).toBe(true);
-  await expectGone(unsaved(page));
   await clickBtn(page, "Change the details");
   await expect(h1(page, "About your business")).toBeFocused();
   await expect(unsure).toBeVisible();
@@ -238,10 +235,8 @@ test("pressing again after a lost answer ends with the new name and the new cale
   await expect(h1(page, "Check and confirm")).toBeFocused();
   await expect(h1(page, "Check and confirm")).toBeInViewport({ ratio: 1 });
   await expect(unsure).toBeVisible();
-  await expectGone(unsaved(page));
   await clickBtn(page, "Set up my business");
   await expect(btn(page, "Set up my business")).toHaveAttribute("aria-busy", "true");
-  await expectGone(unsaved(page));
   await expect(unsure).toBeVisible();
   // The press follows at once, before a read in the background finds the new setup.
   await btn(page, "Set up my business").evaluate((button: HTMLElement) => { window.__zsDemo!.setOffline(false); button.click(); });
@@ -280,7 +275,7 @@ test("an owner learns that the business was set up with other details", async ({
   await expectValues(page, { Description: "We sell pianos.", Services: "Sales" });
 });
 
-test("a business that is set up is never called unsaved, also when the new setup cannot be read", async ({ page }) => {
+test("a business that is set up is said to be, also when the new setup cannot be read", async ({ page }) => {
   await openDetails(page);
   await fillDetails(page);
   await clickBtn(page, "Check the result");
@@ -288,7 +283,7 @@ test("a business that is set up is never called unsaved, also when the new setup
   await onRefusal(page, "lose the signal");
   await clickBtn(page, "Set up my business");
   await expect(tid(page, "details-done")).toHaveText("This business is set up. Reload the page to see it.");
-  await expectGone(unsaved(page), btn(page, "Set up my business"));
+  await expectGone(btn(page, "Set up my business"));
 });
 
 test("the form opens while another template is being set up, and does not claim that setup", async ({ page }) => {
@@ -309,16 +304,24 @@ test("the form opens while another template is being set up, and does not claim 
   await expectTids(page, { "applied-template": "Jewelry: custom and bridal" }, true);
 });
 
-test("a double tap on Change the details goes back one step only", async ({ page }) => {
+test("a double tap moves one step only, and never confirms a result the owner has not seen", async ({ page }) => {
+  const tapTwice = async (name: string) => {
+    await btn(page, name).click({ trial: true }); // Scrolls to it and waits until it can be pressed.
+    const box = (await btn(page, name).boundingBox())!, [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(120); // The time between two taps of a finger.
+    await page.mouse.click(x, y);
+    await page.waitForTimeout(600);
+  };
+  // At this height "Set up my business" takes the place of "Check the result".
+  await page.setViewportSize({ width: 1440, height: 1200 });
   await openDetails(page);
   await fillDetails(page);
-  await clickBtn(page, "Check the result");
-  await expect(h1(page, "Check and confirm")).toBeFocused();
-  const box = (await btn(page, "Change the details").boundingBox())!, [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
-  await page.mouse.click(x, y);
-  await page.waitForTimeout(120); // The time between two taps of a finger.
-  await page.mouse.click(x, y);
-  await page.waitForTimeout(400);
+  await tapTwice("Check the result");
+  await expect(h1(page, "Check and confirm")).toBeVisible();
+  await expect(btn(page, "Set up my business")).toBeEnabled();
+  // "All templates" takes the place of "Change the details".
+  await tapTwice("Change the details");
   await expect(h1(page, "About your business")).toBeVisible();
   await expect(page).toHaveURL(/\?template=general$/);
   await clickBtn(page, "All templates");
@@ -376,7 +379,8 @@ test("a lost answer after changed details does not say that nothing is set up", 
   await clickBtn(page, "Set up my business");
   await expect(tid(page, "details-changed")).toBeVisible();
   await clickBtn(page, "Check the result");
-  await expect(unsaved(page)).toBeVisible();
+  await expect(h1(page, "Check and confirm")).toBeFocused();
+  await expectGone(page.getByRole("main").getByRole("alert"));
   await page.evaluate(() => { window.__zsDemo!.loseNextResponse({ goOffline: true }); });
   await clickBtn(page, "Set up my business");
   await expect(tid(page, "details-unsure")).toBeVisible();

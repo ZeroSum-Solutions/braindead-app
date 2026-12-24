@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
 export type SetupStep = "confirm";
@@ -7,6 +7,21 @@ const stepUrl = (template: string | null, step?: SetupStep) =>
 
 // Leaving takes a moment. A second call meanwhile must not leave the step after it too.
 let leaving = false;
+
+/** The longest time between the two taps of a double tap. */
+const DOUBLE_TAP_MS = 500;
+/**
+ * True just after `step` opened. The second tap of a double tap lands on the new step, where another button can have the
+ * same place. It must not press that one: a setup cannot be undone.
+ */
+export function useJustOpened(step: string): boolean {
+  const [settled, settle] = useState(step);
+  useEffect(() => {
+    const timer = setTimeout(() => settle(step), DOUBLE_TAP_MS);
+    return () => clearTimeout(timer);
+  }, [step]);
+  return settled !== step;
+}
 
 /**
  * The open template and step live in the address, so the phone's own Back goes one step back and not off the page.

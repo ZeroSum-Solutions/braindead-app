@@ -118,8 +118,7 @@ test.describe("accessibility", () => {
     await expect(h1(page, "Check and confirm")).toBeVisible();
     await checkClean(page, "details, confirm");
     await clickBtn(page, "Change the details");
-    await expect(h1(page, "About your business")).toBeVisible();
-    await page.goBack();
+    await clickBtn(page, "All templates");
     await clickBtn(tid(page, "template-fitness"), "See the full preview");
     await clickBtn(page, "Set up with this template");
     await expect(h1(page, "This week")).toBeVisible();
