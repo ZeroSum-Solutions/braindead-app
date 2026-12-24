@@ -1,4 +1,5 @@
 // Connections C-23: Admin GraphQL order queries (no `customer`, cost-sized <= 1,000 pts) & REST shaping (C-6).
+import { ORDER_MAX_PARCELS, ORDER_MAX_SHIPMENTS } from "@zs/contracts";
 import { asObj } from "../common.js";
 
 export const SHOPIFY_MAX_QUERY_COST = 1000, GET_ORDER_LINE_ITEMS = 50;
@@ -16,6 +17,14 @@ export const getOrderQuery = () => `query GetOrder($id: ID!, $lineItems: Int!) {
 /** C-30: embedded recent orders (no line items, IDs, or customer; 152 pts for 50). */
 export const recentOrdersQuery = () => `query RecentOrders($first: Int!, $query: String) { ${LIST_HEAD}`
   + " { name createdAt displayFinancialStatus displayFulfillmentStatus currencyCode totalPriceSet { shopMoney { amount } } } } }";
+/** C-32 read 1: names only, so no other buyer's email is ever requested. */
+export const FIND_ORDER_FIRST = 50;
+export const findOrderQuery = () => "query FindOrder($first: Int!, $query: String) { orders(first: $first, query: $query) { nodes { id name } } }";
+/** C-32: `number` has passed `orderNumberSchema`, so it holds no search syntax. */
+export const findOrderSearch = (number: string) => `name:${number}`;
+/** C-32 read 2: the one order's buyer email and tracking; one more than shown, to know when some are left out. */
+export const orderStatusQuery = () => `query OrderStatus($id: ID!) { order(id: $id) { id name email createdAt cancelledAt displayFulfillmentStatus
+  fulfillments(first: ${ORDER_MAX_SHIPMENTS + 1}) { status displayStatus trackingInfo(first: ${ORDER_MAX_PARCELS + 1}) { company number url } } } }`;
 export const listOrdersSearch = (input: { start: Date; end: Date; status: "open" | "closed" | "cancelled" | "any" }) => [
   `created_at:>='${input.start.toISOString()}'`, `created_at:<='${input.end.toISOString()}'`,
   ...(input.status === "any" ? [] : [`status:${input.status}`]),

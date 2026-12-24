@@ -1,8 +1,9 @@
-// Connections worker env (connections.md C-2, C-3, C-7, C-9, C-21..C-24). Never reads process.env.
+// Connections worker env (connections.md C-2, C-3, C-7, C-9, C-21..C-24, C-32). Never reads process.env.
 import { parseSealKeys, type ShopifySealKeys } from "@zs/core";
 import { z } from "zod";
 import { formatIssues, optPair, secureUrlVariable, signingSecretVariable } from "../calendar/google-env.js";
 import { assertPinnedTls, caCertSchema, nonEmpty, parseCronSecret, pickNonEmpty } from "../delivery/worker-kit.js";
+import { switchSchema } from "../env-schema.js";
 import { assertServiceKey } from "../supabase-auth-admin.js";
 
 const REQ = "is required when any CONNECTIONS_ variable is set", SREQ = "is required when any SHOPIFY_ variable is set";
@@ -27,6 +28,7 @@ const nativeSchema = z.object({
   SHOPIFY_API_VERSION: z.string()
     .regex(/^20[0-9]{2}-(01|04|07|10)$/, "must be a quarterly Admin API version such as 2026-10").default("2026-10"),
   SHOPIFY_PLAN_GRACE_DAYS: z.coerce.number().int().min(1).max(30).default(7),
+  ORDER_REPLIES: switchSchema,
   ZS_TARGET_REF: z.string({ error: SREQ }).regex(/^[a-z]{20}$/, "must be the Supabase project ref"),
   SUPABASE_SERVICE_ROLE_KEY: z.string({ error: SREQ }).min(1), HUB_SIGN_IN_URL: secureUrlVariable("HUB_SIGN_IN_URL", SREQ),
 });
@@ -43,6 +45,7 @@ const SWITCHES = [
 interface ShopifyNativeRuntimeEnv {
   readonly clientId: string; readonly secrets: { readonly current: string; readonly previous?: string };
   readonly sealKeys: ShopifySealKeys; readonly apiVersion: string; readonly graceDays: number;
+  readonly orderReplies: boolean;
   readonly projectRef: string; readonly serviceKey: string; readonly signInUrl: string;
 }
 export interface ConnectionsWorkerRuntimeEnv {
@@ -76,7 +79,7 @@ export function parseShopifyNativeEnv(vars: Readonly<Record<string, string | und
   catch { throw new Error("Invalid environment: SUPABASE_SERVICE_ROLE_KEY is not the service_role key of ZS_TARGET_REF"); }
   return {
     clientId: d.SHOPIFY_CLIENT_ID, secrets: optPair(d.SHOPIFY_CLIENT_SECRET, d.SHOPIFY_CLIENT_SECRET_PREVIOUS),
-    sealKeys, apiVersion: d.SHOPIFY_API_VERSION, graceDays: d.SHOPIFY_PLAN_GRACE_DAYS,
+    sealKeys, apiVersion: d.SHOPIFY_API_VERSION, graceDays: d.SHOPIFY_PLAN_GRACE_DAYS, orderReplies: d.ORDER_REPLIES === "on",
     projectRef: d.ZS_TARGET_REF, serviceKey, signInUrl: d.HUB_SIGN_IN_URL,
   };
 }

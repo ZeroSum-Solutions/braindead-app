@@ -1,4 +1,4 @@
-// Connections C-21..C-24, C-29, C-30: native Shopify tier worker (holds client secret + seal keys).
+// Connections C-21..C-24, C-29, C-30, C-32: native Shopify tier worker (holds client secret + seal keys).
 // ID token authenticates every call; `shopify_locks` serializes exchange/refresh per store (no tx
 // across I/O); writes fence on `generation`; logs/reports carry no secrets or PII.
 import { createHmac, randomInt } from "node:crypto";
@@ -21,6 +21,7 @@ import {
   GET_ORDER_LINE_ITEMS, getOrderQuery, listLineItemsPage,
   listOrdersQuery, listOrdersSearch, orderToRest, recentOrdersQuery,
 } from "./orders.js";
+import { createOrderLookup, type LookupConnection } from "./order-lookup.js";
 import { redactStoreIdentity } from "./redact.js";
 import { SealError, openToken, sealToken, type SealKeys } from "./seal.js";
 import { verifyWebhookHmac } from "./webhook.js";
@@ -35,6 +36,8 @@ const TOPIC_SHAPE = /^[a-z_]{1,40}\/[a-z_]{1,40}$/;
 export interface ShopifyNativeConfig {
   readonly clientId: string; readonly secrets: { readonly current: string; readonly previous?: string };
   readonly sealKeys: SealKeys; readonly graceDays: number;
+  /** C-32: off unless the operator turned order replies on. */
+  readonly orderReplies?: boolean;
 }
 export interface HubPort {
   createHub(input: { key: string; name: string; ownerEmail: string }):
@@ -49,7 +52,8 @@ export type ShopifyNativeReport =
   | (ShopRef & { readonly kind: "exchanged"; readonly generation: number })
   | (ShopRef & { readonly kind: SimpleReportKind })
   | (ShopRef & { readonly kind: "bound"; readonly tenantId: string; readonly via: "create_hub" | "claim" | "relink" })
-  | (ShopRef & { readonly kind: "webhook"; readonly topic: string; readonly status: number; readonly ms: number });
+  | (ShopRef & { readonly kind: "webhook"; readonly topic: string; readonly status: number; readonly ms: number })
+  | { readonly kind: "order_lookup"; readonly tenantId: string; readonly connectionId: string | null; readonly code: string; readonly ms: number };
 export interface ShopifyNativeDeps {
   readonly service: <T>(work: (tx: Transaction) => Promise<T>) => Promise<T>;
   readonly client: ShopifyClient; readonly clock: { now(): Date }; readonly config: ShopifyNativeConfig;
@@ -388,6 +392,15 @@ export function createShopifyNativeWorker(deps: ShopifyNativeDeps) {
       summary: { count: seen.length, total },
     };
   }
+
+  /** C-32: tenant-authenticated; the buyer email is compared inside `order-lookup.ts` and goes nowhere else. */
+  const orderLookup = createOrderLookup<InstallRow>({
+    enabled: config.orderReplies === true, graphql: client.graphql, access: ensureAccess, needsReauth: markNeedsReauth, nowMs,
+    connectionOf: (tenantId) => db.qRow<LookupConnection>(
+      `SELECT id, status::text AS status, external_account_id, account_domain FROM connections
+       WHERE tenant_id=$1 AND tier='native' AND toolkit='shopify' AND status IN ('active','reauthorize')`, [tenantId]),
+    report: (e) => report({ kind: "order_lookup", ...e }),
+  });
 
   async function authVerifiedOwner(idToken: string, checkLock = false, requireUnlinked = true) {
     const auth = await authenticate(idToken, false);
@@ -753,7 +766,7 @@ export function createShopifyNativeWorker(deps: ShopifyNativeDeps) {
   }
 
   return {
-    open, orders, createHub, claimStart, claimStatus, claimCancel, redeemClaim,
+    open, orders, orderLookup, createHub, claimStart, claimStatus, claimCancel, redeemClaim,
     claimConfirm, signIn, run, finishDisconnect, webhook, pass, probe,
   };
 }

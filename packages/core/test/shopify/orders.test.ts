@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { GET_ORDER_LINE_ITEMS, getOrderQuery, listLineItemsPage, listOrdersQuery, orderToRest,
-  recentOrdersQuery } from "../../src/shopify/orders.js";
+import { FIND_ORDER_FIRST, findOrderQuery, GET_ORDER_LINE_ITEMS, getOrderQuery, listLineItemsPage, listOrdersQuery, orderToRest,
+  orderStatusQuery, recentOrdersQuery } from "../../src/shopify/orders.js";
 import { projectOrder, projectOrders } from "../../src/connections/catalog.js";
 import { requestedQueryCost } from "./query-cost.js";
 
@@ -12,6 +12,11 @@ const node = { id: "gid://shopify/Order/1001", legacyResourceId: "1001", name: "
   lineItems: { nodes: [{ title: "Mug", quantity: 2, originalUnitPriceSet: { shopMoney: { amount: "12.50" } } }] } };
 
 describe("native order reads and query cost (C-23, C-30)", () => {
+  it("prices the two lookup reads and keeps the buyer's email out of the first (C-32)", () => {
+    expect([requestedQueryCost(findOrderQuery(), { first: FIND_ORDER_FIRST, query: "name:1" }), requestedQueryCost(orderStatusQuery(), { id: "x" }),
+      findOrderQuery().includes("email"), /customer|phone|address|price|total|lineItems/i.test(findOrderQuery() + orderStatusQuery())])
+      .toEqual([52, 25, false, false]);
+  });
   it("projects orders without customer fields, matches cost math, and bounds all queries <= 1,000 points", () => {
     expect([projectOrder(orderToRest(node)), projectOrders({ orders: [orderToRest(node), orderToRest({ nope: true })] }),
       /customer|email|firstName|lastName|phone|address/i.test(`${listOrdersQuery()}${getOrderQuery()}`)]).toEqual([
