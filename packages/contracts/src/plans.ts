@@ -2,7 +2,7 @@ import { z } from "zod";
 import { cmdSchema, httpsUrl, idSchema, int, intRange, nonnegInt, obj } from "./primitives.js";
 import type { FollowUpStopReason } from "./agents.js";
 
-/** Hub plan subscriptions (plans.md PL-1..PL-27). */
+/** Hub plan subscriptions (plans.md PL-1..PL-29). */
 export const PLAN_CHECKOUT_CREATE_ACTION = "plan.checkout.create";
 export const hubPlanSchema = z.enum(["solo", "studio", "pro"]);
 export type HubPlan = z.infer<typeof hubPlanSchema>;
@@ -26,13 +26,15 @@ const mkLimits = (
 });
 export const PLAN_CATALOG: Readonly<Record<HubPlan, PlanCatalogEntry>> = Object.freeze({
   solo: { plan: "solo", name: "Solo", prices: { month: 4_900, year: 49_000 }, foundingPrices: null,
-    limits: mkLimits(2, 1, 1, 0, false, false, 100, 1_000) },
+    limits: mkLimits(2, 1, 1, 0, true, false, 100, 1_000) },
   studio: { plan: "studio", name: "Studio", prices: { month: 9_900, year: 99_000 },
     foundingPrices: { month: 6_900, year: 69_000 }, limits: mkLimits(6, 3, 3, 2, true, false, 100, 4_000) },
   pro: { plan: "pro", name: "Pro", prices: { month: 19_900, year: 199_000 },
     foundingPrices: { month: 13_900, year: 139_000 }, limits: mkLimits(15, 10, 10, 10, true, true, 300, 15_000) },
 });
 export const FREE_PLAN_LIMITS: PlanLimits = Object.freeze(mkLimits(1, 1, 1, 1, false, false, 5, 100));
+/** PL-29: what a tester code gives, with no card. */
+export const TESTER_GRANT = Object.freeze({ plan: "solo", days: 14 } as const);
 export const EMAIL_ALLOWANCE_WINDOW_DAYS = 30;
 export const planModelCapMicros = (limits: PlanLimits) => limits.agentDailyCapCents * 10_000;
 /** What all agents of one company may spend on model calls in 24 hours, in USD cents (agents.md G-22). */

@@ -5,6 +5,7 @@ import {
   type JsonValue, type MessageSendRequested, type ReplyRecord, type ReplyStatus,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
+import { requireReplyRunning } from "../agents/stop.js";
 import { pgErrCode, qFirst, readLocked } from "../common.js";
 import { actionHandler, createTarget, idInUse, ownedTarget, rowOwned } from "../crm/rows.js";
 import { channelDestination } from "../delivery/policy.js";
@@ -13,6 +14,7 @@ import { loadReply } from "../reads/inbox.js";
 
 export const DRAFT_REPLY_ACTION = "inbox.reply.draft", SEND_REPLY_ACTION = "inbox.reply.send"; // I-6: approval-gated.
 export const DISCARD_REPLY_ACTION = "inbox.reply.discard", RESUME_REPLY_ACTION = "inbox.reply.resume";
+export const REBIND_REPLY_ACTION = "inbox.reply.rebind"; // A-16; its handler is in approvals/rebind.ts.
 /** D-6 rev 6: customer's normalized email right now, or null if none is usable. */
 export async function currentEmail(tx: Transaction, t: string, contactId: string): Promise<string | null> {
   const c = await qFirst<{ normalized_email: string | null; e164_phone: string | null }>(tx,
@@ -94,6 +96,7 @@ export const draftReplyHandler = actionHandler(createTarget("inbox_replies", "in
     return replyResult(tx, t, p.replyId);
   });
 export const sendReplyHandler = draftActionHandler(sendReplyCommandSchema, async ({ tx, t, actorId, now, payload: p, draft }) => {
+  await requireReplyRunning(tx, t, p.replyId);
   // A-16 / D-6: verify current email still matches the approved destination.
   const destination = await currentEmail(tx, t, draft.contact_id);
   assertOrderReplyAddress(await orderReplyLock(tx, t, p.replyId), destination);

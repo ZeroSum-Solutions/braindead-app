@@ -2,7 +2,7 @@
 import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { agentActorId } from "../agents/controls.js";
-import { seatActorId } from "../agents/tasks.js";
+import { seatActorId } from "../agents/principals.js";
 import { standing } from "../approvals/records.js";
 import { qAll, qFirst } from "../common.js";
 import { derivedId } from "../edge/ids.js";

@@ -128,14 +128,14 @@ export const browserClaimSchema = obj({
 });
 export type BrowserClaim = z.infer<typeof browserClaimSchema>;
 export const browserClaimResponseSchema = obj({ claim: browserClaimSchema.nullable() });
-/** BT-9: a step may run only with the limits its admission reserved for, so both come in one answer. */
+/** BT-9: a step may run only with the limits its admission reserved for, and its report names it, so all come in one answer. */
 export const browserAdmissionSchema = z.union([
   obj({ stop: browserStopReasonSchema }),
-  obj({ stop: z.null(), stepLimits: obj({ maxRequestBytes: int, maxOutputTokens: int }) }),
+  obj({ stop: z.null(), step: int, stepLimits: obj({ maxRequestBytes: int, maxOutputTokens: int }) }),
 ]);
 export type BrowserAdmission = z.infer<typeof browserAdmissionSchema>;
 export const browserEventInputSchema = obj({
-  action: browserActionSchema, url: z.string().max(2000).optional(), screenshotRef: idSchema.optional(),
+  step: int, action: browserActionSchema, url: z.string().max(2000).optional(), screenshotRef: idSchema.optional(),
   usage: obj({
     lane: z.enum(["personal_data", "no_personal_data"]), model: str(1, 200),
     inputTokens: intRange(0, 10_000_000), outputTokens: intRange(0, 10_000_000),

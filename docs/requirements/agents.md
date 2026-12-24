@@ -1,6 +1,6 @@
 # M6: agents (inquiry follow-up and agent kinds)
 
-Status: contract for M6 (2026-10-20), revision 6 (2026-12-24). Code follows this file; a change to a
+Status: contract for M6 (2026-10-20), revision 7 (2026-12-24). Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Revision 2 (2026-10-22 audit, B5-01,
 B5-02): G-8 adds the skip reason `superseded`, for an inquiry the customer followed with a newer
 request before its draft committed (the draft action re-checks G-7's latest-request condition
@@ -15,7 +15,8 @@ Revision 5 (2026-12-24, ZSB-28): adds G-22, one model budget per company that ev
 shares, above the per-kind caps of G-15, which stay. G-15's worst case covers the complete
 provider request, G-17's port measures it, and the stop reason `company_budget` joins G-16's check.
 Revision 6 (2026-12-24, ZSB-29): adds G-23..G-27: seats, durable tasks with leases, retry rules, and
-delegation between seats for booking and order replies. G-1..G-22 are unchanged.
+delegation between seats for booking and order replies. G-1..G-22 are unchanged. Revision 7
+(2026-12-24, ZSB-29): adds G-28, the tenant stop.
 
 Build state (checked against the code on 2026-11-22, ZSB-45; this note changes no rule):
 - Built: G-14 (kinds, per-kind settings, kills and actors; `agent_decisions`), G-15
@@ -436,9 +437,10 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
   Above the budget no call row is written and the call is not made. Otherwise its row is inserted as
   `started` at the worst case, so every other kind counts it at once.
 - One lock order for every reservation: the plan lock (shared, PL-27), the company budget lock (an
-  exclusive transaction advisory lock per tenant), the kind's settings row, the run row; then the
-  clock is read. A caller that writes the settings row first (G-19's suggestion) takes the first two
-  locks before that write. Settling a call takes none of the first three.
+  exclusive transaction advisory lock per tenant), the tenant stop's lock (shared, G-28), the kind's
+  settings row, the run row; then the clock is read. A caller that writes the settings row first
+  (G-19's suggestion) takes the first three locks before that write. Settling a call takes none of the
+  first four.
 - After the call: the reported usage replaces the worst case. A failed, aborted or timed-out call,
   one with no usable usage, one whose worker died and one whose run was closed meanwhile keep the
   worst case for the whole window, because the provider may still bill them. Every retry is a new
@@ -486,9 +488,11 @@ or task type for a seat needs a revision of this file.
 **G-24. The task record.** `agent_tasks (tenant_id, id, seat, task_type, input, status,
 requested_by, on_behalf_of, attempts, next_attempt_at, lease_token, lease_expires_at, approval_id,
 failure_counts, last_failure, result, created_at, updated_at, finished_at)`, forced RLS, two-tenant
-test. `input` and `result` hold record IDs, counts, flags and fixed words, never a customer's text;
-the worker reads the records again when it works. Every change runs on the one action path as
-`agent.task.*`, so it writes one action and one event. The service role may only read the table, to
+test. `input` and `result` hold record IDs, counts, flags and fixed words, never a customer's text:
+`TASK_CATALOG` gives each type its own strict schema for both, and `complete` refuses any other result.
+The worker reads the records again when it works. Every change runs on the one action path as
+`agent.task.*`, so it writes one action and one event; the tenant stop (G-28) cancels in bulk inside its
+own action, whose result counts the tasks. The service role may only read the table, to
 find due work across tenants (`openTaskSteps`): it takes steps in turn from each tenant and leaves out
 claims that the global switch or a read-only plan would refuse, so one backlog never hides the rest.
 The states:
@@ -501,11 +505,13 @@ The states:
 | `claimed` | `waiting_approval` | `wait`, naming a proposal of this seat or of a kind in it |
 | `claimed` | `queued` or `failed` | `fail` or `expire`, by G-26 |
 | `waiting_approval` | `done` or `cancelled` | `settle`: done when the approval was executed; cancelled when it was rejected, revoked, or ran out unused |
-| `queued`, `claimed` | `cancelled` | `cancel`, by the seat that queued it |
+| `queued`, `claimed` | `cancelled` | `cancel`, by the seat that queued it, or the tenant stop (G-28) |
 
 `done`, `failed` and `cancelled` are final. The trigger `agent_tasks_guard` refuses every other move,
 for every role. A waiting task closes only from the state of its approval record, never from what the
-caller says, and one approval answers one task.
+caller says, and one approval answers one task. The trigger checks the move, not the approval: only the
+`settle` handler reads that, under a lock. An action that names an approval as its reference counts as its
+execution, so every `agent.task.*` command that names one is refused.
 
 **G-25. Claims, leases and completion.** `claim` locks the row, so of many workers one wins and the
 others get 409 `task_not_claimable`. It adds one attempt and stores a new lease token and the lease's
@@ -541,6 +547,74 @@ asked, who must be an active member. A task gives its worker no permission: a re
 `approvals.md`, only an owner approves and sends it, and no agent approves, its own work or
 another's. A worker cannot delegate further.
 
+**G-28. The tenant stop.** `agent.tenant.stop` (permission `inbox.drafts`, so owners and staff) stops
+every agent of the tenant with one action: `agent_stops` holds `stopped`, a `revision`, who, when and
+why. The stop takes one advisory lock per tenant exclusive; every step that queues agent work, starts a
+run or reserves a model call (G-22), and the delivery worker's last check (`delivery.md` D-12), takes the
+same lock shared. So each piece of work is wholly before the stop or refused by it. In its own
+transaction the stop:
+- cancels every `queued` and `claimed` task; the worker that held one is refused `lease_lost`;
+- holds every agent-requested message whose delivery has no final outcome, delivered to the worker or
+  not yet, leased ones included: one row in `agent_send_holds` each. A message is agent-requested when
+  a kind or seat principal ran the action that queued it, or drafted the Inbox reply an owner approved.
+  The copy that Inbox makes when the customer's address changed holds the agent's words, so it counts too.
+
+A task that waits for an approval stays as it is; its proposal can be approved after the resume.
+
+Until an owner resumes, queueing and claiming a task, sending an agent's draft and asking for a template
+suggestion (G-19) are refused with 409 `agents_stopped`.
+Every kind reads as stopped (`tenant_killed`): a run that asks to start is recorded stopped, a run under
+way ends at its next step, and neither pays for a model call, drafts or queues anything. A run's model
+call reserved before the stop is aborted within seconds and its answer is not used. A member's own
+messages and booking notices are not agent work and still go out. A second stop keeps the first one's
+who, when and why, and sweeps again.
+
+An owner's approval of an agent's draft is refused before it is written, so the request stays open. Only
+when the stop commits in the instant between the approval and its send is the approval saved although
+the send is refused. It sends nothing by itself. After the resume the same owner approves once more, and
+only then the reply goes out. Once that approval has expired (`approvals.md` A-5), the approvals list
+refuses it and an approval in the Inbox is a new one (`inbox-home.md` I-6).
+
+Moving a request to a customer's new address (`approvals.md` A-16) sends nothing. The approvals list
+refuses the approval before it would move the request; the Inbox may still move it. The moved request is
+for the same agent's draft, so approving it is refused until the resume.
+
+A send can no longer be stopped from the instant the transaction that records its attempt commits
+(D-12); that is always before the provider is called. A stop that commits first prevents the call, also
+for a send a worker had already leased. A send past that point is held too, as `uncertain`. While its
+outcome is unknown it is only looked up, never sent again, and it ends as sent, as blocked
+`agents_stopped`, or as D-8's `outcome_unknown`. When the provider itself answers that it did not take the
+message, the message is an ordinary held one, or ends `provider_rejected`.
+
+`agent.tenant.resume` (permission `agents`, owners only) names the `revision` the owner saw (409
+`stale_revision`), so an older decision never lifts a newer stop. It releases nothing: cancelled tasks
+stay cancelled, and each held message waits for its own decision, `agent.send.release` (permission
+`approve`, owners only; 409 `agents_stopped` before the resume, `outcome_unknown` for an uncertain one,
+`booking_over` for a reminder whose appointment was cancelled or has started) or `agent.send.discard`
+(permission `inbox.drafts`; blocks it as `agents_stopped`). Both name the hold and not only the message:
+`heldAt` is the time the member's screen showed, and when the message was released and held again since,
+they are refused with 409 `hold_changed`. A released message
+passes every check of D-6 again, its approval included, and a later stop holds it again if it is not out.
+On a read-only plan stop and discard still run.
+
+Routes under `/v1/agents/stop`: `GET /` (state, and the held messages, newest first, at most 100 with
+their full count), `POST /` with an optional `note`, `POST /resume` with `expectedRevision`,
+`POST /sends/:messageId/release` and `POST /sends/:messageId/discard`, both with `heldAt`.
+
+Deploy order: the migration `20261224080000_agent_tenant_stop.sql`, the dashboard, the workers, then the
+API, and only then a button for the stop. The new worker reads the hold table before every send, so it
+needs the migration. An older dashboard rejects an Inbox reply that ended `agents_stopped`. An older
+worker does not know holds and sends a held message, so the API, which is what lets anyone stop, goes last,
+after the last run of the old workers has ended (30 seconds on Vercel; restart a worker that runs
+elsewhere). Nobody uses the stop until the last request of the old API has ended too (30 seconds after the
+deploy): such a request does not know the stop and can still queue an agent's send just after it. If someone
+did stop earlier, stop again after that, which sweeps again.
+
+To roll back, roll back the API only and keep the migration, the dashboard and the workers, which keep
+every held message held. The older API cannot resume a tenant or decide a held message, and it does not
+refuse agent work of a stopped tenant. So first list the tenants that are stopped or have open holds. Let
+their owners resume and decide, or turn off each kind with its own switch (G-3), which the older API obeys.
+
 ## Known limits (revision 1)
 
 - `POST /runs` runs inside one HTTP request and its deadline. If the deadline fires mid-run the
@@ -554,8 +628,8 @@ another's. A worker cannot delegate further.
 ## Known limits (revisions 4 and 5)
 
 - Model cost is recorded and capped per kind (G-15) and per company (G-22) but not charged to the tenant's wallet:
-  `delivery.md` D-11 has no model-call job kind. Whether tenants pay for model usage is an open
-  question.
+  `delivery.md` D-11 has no model-call job kind. The plan includes model usage and Zero Sum
+  pays the provider (`plans.md` PL-28).
 - The worst case assumes that a token is at least one byte of the request and that the provider's
   own framing fits 256 tokens. A provider that breaks this shows as a bill above the reservation
   (G-22). A wrong entry in `modelPrices` does not show: the reservation and the recorded cost use
@@ -582,6 +656,14 @@ another's. A worker cannot delegate further.
 - An owner cannot see or cancel a task in the app yet, except as entries in the action log.
 - `order_reply` checks its connection, not the order: orders live in the shop, and the worker reads
   the order when it drafts.
+- The app has no button for the tenant stop yet; it runs through the API.
+- The stop reaches the agents of this file. Outreach sequences (`outreach-sequencer.md`) and browser
+  tasks keep their own switches. Drafts an outside assistant writes through MCP still wait for an owner's
+  approval. The text back after a missed call still goes out: the voice webhook sends it and not an agent.
+- A member's own reply that repeats an agent's draft to the same contact word for word counts as the
+  agent's and is held too.
+- Held messages are released one by one, in the order the owner chooses, and a released reminder can still
+  reach the customer after the appointment has started if the delivery waits long enough.
 - `agent.task.wait` takes a proposal by who asked for it, not by what it proposes. A worker that names
   the wrong proposal of its own seat waits for that one.
 
@@ -620,7 +702,9 @@ concurrent claims; a task whose worker died is queued again and done once, with 
 the late worker is refused; a repeated completion writes nothing; every failure type's own retries;
 a waiting task that follows its approval, a send committing as the approval runs out included;
 cancelling; every seat denied every action outside its entry; two-tenant isolation and the database
-guard. Not yet written, with G-21: a document whose text asks
+guard. Revision 7 adds `agent-stop.test.ts`: the stop against a leased send, both orders of a stop racing
+a dispatch, an unknown outcome looked up once and never resent, no release without a fresh decision, a
+copied reply, a long hold after a failed attempt, and what is refused while stopped. Not yet written, with G-21: a document whose text asks
 for a send yielding only a diff proposal.
 Revision 5 adds: the size and price of the complete request for each adapter, the budget of every
 plan standing, and, with the shared reservation, concurrent kinds, retries, failed calls and a bill

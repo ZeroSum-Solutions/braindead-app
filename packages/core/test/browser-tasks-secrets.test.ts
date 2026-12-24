@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { fixturePdf, invoicePlannerAnswer, runBrowserJob, type TextModelRequest } from "../src/index.js";
+import { createFakeBrowserRunner, createInvoicePlanner, fixturePdf, invoicePlannerAnswer, runBrowserJob, type TextModelRequest } from "../src/index.js";
 import { createSecretRedactor } from "../src/browser/redact.js";
 import { CALL_COST, openBrowserEnv, runnerFor, spyConsole } from "./edge-helpers.js";
 
@@ -49,6 +49,7 @@ describe("credentials, billing and redactor protocol (BT-8..BT-10)", () => {
       service: w2.runner, browserRoot: "/var/zs-browser",
       runner: {
         async plan({ claim, hooks }) {
+          await hooks.beforeStep();
           await hooks.recordStep({ action: "open", url: `${claim.target.allowedOrigins[0]}/users/${encodeURIComponent(U)}/${P}` });
           await hooks.saveArtifact({ kind: "invoice_pdf", name: `${P.toUpperCase()}-${U}.pdf`, bytes: fixturePdf("hook") });
           return { outcome: "read_done", steps: 1, artifacts: 1 };
@@ -65,6 +66,30 @@ describe("credentials, billing and redactor protocol (BT-8..BT-10)", () => {
     const ev = await w3.events(q3.result.id);
     expect([calls, ev.map((e) => e.action), ev[1]!.model !== null, Number(ev[1]!.cost_micros)])
       .toEqual([2, ["open", "stop"], true, CALL_COST]);
+  });
+
+  it("reports what the model billed when the step fails after the answer (BT-9)", async () => {
+    const w = await world(), broken = { model: createInvoicePlanner(), fetch: async () => { throw new Error("connection reset"); } };
+    const missing = [{ action: "submit_form", index: 9 }, { action: "click_link", href: "/none" }, { action: "set_date_filter", month: "2026-09" },
+      { action: "sign_in", fields: { username: "{{username}}", password: "{{password}}" } }];
+    for (const runner of [...missing.map((answer) => runnerFor(() => answer)), createFakeBrowserRunner(broken)]) {
+      const { id } = (await w.requestRun()).result;
+      expect((await w.runJob(runner))?.run).toMatchObject({ status: "stopped", stopReason: "runner_error", steps: 0, costMicros: CALL_COST });
+      expect((await w.events(id)).map((e) => [e.action, e.model !== null])).toEqual([["stop", true]]);
+    }
+    // A refused address that cannot be stored as it is, and a refused sign-in, keep their own reason.
+    for (const [url, stopReason, path] of [["mailto:billing@supplier.example", "origin_denied", null],
+      [`${w.site.origin}/${"a".repeat(600)}`, "write_refused", `/${"a".repeat(499)}`]] as const) {
+      const { id } = (await w.requestRun()).result;
+      expect((await w.runJob(runnerFor(() => ({ action: "open", url }))))?.run)
+        .toMatchObject({ status: "stopped", stopReason, steps: 0, costMicros: CALL_COST });
+      expect((await w.events(id)).map((e) => [e.action, e.path])).toEqual([["stop", path]]);
+    }
+    // Redaction makes this site's address no URL, so the step is stored without it.
+    const ip = await world({ username: "127", password: P }), { id: onIp } = (await ip.requestRun()).result; await ip.runJob();
+    expect((await ip.events(onIp))[0]).toMatchObject({ action: "open", origin: null, path: null, cost_micros: String(CALL_COST) });
+    Object.assign(w.secrets, { [w.secretRef]: { username: U, password: "wrong" } }); await w.requestRun();
+    expect((await w.runJob())?.run).toMatchObject({ status: "stopped", stopReason: "needs_owner", steps: 1, costMicros: 2 * CALL_COST });
   });
 
   it.each([

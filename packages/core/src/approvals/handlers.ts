@@ -2,13 +2,14 @@
 import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
+import { requireReplyRunning } from "../agents/stop.js";
 import { pgErrCode, pgErrConstraint } from "../common.js";
 import { idInUse, parseOrFail, tenantVisible } from "../crm/rows.js";
 import { SEND_REPLY_ACTION, holdOrderReply, replySendPayload } from "../inbox/replies.js";
 import { PUBLIC_REQUEST_ACTION } from "../intake/public-request.js";
 import { requireMember } from "../members/access.js";
 import { cannotBeApproved } from "./policy.js";
-import { approvalRecord, loadApproval, standing } from "./records.js";
+import { approvalRecord, insertApproval, loadApproval, standing } from "./records.js";
 
 const result = async (tx: Transaction, tId: string, id: string, now: Date, status: string, key: string, actor: string) => {
   const row = await loadApproval(tx, tId, id);
@@ -35,12 +36,9 @@ export const requestApprovalHandler: ActionHandler = {
     const aboutReply = action.target.type === "inbox_reply";
     if (aboutReply) await holdOrderReply(tx, t, action.target.id);
     // A-16: bind server-read destination address; requester cannot name one.
-    const proposed = action.actionType === SEND_REPLY_ACTION && aboutReply ? await replySendPayload(tx, t, action.target.id) : action.payload;
-    await tx.query(
-      `INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [t, p.approvalId, action.actionType, action.target.type, action.target.id, JSON.stringify(proposed),
-        p.summary, actorId, now, new Date(now.getTime() + p.expiresInMinutes * 60_000)]);
+    const proposed = action.actionType === SEND_REPLY_ACTION && aboutReply
+      ? await replySendPayload(tx, t, action.target.id) : action.payload;
+    await insertApproval(tx, t, actorId, now, { ...p, action: { ...action, payload: proposed } });
     return result(tx, t, p.approvalId, now, "requested", "requestedBy", actorId);
   },
   mapError: (err) => pgErrCode(err) === "23505" && pgErrConstraint(err) === "approvals_pkey"
@@ -77,8 +75,13 @@ const decide = (status: "approved" | "rejected", schema: DecisionParser, check?:
     if (standing(row, now) === "expired") throw new C.Conflict("The approval has expired", { reason: "approval_expired" });
   }, check);
 export const approveApprovalHandler = decide("approved", C.approveApprovalCommandSchema,
-  // connections.md C-33: an order reply whose customer has another address now is refused before it is marked approved.
-  async (tx, t, row) => { if (row.action_type === SEND_REPLY_ACTION && row.target_type === "inbox_reply") await replySendPayload(tx, t, row.target_id); });
+  // Refused before it is marked approved: an order reply whose customer has another address now (connections.md C-33), and an
+  // agent's draft while the agents are stopped (agents.md G-28).
+  async (tx, t, row) => {
+    if (row.action_type !== SEND_REPLY_ACTION || row.target_type !== "inbox_reply") return;
+    await replySendPayload(tx, t, row.target_id);
+    await requireReplyRunning(tx, t, row.target_id);
+  });
 export const rejectApprovalHandler = decide("rejected", C.rejectApprovalCommandSchema);
 export const revokeApprovalHandler = transition("revoked", C.revokeApprovalCommandSchema, null,
   "revoked_by=$4,revoked_at=$5,revoke_note=$6", "revokedBy", false, (row, access, actorId) => {

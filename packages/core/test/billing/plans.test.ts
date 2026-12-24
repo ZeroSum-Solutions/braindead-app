@@ -241,6 +241,7 @@ describe("applying plan events and holds (PL-2, PL-10)", () => {
     expect([await p.planRow(h.tid), await p.view(h.tid)]).toMatchObject([
       { plan: "solo", plan_interval: "month", status: "active", read_only_after: null },
       { status: "active", plan: "solo", limits: PLAN_CATALOG.solo.limits }]);
+    await expect(p.gate(h.tid, "agent.run.start", {})).resolves.toBeUndefined();
     expect(await p.b.row("SELECT plan, status FROM plan_subscriptions WHERE tenant_id=$1 AND id=$2", [h.tid, h.sub.id]))
       .toEqual({ plan: null, status: "active" });
     await expect(chk(h.tid, "pro", "year")).rejects.toMatchObject(conflict("plan_price_hold"));
@@ -351,6 +352,7 @@ describe("limits (PL-8), founding (PL-11), providers (PL-14/17), Portal (PL-6), 
       "approval.revoke", "inbox.reply.discard", "outreach.campaign.pause", "outreach.prospect.stop",
       "outreach.mailbox.disconnect", "booking.self_cancel", "inbound.email.receive",
       "agent.task.expire", "agent.task.complete", "agent.task.fail", "agent.task.wait", "agent.task.settle", "agent.task.cancel",
+      "agent.tenant.stop", "agent.send.discard",
     ].sort());
     expect(PLAN_CHECKOUT_CREATE_ACTION).toBe("plan.checkout.create");
     const roT = await p.b.tenant();
@@ -520,7 +522,7 @@ describe("plan features follow runtime facts (PL-26)", () => {
       b0.catalog.find((o) => o.plan === "solo")!.features!.map((f) => f.kind)]).toEqual([
       { appointment_reminder: "disabled", review_request: "disabled", inquiry_followup: "disabled" },
       { appointment_reminder: "disabled", review_request: "disabled", inquiry_followup: "disabled", missed_call_textback: "disabled" },
-      ["appointment_reminder", "review_request"]]);
+      ["appointment_reminder", "review_request", "inquiry_followup"]]);
     await p.setAgent(t, "inquiry_followup", { enabled: true }); await p.setAgent(t, "appointment_reminder", { enabled: true });
     await wording(t); await equip(t); const on = await p.view(t, { features: true });
     expect([states(on), states({ features: on.catalog.find((o) => o.plan === "studio")!.features }),

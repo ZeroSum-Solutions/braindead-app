@@ -6,6 +6,7 @@ import {
   type DeliveryChannel, type DeliveryFinalReason, type DeliveryPurpose,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
+import { sendHold } from "../agents/stop.js";
 import { readClock } from "../booking/slots.js";
 import { pgErrCode, qFirst, qHit, safeReport, trimEndChar } from "../common.js";
 import { captureReservation, heldReservation, releaseReservation, reserveFunds } from "../wallet/index.js";
@@ -49,7 +50,7 @@ export type StepResult =
   | { readonly outcome: "sent"; readonly providerMessageId: string }
   | { readonly outcome: "blocked" | "dead"; readonly reason: DeliveryFinalReason }
   | { readonly outcome: "retry"; readonly status: "pending" | "uncertain"; readonly reason: string }
-  | { readonly outcome: "lost_lease" } | { readonly outcome: "error"; readonly error: string };
+  | { readonly outcome: "held" } | { readonly outcome: "lost_lease" } | { readonly outcome: "error"; readonly error: string };
 
 interface StoredRequest { subject: string | null; text: string; headers: Record<string, string> }
 interface DeliveryRow {
@@ -69,6 +70,9 @@ type Plan = { readonly kind: "done"; readonly result: StepResult }
 const ROW_COLS = `tenant_id, id, message_id, channel, purpose, contact_id, action_id, subject, body, outcome_unknown,
   attempts, first_attempt_at, idempotency_key, recipient_address, bound_address, provider, request, step_errors`;
 const TABLE = "message_deliveries" as const;
+/** D-12: a held message waits for the owner; one with an unknown outcome is still looked up. */
+const NOT_HELD = `(outcome_unknown OR NOT EXISTS (SELECT 1 FROM agent_send_holds h
+  WHERE h.tenant_id=${TABLE}.tenant_id AND h.message_id=${TABLE}.message_id AND h.decision IS NULL))`;
 
 /** D-2: PG class 22/23 errors recur for the event; transient failures stay unprocessed. */
 export const isPermanentIngestError = (error: unknown): boolean => {
@@ -79,7 +83,7 @@ export const isPermanentIngestError = (error: unknown): boolean => {
 export function createDeliveryWorker(deps: DeliveryWorkerDeps) {
   const config = parseWorkerConfig(deliveryWorkerConfigSchema, deps.config, "delivery", ValidationFailed);
   const now = () => new Date(readClock(deps.clock));
-  const ops = createLeasedOps<DeliveryRow>(deps.service, TABLE, ROW_COLS, config, now, deps.generateId);
+  const ops = createLeasedOps<DeliveryRow>(deps.service, TABLE, ROW_COLS, config, now, deps.generateId, NOT_HELD);
   const report = (ev: DeliveryReport) => safeReport(deps.report, ev);
   const provider = (ch: DeliveryChannel) => {
     const found = deps.providers[ch];
@@ -241,7 +245,13 @@ export function createDeliveryWorker(deps: DeliveryWorkerDeps) {
         return { kind: "done", result: await deadHeld(tx, row, "worker_error", "step_errors", at) };
       if (row.outcome_unknown && row.provider !== null && row.provider !== ch.name)
         return { kind: "done", result: await deadHeld(tx, row, "outcome_unknown", "provider_changed", at) };
-      const { reason, address } = await recheck(tx, row);
+      // D-12: decided under the tenant's stop lock. Once this transaction commits a send, no stop can reach it.
+      const hold = await sendHold(tx, row.tenant_id, row.message_id), stopped = hold === "held" || hold === "discarded";
+      if (hold === "held" && !row.outcome_unknown) {
+        await ops.clear(tx, row, at, "status='pending', last_error='agents_stopped'", []);
+        return { kind: "done", result: { outcome: "held" } };
+      }
+      const { reason, address } = stopped ? { reason: "agents_stopped" as const, address: null } : await recheck(tx, row);
       const lookup = (onNotFound: Terminal): LookupPlan =>
         ({ kind: "lookup", onNotFound, channel: row.channel, key: row.idempotency_key, startedAt: at });
       // D-8 rev 4: no-dedupe providers never resend after an unknown outcome.
@@ -299,7 +309,8 @@ export function createDeliveryWorker(deps: DeliveryWorkerDeps) {
         [row.tenant_id, row.id, attempt]);
       if (earlier) return retryLater(tx, row, "uncertain", outcome.code, row.attempts, at);
       await releaseHeld(tx, row, at);
-      await tx.query("UPDATE message_deliveries SET outcome_unknown=false WHERE tenant_id=$1 AND id=$2", [row.tenant_id, row.id]);
+      // D-8: nothing was accepted under this key, so the next send, perhaps after a long hold, starts the window anew.
+      await tx.query("UPDATE message_deliveries SET outcome_unknown=false, first_attempt_at=NULL WHERE tenant_id=$1 AND id=$2", [row.tenant_id, row.id]);
       return row.attempts >= config.maxAttempts
         ? finish(tx, row, { status: "dead", reason: "max_attempts" }, at)
         : retryLater(tx, row, "pending", outcome.code, row.attempts, at);

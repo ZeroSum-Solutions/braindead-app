@@ -19,7 +19,7 @@ import { Unauthenticated, type TokenVerifier } from "./auth.js";
 import { responseHeaders } from "./response-headers.js";
 import { CORE_V1_ROUTES, MEDIA_UPLOAD_PATH, SITE_BLOB_PATH, mediaRoutes, siteRoutes } from "./routes/core.js";
 import {
-  AUTOMATION_SITES_PREFIX, activepiecesRoutes, agentKindRoutes, automationSiteRoutes, connectionsRoutes,
+  AUTOMATION_SITES_PREFIX, activepiecesRoutes, agentKindRoutes, agentStopRoutes, automationSiteRoutes, connectionsRoutes,
   enrichmentRoutes, followUpRoutes, outreachRoutes, shopifyClaimsRoutes,
 } from "./routes/features.js";
 import {
@@ -193,6 +193,7 @@ export function createApp(deps: AppDependencies) {
   if (conn?.shopify) app.route("/v1/shopify/claims", shopifyClaimsRoutes((c) => createShopifyClaimsSession(requestEdge(c), c.var.session.principal)));
   if (activepieces) app.route("/v1/integrations/activepieces", activepiecesRoutes(activepieces, requestEdge));
   app.route("/v1/agents/followup", followUpRoutes(followUp && ((c) => createFollowUpAgent(requestEdge(c), followUp))));
+  app.route("/v1/agents/stop", agentStopRoutes());
   const bookingLink = bookingCfg ? createBookingLinkProvider(bookingCfg) : null;
   const templated = { ...(deps.templated ?? { maxCandidatesPerRun: 20 }), ...(bookingLink ? { bookingLink } : {}) };
   app.route("/v1/agents", agentKindRoutes({

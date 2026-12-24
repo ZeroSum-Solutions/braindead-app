@@ -141,6 +141,11 @@ the migration cannot store the stop reason `company_budget`; an older dashboard 
 roll back the API and the workers only: keep the dashboard and the migration, because a stored
 `company_budget` run stays. Older workers do not hold the company budget.
 
+The tenant stop (agents.md G-28) too: its migration (`..._agent_tenant_stop.sql`), the dashboard, the
+workers, then the API. An older worker ignores holds and would send a held message, so the workers never
+go after the API. Nobody uses the stop until the old API's last request has ended (30 seconds). To roll back, roll back the API only, and first settle the tenants that are stopped or
+have held messages: the older API can neither resume them nor stop their agents (G-28 has the steps).
+
 ## Environment
 
 | Variable | Meaning |
@@ -296,6 +301,8 @@ The verifiers (`createHs256Verifier`, `createJwksVerifier`) and the steps above 
 | `GET /v1/approvals?[status&]limit&(cursor|offset)` | page of approvals, newest first (approvals.md A-11, A-17). `status=pending` leaves out expired requests before the page is cut; the other values are the stored status. Each record carries the exact `payload`, the `send` view for a reply (bound address, subject, text), `contact` (the customer's id and name) and `requester` (a member with role and email, an agent, or a named service). Owners see all, staff only their own requests |
 | `GET /v1/approvals/summary` | `{ pending }`: how many approvals that caller's `status=pending` list holds |
 | `GET /v1/approvals/:id` | one approval, same fields; 404 for one the caller may not see |
+| `POST /v1/approvals/:id/approve` `{ note? }` | `{ approval, execution }`: records the decision, then runs the exact stored action as this owner (approvals.md A-6, A-7); a same-key retry replays, and a failed run is retried by approving again. 409 `approval_not_pending`, `approval_expired`, or the action's own refusal. For a reply whose customer has a new address: 409 `destination_changed` with the current `destination` and the `approvalId` of the new request to approve (A-16); nothing is sent. Owners only |
+| `POST /v1/approvals/:id/reject` `{ note? }` | the rejected approval; nothing runs. 409 `approval_not_pending` or `approval_expired`. Owners only |
 | `GET /v1/home/results?[zone&][weekStart]` | `HomeResults`: leads, bookings, won deals and revenue by source, this week so far against the same span of last week; `zone` an IANA zone (default `UTC`), `weekStart` `monday` (default) or `sunday`; both ranges as UTC instants from the injected clock. Owners only |
 | `GET /v1/me?[include=profile]` | `{ tenantId, userId, memberId, role, permissions }`, any member. `include=profile` adds `businessName` (the tenant's name) and `email` (the membership's own address) (2026-10-22, audit U1-2/U3-1, so the dashboard names the right business and person); without it the shape is unchanged, so an older dashboard keeps working |
 | `GET /v1/members` | `{ items: Member[] }`, owners only |

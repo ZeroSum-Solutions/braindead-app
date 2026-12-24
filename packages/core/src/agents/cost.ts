@@ -5,6 +5,7 @@ import { companyBudget, lockTenantModelBudget, lockTenantPlanShared, planModelCa
 import { derivedId } from "../edge/ids.js";
 import { FAKE_MODEL_ID, type ModelUsage, type TextModel, type TextModelRequest, type TextModelResult } from "./model.js";
 import { DAY_MS, callWithTimeout, countSince, qOne, qRows, validUsage, type Timers } from "./shared.js";
+import { readTenantStopped } from "./stop.js";
 
 export interface ModelPrice { readonly inputMicrosPerMillionTokens: number; readonly outputMicrosPerMillionTokens: number }
 export type ModelPrices = Readonly<Record<string, ModelPrice>>;
@@ -58,11 +59,12 @@ export type Reservation =
       readonly spentAfter: number; readonly capMicros: number }
   | { readonly status: "cost_cap"; readonly spent: number; readonly capMicros: number }
   | { readonly status: "company_budget"; readonly spent: number; readonly capMicros: number }
-  | { readonly status: "exists" } | { readonly status: "run_closed" };
+  | { readonly status: "exists" } | { readonly status: "run_closed" } | { readonly status: "agents_stopped" };
 const runIsOpen = async (tx: Transaction, tid: string, runId: string | null) => runId === null ||
   (await qOne<{ status: string }>(tx, "SELECT status FROM agent_runs WHERE tenant_id=$1 AND id=$2 FOR SHARE",
     [tid, runId]))?.status === "running";
-/** Lock order (PL-27, G-16, G-22): plan (shared) -> company budget -> settings (update) -> run (share), then read clock. */
+/** Lock order (PL-27, G-16, G-22, G-28): plan (shared) -> company budget -> tenant stop (shared) -> settings (update) -> run (share),
+ *  then read clock. A stop that commits first refuses the call, so no model is paid for a stopped tenant. */
 export async function reserveModelCall(
   tx: Transaction, tid: string,
   call: { readonly callKeyBase: string; readonly runId: string | null; readonly kind: AgentKind;
@@ -70,6 +72,7 @@ export async function reserveModelCall(
   worst: ReturnType<typeof worstCase>, clock: () => Date,
 ): Promise<Reservation> {
   await lockCompanyBudget(tx, tid);
+  if (await readTenantStopped(tx, tid, true)) return { status: "agents_stopped" };
   const s = await qOne<{ max_cost_micros_per_day: number }>(tx,
     "SELECT max_cost_micros_per_day FROM agent_settings WHERE tenant_id=$1 AND agent_kind=$2 FOR UPDATE", [tid, call.kind]);
   if (!(await runIsOpen(tx, tid, call.runId))) return { status: "run_closed" };
