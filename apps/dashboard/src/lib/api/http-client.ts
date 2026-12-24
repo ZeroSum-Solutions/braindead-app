@@ -309,6 +309,11 @@ export function createHttpClient(config: HttpClientConfig): HttpApi {
     countApprovals: g(`${APP}/summary`, C.approvalSummarySchema),
     rejectApproval: (id, o) => actRes(`${APP}/${enc(id)}/reject`, {}, C.approvalOutputSchema, o),
     approveApproval: (id, o) => act(`${APP}/${enc(id)}/approve`, {}, C.approveApprovalResponseSchema, o),
+    getApproval: byId(`${APP}/`, C.approvalViewSchema),
+    getAlerts: g("/v1/alerts", C.alertStatusSchema),
+    addAlertDevice: resOut("/v1/alerts/devices", C.alertDeviceOutputSchema),
+    removeAlertDevice: (id, o) => toVoid(request(
+      { method: "DELETE", path: `/v1/alerts/devices/${enc(id)}`, idempotencyKey: o?.idempotencyKey, schema: C.alertDeviceRemovedOutputSchema })),
     getFollowUpStatus: g(FOLLOW_UP, C.followUpStatusSchema),
     updateFollowUpSettings: (i, o) => actRes(`${FOLLOW_UP}/settings`, pick(i, FOLLOW_UP_KEYS), C.followUpStatusOutputSchema, o, "PUT"),
     killFollowUp: noteAct(`${FOLLOW_UP}/kill`, C.followUpStatusOutputSchema),

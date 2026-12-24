@@ -2,20 +2,22 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
-import type { ApprovalView } from "@zs/contracts";
-import { ActionButton, FactList, LINK_CLS, queryFallback, useIntentMutation, When } from "@/components/account/shared";
+import { idSchema, type ApprovalView } from "@zs/contracts";
+import { ActionButton, FactList, LINK_CLS, NoticeStrip, queryFallback, useIntentMutation, When } from "@/components/account/shared";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState, ErrorNote, PageHeader } from "@/components/ui/states";
 import { useToast } from "@/components/ui/toast";
 import { recordHref, recordLabel } from "@/lib/action-log";
+import { isApiError } from "@/lib/api";
 import { useApi } from "@/lib/api/react";
 import { createIntentKeys, type IntentKeys } from "@/lib/intent-key";
-import { useApprovals, useDisplayZone, useKeys } from "@/lib/queries";
+import { useApproval, useApprovals, useDisplayZone, useKeys } from "@/lib/queries";
 import { APPROVE_REPLIES, useCan, useTenantId } from "@/lib/session";
 import {
-  canApproveHere, canRetry, cardTitle, channelLabel, customerName, doneMessage, elsewhereText, failureText, focusOrder, goneText, lookLink, noteFailure,
+  canApproveHere, canRetry, cardTitle, channelLabel, customerName, doneMessage, elsewhereText, failureText, focusOrder, goneText, linkedNote, lookLink, noteFailure,
   payloadRows, queueRows, requesterLabel, retryLabel, settleFailures, type Decision, type Failures, type QueueRow,
 } from "./approvals-model";
 
@@ -96,10 +98,20 @@ function useDesk() {
   return { ...data, change };
 }
 
+/** The approval that an alert was about: `/approvals?approval=<id>` (A-20). */
+function useLinked() {
+  const asked = idSchema.safeParse(useSearchParams().get("approval")), id = asked.success ? asked.data : null, read = useApproval(id);
+  const standing = isApiError(read.error, "not_found") ? "missing" : read.data?.standing ?? null;
+  // After a failed read, an earlier "pending" proves nothing: it may have been decided since.
+  const failed = read.isError && (standing === null || standing === "pending");
+  return { id, waiting: standing === "pending" && !failed ? read.data! : null, note: id === null || standing === null ? null : linkedNote(standing),
+    failed: failed ? { error: read.error, retry: () => void read.refetch() } : null };
+}
+
 export function ApprovalsView() {
   const [api, toast, tenantId, canDecide, zone] = [useApi(), useToast(), useTenantId(), useCan(APPROVE_REPLIES), useDisplayZone()];
-  const [list, region] = [useApprovals(), useRef<HTMLDivElement>(null)];
-  const { intents, failures, change } = useDesk(), [qc, listKey, order] = [useQueryClient(), useKeys().keys.approvals, useRef<string[]>([])];
+  const [list, region, linked, shown] = [useApprovals(), useRef<HTMLDivElement>(null), useLinked(), useRef<string | null>(null)];
+  const { intents, failures, change } = useDesk(), [qc, keys, order] = [useQueryClient(), useKeys().keys, useRef<string[]>([])];
   const act = useIntentMutation<{ approval: ApprovalView; decision: Decision }, unknown>({
     intents, failOffline: true,
     run: ({ approval, decision }, o) => decision === "approve" ? api.approveApproval(approval.id, o) : api.rejectApproval(approval.id, o),
@@ -108,8 +120,10 @@ export function ApprovalsView() {
     invalidate: () => [[tenantId]],
     onSuccess: (_result, { approval, decision }) => {
       // Decided for good, also when the list then fails to reload.
-      qc.setQueryData<typeof list.data>(listKey, (data) => data && { ...data,
+      qc.setQueryData<typeof list.data>(keys.approvals, (data) => data && { ...data,
         pages: data.pages.map((page) => ({ ...page, items: page.items.filter((item) => item.id !== approval.id) })) });
+      const standing = decision === "approve" ? "approved" as const : "rejected" as const;
+      qc.setQueryData<ApprovalView>(keys.approval(approval.id), (data) => data && { ...data, status: standing, standing });
       change((all) => settleFailures(all, approval)); toast(doneMessage(approval, decision), "success");
     },
     onError: (error, { approval, decision }) => change((all) => noteFailure(all, { approval, decision, error })),
@@ -126,7 +140,16 @@ export function ApprovalsView() {
   };
 
   const busy = act.isPending ? { id: act.variables.approval.id, decision: act.variables.decision } : null;
-  const rows = queueRows(list.data?.pages.flatMap((page) => page.items) ?? [], failures, list.hasNextPage);
+  const loaded = list.data?.pages.flatMap((page) => page.items) ?? [], isLinked = (a: ApprovalView) => a.id === linked.id;
+  // The linked one comes first, also when it is on a page that is not loaded yet.
+  const all = queueRows(linked.waiting && !loaded.some(isLinked) ? [linked.waiting, ...loaded] : loaded, failures, list.hasNextPage);
+  const rows = [...all.filter((row) => isLinked(row.approval)), ...all.filter((row) => !isLinked(row.approval))];
+  const opened = list.data !== undefined && rows[0] && isLinked(rows[0].approval) ? linked.id : null;
+  useEffect(() => {
+    if (opened === null || shown.current === opened) return;
+    shown.current = opened;
+    region.current?.querySelector<HTMLElement>(`[data-approval="${opened}"]`)?.focus();
+  }, [opened, shown]);
   return (
     <>
       <PageHeader title="Approvals" description={canDecide
@@ -134,6 +157,8 @@ export function ApprovalsView() {
       {queryFallback(list, { rows: 4, label: "Loading approvals", keepData: list.data !== undefined }) ?? (
         <div ref={region} tabIndex={-1} role="group" aria-label="Waiting for a decision" className="space-y-3 outline-none lg:max-w-3xl">
           {list.isError && !list.isFetchNextPageError ? <ErrorNote error={list.error} retry={() => void list.refetch()} /> : null}
+          {linked.note && !failures.has(linked.id!) ? <NoticeStrip tone="info" role="status" testId="approval-linked-note">{linked.note}</NoticeStrip> : null}
+          {linked.failed && !opened ? <ErrorNote {...linked.failed} message="The approval you opened could not be loaded." /> : null}
           {rows.length === 0 ? (
             <EmptyState title="Nothing is waiting">{canDecide
               ? "Replies and other changes show here when they need your approval." : "Your requests show here until an owner decides."}</EmptyState>

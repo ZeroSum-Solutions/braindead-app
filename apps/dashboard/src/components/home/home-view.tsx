@@ -24,6 +24,7 @@ import {
   appointmentsPhrase, formatWeekChange, groupByDay, needsLine, needsModel, nextCutoff, nextTitle,
   readStatus, resourceTone, useNowMinute, WALLET_CAPTION, walletAmount, weekStripDays, weekStripQuery,
 } from "./home-model";
+import { AlertsLine } from "./alerts-line";
 import { ReconnectNotice } from "./reconnect-notice";
 import { SetupLine } from "./setup-line";
 
@@ -502,7 +503,7 @@ export function HomeView() {
         </div>
         <WeekStrip now={now} className="hidden lg:grid" />
       </header>
-      <SetupLine /><ReconnectNotice />
+      <SetupLine /><ReconnectNotice /><AlertsLine />
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-flow-dense lg:grid-cols-12 lg:gap-4">
         <NeedsYou needs={needs} className="lg:col-span-7" /><WeekStrip now={needs.clock} className="lg:hidden" />
         <NextAppointments needs={needs} className="lg:col-span-5 lg:self-stretch" />

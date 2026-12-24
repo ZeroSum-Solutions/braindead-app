@@ -19,9 +19,9 @@ export { liveSetupFromEnv } from "./live-config";
 const SEGMENT = /^[A-Za-z0-9_-]+$/;
 const AREAS = new Set([
   "booking", "crm", "contacts", "enrichment", "intake", "members", "approvals", "sources", "inbox",
-  "home", "agents", "sites", "calendar", "transcriptions", "document-intake", "browser", "media", "setup",
+  "home", "agents", "sites", "calendar", "transcriptions", "document-intake", "browser", "media", "setup", "alerts",
 ]);
-const SINGLE = new Set(["me", "members", "approvals", "sources", "sites", "business", "transcriptions", "browser", "setup"]);
+const SINGLE = new Set(["me", "members", "approvals", "sources", "sites", "business", "transcriptions", "browser", "setup", "alerts"]);
 const METHODS = new Set(["GET", "POST", "PUT", "DELETE"]), WITH_BODY = new Set(["POST", "PUT"]);
 const REQUEST_HEADERS = ["accept", "content-type", "idempotency-key"];
 const RESPONSE_HEADERS = ["content-type", "content-disposition", "x-content-type-options"];

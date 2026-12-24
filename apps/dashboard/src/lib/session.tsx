@@ -4,6 +4,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { roleCan, type Permission } from "@zs/contracts";
 import { z } from "zod";
+import { unsubscribeHere } from "./alerts";
 import { ApiError, isApiError } from "./api";
 import type { DemoControls } from "./api/demo/adapter";
 import { defaultMessage } from "./api/errors";
@@ -30,7 +31,7 @@ interface SessionValue {
    */
   checkCompany(): Promise<void>;
 }
-const SessionContext = createContext<SessionValue | null>(null);
+export const SessionContext = createContext<SessionValue | null>(null);
 const SessionBody = z.object({
   tenantId: z.string().min(1), userId: z.string().min(1), role: z.enum(["owner", "staff"]),
   businessName: z.string().optional(), email: z.string().optional(),
@@ -114,11 +115,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => { live = false; };
   }, [mode, attempt]);
   const signOut = useCallback((reason: "expired" | "signed_out") => {
+    // A-20: signing out turns alerts off here. A session that only ended keeps them: the next alert leads back through sign-in.
+    const quiet = reason === "signed_out" ? unsubscribeHere() : null;
     // Never override an in-flight manual sign-out waiting for server confirmation.
     if (mode === "demo" || reason === "expired") { setSession((c) => (isEnded(c) ? c : { status: "signed_out", reason })); return; }
     if (signingOut.current) return;
     signingOut.current = true; setSession({ status: "signing_out", failed: false });
-    void requestSignOut().then((ended) => {
+    void Promise.all([requestSignOut(), quiet]).then(([ended]) => {
       signingOut.current = false;
       setSession(ended ? { status: "signed_out", reason: "signed_out" } : { status: "signing_out", failed: true });
     });

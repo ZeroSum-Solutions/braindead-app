@@ -6,6 +6,7 @@ import { addDays, localIso, wallTimeInstants, weekdayOf, weekRanges, zonedDateKe
 import { contactNotFound, demoError, threadNotFound } from "../errors";
 import * as T from "../types";
 import { demoActionLog } from "./actions";
+import { createDemoAlerts, type DemoAlertControls } from "./alerts";
 import { createDemoApprovals } from "./approvals";
 import { createDemoAgents, type DemoActor, type DemoAgentControls, type DemoRole } from "./agents";
 import { createDemoBilling } from "./billing";
@@ -27,7 +28,7 @@ export type DemoClock = S.DemoClock;
 export interface DemoAdapterOptions { clock?: DemoClock; newId?: () => string; latencyMs?: number; pipelines?: C.PipelineSummary[] }
 export interface DemoControls extends
   DemoAgentControls, DemoTemplateControls, DemoBrowserControls, DemoCalendarControls, DemoManagedConnectionsControls, DemoSetupControls,
-  DemoExportControls {
+  DemoExportControls, DemoAlertControls {
   editBusinessElsewhere(changes?: C.BusinessProfileChanges): C.BusinessProfile;
   /** The server answers with facts that this dashboard cannot read. */
   hideFacts(): void;
@@ -298,7 +299,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
 
   return {
     ...agents, ...templates, ...browser, ...stages, ...enrichment, ...approvals, ...calendar, ...setup, ...managedConnections, ...billing,
-    ...exporting,
+    ...exporting, ...createDemoAlerts(ctx),
     getBusiness: async () => {
       await wait();
       return { ...S.clone(profile), ...(factsHidden ? { hours: null, factsUnavailable: true as const } : {}) };

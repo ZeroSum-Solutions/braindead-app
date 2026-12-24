@@ -45,6 +45,24 @@ self.addEventListener("activate", (e) => e.waitUntil(
   caches.keys().then((names) => Promise.all(names.filter((n) => n.startsWith("zs-shell-") && n !== VERSION).map((n) => caches.delete(n))))
     .then(() => self.clients.claim()),
 ));
+
+/* approvals.md A-19, A-20. The words are fixed and here: the message brings a count and at most one approval ID, so a lock screen shows
+   nothing about a customer. A message that cannot be read still shows one line, because browsers take the permission back otherwise. */
+const APPROVAL_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+self.addEventListener("push", (e) => {
+  let message = null;
+  try { message = e.data.json(); } catch { /* unreadable */ }
+  const many = Number.isInteger(message?.count) && message.count > 1 ? message.count : 0;
+  const id = !many && typeof message?.approvalId === "string" && APPROVAL_ID.test(message.approvalId) ? message.approvalId : null;
+  e.waitUntil(self.registration.showNotification(many ? `${many} approvals are waiting for you` : "An approval is waiting for you", {
+    icon: "/icons/icon-192.png", data: { path: id ? `/approvals?approval=${id}` : "/approvals" },
+  }));
+});
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  // This never navigates an open tab, where somebody may be writing. An installed app with one window may still open it there.
+  e.waitUntil(self.clients.openWindow(e.notification.data.path));
+});
 self.addEventListener("fetch", (e) => {
   const { request } = e;
   const url = new URL(request.url);
