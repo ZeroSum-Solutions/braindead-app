@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { ORDER_REPLY_DRAFT_ACTION, type OrderStatus, type ShopifyOrderLookupResponse } from "@zs/contracts";
 import {
-  ConnectorUnavailable, createFakeProvider, orderReplyBody, type ConnectorPort, type EdgeDependencies, type FakeProvider, type ShopifyPort,
+  ConnectorUnavailable, createFakeProvider, createSession, orderReplyBody, type ConnectorPort, type EdgeDependencies, type FakeProvider, type ShopifyPort,
 } from "../../src/index.js";
 import { memberDispatch } from "../../src/edge/session.js";
 import { catchActionError, createTestEnv, expectErr, makeDeliveryWorker, mkCmd, type TestEnv } from "../kit.js";
@@ -265,6 +265,19 @@ describe("the address lock (C-33, A-16)", () => {
     await setE(late.contactId, late.email);
     expect((await approve(late.replyId)).result.status).toBe("approved");
     expect((await proposals(late.replyId)).map((p) => p.destination)).toEqual([late.email, late.email]);
+  });
+
+  it("finishes a call that stopped between its own proposal and the approval: there is only one address it can have meant", async () => {
+    const m = await drafted(), key = randomUUID(), db = env.database.db;
+    await s().revokeApproval(m.approvalId, {}, randomUUID());
+    const dies = { ...db, tenant: async (...a: Parameters<typeof db.tenant>) => {
+      if ((await proposals(m.replyId)).some((p) => p.status === "pending")) throw new Error("connection lost");
+      return db.tenant(...a);
+    } } as typeof db;
+    await expect(createSession({ ...env.deps(extra()), db: dies }, { tenantId: env.a, actorId: owner }).approveReply(m.replyId, {}, key))
+      .rejects.toThrow("connection lost");
+    expect((await approve(m.replyId, key)).result.status).toBe("approved");
+    expect((await proposals(m.replyId)).map((p) => [p.status, p.destination]).sort()).toEqual([["approved", m.email], ["revoked", m.email]]);
   });
 
   it("refuses a changed address in the approvals list before anything is marked approved, and proposes nothing instead", async () => {

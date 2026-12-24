@@ -208,7 +208,9 @@ describe("Inbox reply through the delivery worker", () => {
       expect(first).toMatchObject({ code: "Conflict", details: { reason: "destination_changed", destination: to } });
       expect((await apErr(c.id, body, k))!.details).toEqual(first!.details);
       expect([await asks(c.id), (await reply(c.id)).status]).toEqual([[{ status: "pending" }, { status: "revoked" }], "draft"]);
-      expect(await apErr((await open()).id, body, k)).toMatchObject({ code: "IdempotencyConflict" });
+      // The key stays with this reply, also when another one goes to the same address and the call names it.
+      const next = (await draftFor(c.contactId, "Other.")).result.id;
+      for (const b of [body, { destination: to }]) expect(await apErr(next, b, k)).toMatchObject({ code: "IdempotencyConflict" });
       // Naming the new address says that the owner saw it, also with the same key.
       const done = await s().approveReply(c.id, { destination: to }, k);
       expect(done.result.status).toBe("approved");
