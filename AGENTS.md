@@ -54,7 +54,8 @@ Layout (pnpm workspaces are `packages/*` and `apps/*`):
   research live there as work items and Pages; code lives here.
 - Put the work item key (`ZSB-<n>`) in the branch name or the PR title. The `plane-link`
   workflow then adds the PR to the work item, moves it to In Progress when the PR opens and to
-  Done when it merges. It is best effort and never fails a PR.
+  Done when it merges. It is best effort and never fails a PR. If the PR completes only part of the
+  item, write the key in the PR body instead: that links it and leaves its state alone.
 - The tracker address and API key are secrets of the `plane` environment (`PLANE_URL`,
   `PLANE_API_KEY`), which only `main` may use. Never write them in this public repo, and keep
   the workflow on `pull_request_target` with no checkout.
@@ -65,7 +66,9 @@ Layout (pnpm workspaces are `packages/*` and `apps/*`):
   as in CI. It does nothing on a laptop.
 - Cloud sessions hold no secrets and never touch hosted Supabase, Vercel, Resend or DNS.
   Deploys, hosted checks and the hidden test gate run on the owner's Mac.
-- Work on a `cloud/<checkpoint>` branch and open a draft PR. Keep a `Status:` line at the
+- Work on a `cloud/<checkpoint>` branch and open a draft PR. In a coordinated run
+  (`docs/plans/2026-12-23-cloud-run.md`) open it ready instead: `land` refuses drafts, and the
+  cloud cannot turn a draft into a ready PR. Keep a `Status:` line at the
   top of the PR body. When the work is done and tests pass, comment `READY FOR REVIEW`.
   The Mac hub then runs a GPT-6.1 Sol review and posts findings as a PR comment that starts
   `REVIEW`. Fix verified findings, push, and comment `READY FOR REVIEW` again.
