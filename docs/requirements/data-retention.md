@@ -180,6 +180,10 @@ role, and for every other tenant they do so during one.
   delivery and its event;
 - the tenant row and the deletion request.
 
+A tester code that the business used stays used and names it by ID, as `tenant_plans.tester_code_id` names the
+code. Neither holds an address by then. An unused code belongs to no business, so no deletion reaches it, even
+when it was made for somebody who owns one: its address goes on the day PL-29 says.
+
 ### Everything else
 
 **DR-17. Periods.** Unless an owner deletes earlier. Each is a default in the worker's settings, so the
@@ -197,6 +201,7 @@ owner of the hub can change it later.
 | Token usage rows | 30 days | deleted (`hub-access.md`) | built |
 | Image versions nobody approved | their expiry | deleted (`image-port.md`) | built |
 | Sign-in users who asked to sign up and never used their link | 30 days | deleted (`sign-up.md` SU-4) | this contract |
+| The address that an unused tester code is bound to | until the code is used or revoked, or 30 days after it expires | erased (`plans.md` PL-29) | contracted there |
 | Request nonces, rate-limit buckets, provider push notices | hours to days | deleted | built |
 | Money records; proof of consent | 7 years; 4 years after the text | deleted | nothing is old enough before 2030, so not planned yet |
 
@@ -220,8 +225,9 @@ set. With the routes off they answer 404 and the screens show nothing.
 
 ## Inventory
 
-All 110 tables of the `public` schema on 2026-12-24, by what they hold about people. "Erased" means that the
-text becomes `[erased]`, null or "Deleted customer" and the row stays. Every row of a tenant table that is
+All 110 tables of the `public` schema on 2026-12-24, and `tester_codes`, which `plans.md` PL-29 adds: 111, by
+what they hold about people. "Erased" means that the text becomes `[erased]`, null or "Deleted customer" and the
+row stays. Every row of a tenant table that is
 not named under DR-16 is deleted with the business.
 
 ### Customers
@@ -294,6 +300,7 @@ not named under DR-16 is deleted with the business.
 |---|---|---|
 | `plan_checkouts`, `plan_invoices`, `plan_subscriptions`, `tenant_plans` | plan, amounts, Stripe IDs | stays, also after the business is deleted (DR-16) |
 | `wallets`, `wallet_ledger`, `wallet_reservations`, `wallet_topups`, `wallet_billing_events` | amounts, IDs, an operator's note | the same |
+| `tester_codes` | the hash of a code; the email of the person it was made for, until it is used, revoked or 30 days past its expiry; operators' names; the ID of the business that used it. No tenant until then | stays, also after the business is deleted (DR-16) |
 | `stripe_events` | whole messages from Stripe about the owner's billing and the agency's own sales, with a payer's name, email and address; an error text. No tenant | stays (Known limits) |
 
 ### Running the service (no tenant)
