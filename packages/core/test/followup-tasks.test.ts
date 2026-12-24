@@ -38,11 +38,13 @@ const flaky = (sql: RegExp, n = 1, then: () => Promise<unknown> = async () => un
     }) })), o).catch(async (error: Error) => { if (error.message === "connection reset") await then(); throw error; }));
 };
 /** A model that waits at its first call until `answer`. */
-const held = () => {
+const held = (say = () => text) => {
   let answer!: () => void, begun!: () => void;
   const gate = new Promise<void>((r) => { answer = r; }), busy = new Promise<void>((r) => { begun = r; });
-  return { answer, busy, model: fm(async () => { begun(); await gate; return text; }) };
+  return { answer, busy, model: fm(async () => { begun(); await gate; return say(); }) };
 };
+const calls = (runId: string) => w.rows<{ outcome: string; first: boolean; cost: number }>(`SELECT outcome, call_key LIKE '%:0' AS first,
+  cost_micros::int AS cost FROM agent_model_calls WHERE tenant_id=$1 AND run_id=$2 ORDER BY call_key`, [w.a, runId]);
 const died = async (n = 2) => {
   const slot = uid(), runId = idOf(slot);
   await expect(mortal(n).runScheduled(w.a, slot)).rejects.toThrow("worker died");
@@ -118,6 +120,24 @@ describe("follow-up runs as tasks (G-29)", () => {
     await match(task(runId), { status: "done", attempts: 2, last_failure: "lease_expired" });
   });
 
+  it("leaves the call of a late worker open, whatever its answer is, so that the next worker does not ask again", async () => {
+    for (const say of [() => text, () => { throw new Error("late"); }, () => ({ subject: "", body: "" })]) {
+      await w.dueInquiries(1);
+      const slot = uid(), runId = idOf(slot), late = held(say), model = fm(), first = w.agent(late.model).runScheduled(w.a, slot);
+      await late.busy; const out = await calls(runId); expect(out).toMatchObject([{ outcome: "started", first: true }]); w.clk.add(LEASE);
+      // The answer comes when the next worker has the run, and before it reaches the inquiry.
+      let answered = false;
+      const next = agentOn(async (t, fn, o) => {
+        if (!answered && (await task(runId)).attempts === 2) { answered = true; late.answer(); await match(first, { id: runId, status: "running" }); }
+        return w.database.db.tenant(t, fn, o);
+      }, model);
+      await match(next.takeStep((await steps(runId))[0]!), { status: "completed", considered: 1, drafted: 0, skipped: 1,
+        decisions: [{ reason: "model_error" }] });
+      expect([answered, late.model.prompts.length, model.prompts.length]).toEqual([true, 1, 0]); await eq(calls(runId), out);
+      await match(w.agent(fm()).runScheduled(w.a, uid()), { drafted: 1 });
+    }
+  });
+
   it("asks the model nothing more once its lease has ended, and leaves the rest to the next claim", async () => {
     await w.dueInquiries(3);
     const { runId } = await died(1), model = fm(), reports: unknown[] = []; let ended = false; w.clk.add(LEASE);
@@ -135,10 +155,11 @@ describe("follow-up runs as tasks (G-29)", () => {
     await match(task(runId), { status: "done", attempts: 3 });
   });
 
-  it("pays for no call and writes no draft when its lease ends while a step waits for a lock", async () => {
+  it("pays for no call, settles none and writes no draft when its lease ends while a step waits for a lock", async () => {
     const hold = (sql: string) => holdLock(w.service, sql, [w.a]);
     for (const [asked, sql] of [[0, "SELECT pg_advisory_xact_lock(hashtextextended('model-budget:' || $1::uuid::text, 0))"],
-      [1, "SELECT 1 FROM crm_contacts WHERE tenant_id=$1 FOR UPDATE"]] as const) {
+      [1, "SELECT 1 FROM crm_contacts WHERE tenant_id=$1 FOR UPDATE"],
+      [1, "SELECT 1 FROM agent_runs WHERE tenant_id=$1 AND status='running' FOR UPDATE"]] as const) {
       await w.dueInquiries(1);
       const slot = uid(), runId = idOf(slot); let lock = asked ? undefined : await hold(sql);
       const model = fm(async () => { lock = await hold(sql); return text; }), late = w.agent(model).runScheduled(w.a, slot);
@@ -146,7 +167,9 @@ describe("follow-up runs as tasks (G-29)", () => {
       await waitForLock(w.database.pool, lock.pid); w.clk.add(LEASE); lock.release(); await lock.done;
       await match(late, { id: runId, status: "running" }); expect(model.prompts).toHaveLength(asked);
       expect(await w.rows("SELECT 1 FROM agent_followups WHERE run_id=$1", [runId])).toHaveLength(0);
-      await match(w.agent(fm()).takeStep((await steps(runId))[0]!), { status: "completed", drafted: 1, skipped: 0 });
+      // Only a call that was still out when the lease ended is not made again.
+      const open = sql.includes("agent_runs"); expect(await calls(runId)).toMatchObject(asked ? [{ outcome: open ? "started" : "ok" }] : []);
+      await match(w.agent(fm()).takeStep((await steps(runId))[0]!), { status: "completed", drafted: open ? 0 : 1, skipped: open ? 1 : 0 });
     }
   });
 

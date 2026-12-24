@@ -445,14 +445,14 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
   (G-19's suggestion) takes the first three locks before that write. Settling a call takes none of the
   first four.
 - After the call: the reported usage replaces the worst case. A failed, aborted or timed-out call,
-  one with no usable usage, one whose worker died and one whose run was closed meanwhile keep the
+  one with no usable usage, one whose worker died or lost its run and one whose run was closed meanwhile keep the
   worst case for the whole window, because the provider may still bill them. Every retry is a new
   call with its own reservation.
 - A call never costs more than it reserved, unless the provider reports a higher bill. That call
   settles at the whole bill, never cut to the reservation: the total then includes the excess, the
   next reservation counts it, and the server reports an error, because a price or the size rule is
-  wrong. That holds for a call whose run was closed meanwhile too; the closed run's own totals do not
-  change. Apart from a budget that falls (a downgrade, a lapse, the end of a grant), such a bill is
+  wrong. That holds for a call whose run was closed, or whose worker lost it (G-29), meanwhile too; a closed
+  run's own totals do not change. Apart from a budget that falls (a downgrade, a lapse, the end of a grant), such a bill is
   the only way the recorded total can pass the budget.
 - Assumption: the provider enforces `maxOutputTokens`, so it neither writes nor bills more output
   tokens than that, reasoning included. Each adapter sends it as the provider's own output limit
@@ -632,15 +632,19 @@ start did no work and has no task.
 - The run is worked only under a claim of its task, so one worker has it at a time. The lease is one
   minute plus twice the longest its model calls may take, at most an hour. A caller with the same key
   meanwhile gets the run as it stands, `running`, and does not work it.
-- Each step of the run (reserving a model call, a draft, a skip, the finish) checks the claim at the end of
+- Each step of the run (reserving a model call, settling it, a draft, a skip, the finish) checks the claim at the end of
   its own transaction, when it holds its locks, and is rolled back without it. A worker that is still alive after its lease ended, or after a stop cancelled its task, is
   refused `lease_lost`: it writes nothing more, asks the model nothing more and answers the run as it stands.
+  Two writes are kept without the claim: a bill above what its call reserved, which is also reported (G-22), and
+  the cost warning (G-15).
 - When the worker dies, its lease ends. The next scheduled call (G-13), or a caller with the same key,
   then puts the task back in the queue, claims it and continues the same run after the decisions that
   committed. A scheduled call does this first, inside its own time budget, before it closes stalled runs
   (G-16) and starts new ones; its answer counts these runs as `resumed`. A model call that was out when the
-  worker died keeps its worst case (G-22) and is not made again in this run: that inquiry is skipped as
-  `model_error`, and the next run takes it.
+  worker died or lost its lease keeps its worst case (G-22) and is not made again in this run, also when its
+  answer comes late: that inquiry is skipped as `model_error`, and the next run takes it. Only a call whose late
+  bill was above its reservation is settled, so the next worker may ask once more, as a new call with its own
+  reservation.
 - One claim decides at most as many inquiries as its own worker may (`FOLLOWUP_MAX_CANDIDATES`), also when
   the run was opened with more; then it finishes the run, and the rest wait for the next one.
 - An error that leaves the run open fails the claim as `worker_error` (G-26), so the run is tried again

@@ -121,7 +121,7 @@ export async function runFollowUps(deps: FollowUpRunDeps, tenantId: string, inpu
       // G-29: a worker that died left this call out. Its answer is lost and may be billed, so only the next run asks again.
       if (res.status === "exists") { await decide(SKIP_ACTION, `${key}:skip`, { ...ref, reason: "model_error" }); return null; }
       const call = await executeReservedCall({
-        read, tenantId, runId, prices, model: deps.model.model, reserved: res, warn, now, timeoutMs,
+        read, tenantId, runId, prices, model: deps.model.model, reserved: res, warn, now, timeoutMs, requireClaim: deps.requireClaim,
         onOverrun: (error) => deps.report?.({ tenantId, runId, intakeItemId: c.intakeItemId, error }),
         timeoutError: () => new ModelTimedOut(timeoutMs), timers: deps.timers ?? globalThis,
         poll: { intervalMs: deps.killPollMs ?? DEFAULT_KILL_POLL_MS,
