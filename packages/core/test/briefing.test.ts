@@ -20,6 +20,13 @@ const decide = async (agent: "appointment_reminder" | "review_request", outcome:
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [tenantId, uid(), run, agent, uid(), outcome, outcome === "skipped" ? "no_address" : null,
     outcome === "queued" ? uid() : null, at]);
 };
+const received = async () => {
+  const { id } = await w.one<{ id: string }>("SELECT id FROM inbound_email_addresses WHERE tenant_id=$1 AND status='active'", [w.a]);
+  await w.runA(`INSERT INTO inbound_emails (tenant_id,id,address_id,provider,provider_email_id,from_address,subject,received_at,sender_key,created_at)
+    VALUES ($1,$2,$3,'resend',$4,'sam@example.org','Ring sizing',$5,$6,$5)`, [w.a, uid(), id, uid(), w.clk.clock.now(), uid()]);
+};
+const unmatched = () => w.exec(`INSERT INTO intake_items (tenant_id,id,status,channel,page_id,submitted_name,submitted_email,notes,created_at)
+  VALUES ($1,$2,'possible_match','widget',$3,'M.','m@example.org','Is it you?',$4)`, [w.a, uid(), w.pageId, w.clk.clock.now()]);
 const newTenant = async () => {
   const tenantId = uid();
   await w.exec("INSERT INTO tenants (tenant_id,name) VALUES ($1,'Fresh')", [tenantId]);
@@ -42,6 +49,9 @@ describe("figures (H-9, H-11)", () => {
     for (const o of ["queued", "queued", "skipped", "queued"] as const) await decide("appointment_reminder", o);
     await decide("review_request", "queued"); await decide("review_request", "queued", w.b);
     await w.ob().upsertContact({ displayName: "B", email: "b@example.com" }, uid());
+    w.clk.now -= DAY; for (const k of ["appointment_reminder", "review_request"] as const) await decide(k, "queued"); // At `since`, not after it.
+    w.clk.now += DAY;
+    await received(); await unmatched(); // Neither is linked to a customer, and both wait for a review.
     // A person's own draft is no agent's work.
     await w.st().draftReply({ contactId: await lead(), body: "Yes, we do." }, uid());
 
@@ -58,11 +68,11 @@ describe("figures (H-9, H-11)", () => {
       reminders: 3, review_requests: 1,
     };
     expect(figures(b)).toEqual(truth);
-    expect(truth).toEqual({ approvals: 4, threads: 3, bookings_today: 2, new_leads: 3, reply_drafts: 3, reminders: 3, review_requests: 1 });
+    expect(truth).toEqual({ approvals: 4, threads: 5, bookings_today: 2, new_leads: 3, reply_drafts: 3, reminders: 3, review_requests: 1 });
     expect(drafted).toBe(3);
     for (const l of b.lines) expect(l.text.match(/\d+/g), l.kind).toEqual([String(truth[l.kind])]);
     expect(b.lines.map((l) => [l.text, l.target, l.seat])).toEqual([
-      ["4 approvals wait for you.", "approvals", null], ["3 conversations wait for you.", "inbox", null],
+      ["4 approvals wait for you.", "approvals", null], ["5 conversations wait for you.", "inbox", null],
       ["2 bookings today.", "calendar", null], ["3 new leads.", "customers", null],
       ["Your Assistant drafted 3 replies.", "agents", "assistant"],
       ["Your Front desk queued 3 appointment reminders.", "agents", "front_desk"],
@@ -76,13 +86,20 @@ describe("figures (H-9, H-11)", () => {
   it("counts a draft of the seat's own principal, and today in the zone that was asked for", async () => {
     await w.nextEpoch(); w.clk.now = Date.parse(iso(w.clk.now).slice(0, 10) + "T09:00:00.000Z");
     const contact = await lead(), at = w.clk.clock.now(), day = iso(w.clk.now).slice(0, 10);
-    for (const by of [seatActorId(w.a, "assistant"), agentActorId(w.a), seatActorId(w.a, "sales")])
+    const since = new Date(w.clk.now - DAY), assistant = seatActorId(w.a, "assistant");
+    for (const [by, drafted] of [[assistant, at], [agentActorId(w.a), at], [assistant, since], [seatActorId(w.a, "sales"), at]])
       await w.runA("INSERT INTO inbox_replies (tenant_id,id,contact_id,channel,subject,body,drafted_by,created_at) VALUES ($1,$2,$3,'email','Hi','Hello',$4,$5)",
-        [w.a, uid(), contact, by, at]);
+        [w.a, uid(), contact, by, drafted]);
     expect(figures(await read()).reply_drafts).toBe(2);
     await book(`${day}T16:00:00.000Z`);
     // 09:00 UTC is 22:00 on the same day in Auckland (UTC+13), and 16:00 UTC is the day after there.
     expect([figures(await read()).bookings_today, figures(await read(w.o(), "Pacific/Auckland")).bookings_today]).toEqual([1, undefined]);
+    // Midnight in Brisbane is 14:00 UTC: a booking at the end of today belongs to tomorrow, and starts tomorrow.
+    await book(`${day}T14:00:00.000Z`);
+    const brisbane = async () => figures(await read(w.o(), "Australia/Brisbane")).bookings_today;
+    expect(await brisbane()).toBeUndefined();
+    w.clk.now = Date.parse(`${day}T15:00:00.000Z`);
+    expect(await brisbane()).toBe(2);
     for (const q of [{ zone: "Mars/Olympus" }, { since: iso(0) }]) await expectErr((async () => w.o().homeBriefing(q))(), "ValidationFailed");
   });
 
@@ -97,14 +114,14 @@ describe("figures (H-9, H-11)", () => {
 describe("since the last briefing (H-10)", () => {
   it("keeps one briefing for 4 hours, then starts the next where that one was opened, and loses nothing in between", async () => {
     const t = await newTenant(), T0 = w.clk.now, s = t.o();
-    await lead(s); w.clk.add(1);
+    await lead(s); // At the same instant as the read: told now, and not again next time.
     const first = await read(s);
-    expect([first.since, first.opened, figures(first)]).toEqual([iso(T0 + 1 - DAY), false, { new_leads: 1 }]);
+    expect([first.since, first.opened, figures(first)]).toEqual([iso(T0 - DAY), false, { new_leads: 1 }]);
     w.clk.add(1_000); await lead(s); w.clk.add(1_000); // Comes in while the screen shows the first one.
     expect(await open(s, first.asOf)).toEqual({ openedAt: first.asOf, since: first.since });
     const again = await read(s);
     expect([again.opened, again.since, figures(again)]).toEqual([true, first.since, { new_leads: 2 }]);
-    w.clk.now = T0 + 4 * HOUR; await open(s, iso(w.clk.now)); // One millisecond too early.
+    w.clk.now = T0 + 4 * HOUR - 1; await open(s, iso(w.clk.now)); // One millisecond too early.
     expect((await read(s)).since).toBe(first.since);
     w.clk.add(1);
     const next = await read(s);

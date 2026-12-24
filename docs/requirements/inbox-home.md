@@ -276,7 +276,7 @@ that figure once and no other: `briefingLineSchema` refuses a line whose text di
 `count`, and the tests and the dashboard parse every answer with it. No model writes or shortens the
 briefing in this revision, because each line is one short sentence already. A later revision may let
 a model shorten the wording. Its lines must then pass the same schema, or the server's own text is
-used; every call reserves against the company budget (`agents.md` G-22), and no call is made while the
+used, and the schema must first also refuse a number written as a word or cut short ("five", "3k"); every call reserves against the company budget (`agents.md` G-22), and no call is made while the
 agents are stopped (G-28).
 
 **H-12. No data yet.** When there is no line and the tenant has no contact, booking or website
