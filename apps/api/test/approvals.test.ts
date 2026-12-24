@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  approvalOutputSchema, approvalPageSchema, approvalRecordSchema, approvalSummarySchema, approveApprovalResponseSchema,
+  approvalOutputSchema, approvalPageSchema, approvalSummarySchema, approvalViewSchema, approveApprovalResponseSchema,
   bookingRecordSchema, observeSourceOutputSchema, sourceListSchema,} from "@zs/contracts";
 import { api, expectErr } from "./api-test-kit.js";
 import { contactAndDeal, createApiHarness, NOW, signedInMember, type ApiHarness, type MemberSetup } from "./helpers.js";
@@ -45,7 +45,7 @@ describe("approval and source routes", () => {
     expect((await h.database.pool.query("SELECT 1 FROM bookings WHERE tenant_id=$1 AND id=$2",
       [h.a.tenantId, action.target.id])).rowCount).toBe(1);
     expect(await a.post(`/v1/approvals/${approval.id}/approve`, { note: "ok" }, { key })).toMatchObject({ status: 200, body: ap.body });
-    expect(approvalRecordSchema.parse((await a.get(`/v1/approvals/${approval.id}`)).body).executedActionId).toBe(body.execution.actionId);
+    expect(approvalViewSchema.parse((await a.get(`/v1/approvals/${approval.id}`)).body).executedActionId).toBe(body.execution.actionId);
     const rej = await requested(s);
     expect(approvalOutputSchema.parse((await a.post(`/v1/approvals/${rej.approval.id}/reject`, { note: "no" })).body).result)
       .toMatchObject({ status: "rejected", decisionNote: "no" });

@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  agentKindStatusSchema, approvalRecordSchema, approveApprovalResponseSchema, templateStateSchema, templateSuggestionSchema,
+  agentKindStatusSchema, approvalViewSchema, approveApprovalResponseSchema, templateStateSchema, templateSuggestionSchema,
 } from "@zs/contracts";
 import { createLocalStubSessionCheck, modelForLane } from "@zs/core";
 import { createApp, createHs256Verifier, type App } from "../src/app.js";
@@ -103,7 +103,7 @@ describe("templates over HTTP (G-19, A-15)", () => {
     expect((await a.post(`/${KIND}/template/revisions`, r2Body, { key: r2Key })).status).toBe(201);
     expect(templateStateSchema.parse((await a.post(`/${KIND}/template/revisions`, r2Body, { key: r2Key })).body).currentRevision).toBe(2);
     expect((await tpl()).revisions.map((r) => [r.revision, r.current, r.approved])).toEqual([[2, true, false], [1, false, false]]);
-    expect(approvalRecordSchema.parse((await call(h.app, "GET", `/v1/approvals/${apId}`, { token: await tokenOf(h.a, testClock) })).body))
+    expect(approvalViewSchema.parse((await call(h.app, "GET", `/v1/approvals/${apId}`, { token: await tokenOf(h.a, testClock) })).body))
       .toMatchObject({ status: "revoked", revokeNote: "superseded" });
     expectErr(await a.post(`/${KIND}/template/approve`, apBody), 409, "Conflict", { reason: "template_superseded" });
     const b2 = await booked(11);
