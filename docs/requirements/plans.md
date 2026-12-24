@@ -179,7 +179,8 @@ injected clock. A read-only tenant may run only: `plan.checkout.create`, `wallet
 `transcription.job.fail`, `catalog.intake.result`, `catalog.intake.fail`, `media.variant.stage`,
 `media.variant.fail`, `inbound.email.receive`; `voice.textback.optin` is not on the list, because it starts an outbound
 text), the stops (`agent.kill`, `agent.kind.kill`, `browser.kill`,
-`agent.run.finish`, `agent.run.stall`, `agent.kind.run.finish`, `agent.cost.warn`,
+`agent.run.finish`, `agent.run.stall`, `agent.kind.run.finish`, `agent.cost.warn`, the closing steps of
+an open task (`agent.task.expire`, `.complete`, `.fail`, `.wait`, `.settle`, `.cancel`),
 `outreach.campaign.pause`, `outreach.prospect.stop`) and the
 removals (`member.remove`, `connection.disconnect`, `calendar.google.disconnect`,
 `automation.token.revoke`, `approval.reject`, `approval.revoke`, `inbox.reply.discard`,

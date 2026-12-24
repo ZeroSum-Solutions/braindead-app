@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { seatSchema } from "./agent-tasks.js";
 import { agentKindSchema } from "./agents.js";
 import { approvalStandingSchema } from "./approvals.js";
 import { memberRoleSchema } from "./members.js";
@@ -13,6 +14,7 @@ export const systemActorSchema = z.enum(SYSTEM_ACTORS);
 export const actionActorSchema = z.discriminatedUnion("kind", [
   obj({ kind: z.literal("person"), memberId: idSchema.nullable(), role: memberRoleSchema.nullable() }),
   obj({ kind: z.literal("agent"), agent: agentKindSchema }),
+  obj({ kind: z.literal("seat"), seat: seatSchema }),
   obj({ kind: z.literal("system"), name: systemActorSchema }),
 ]);
 export const ACTION_OUTCOME_PATTERN = /^[a-z][a-z_]{0,39}$/;
