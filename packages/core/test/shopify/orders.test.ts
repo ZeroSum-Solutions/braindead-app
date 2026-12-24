@@ -12,10 +12,15 @@ const node = { id: "gid://shopify/Order/1001", legacyResourceId: "1001", name: "
   lineItems: { nodes: [{ title: "Mug", quantity: 2, originalUnitPriceSet: { shopMoney: { amount: "12.50" } } }] } };
 
 describe("native order reads and query cost (C-23, C-30)", () => {
-  it("prices the two lookup reads and keeps the buyer's email out of the first (C-32)", () => {
-    expect([requestedQueryCost(findOrderQuery(), { first: FIND_ORDER_FIRST, query: "name:1" }), requestedQueryCost(orderStatusQuery(), { id: "x" }),
-      findOrderQuery().includes("email"), /customer|phone|address|price|total|lineItems/i.test(findOrderQuery() + orderStatusQuery())])
-      .toEqual([52, 25, false, false]);
+  it("asks for exactly the fields that C-32 names, and prices both lookup reads", () => {
+    // Exact text: one more field here is one more thing we read about a buyer.
+    expect(findOrderQuery()).toBe("query FindOrder($first: Int!, $query: String) { orders(first: $first, query: $query) "
+      + "{ nodes { id name } pageInfo { hasNextPage } } }");
+    expect(orderStatusQuery().replace(/\s+/g, " ")).toBe("query OrderStatus($id: ID!) { order(id: $id) { "
+      + "id name email createdAt cancelledAt displayFulfillmentStatus "
+      + "fulfillments(first: 11) { status displayStatus trackingInfo(first: 6) { company number url } } } }");
+    expect([requestedQueryCost(findOrderQuery(), { first: FIND_ORDER_FIRST, query: "name:1" }), requestedQueryCost(orderStatusQuery(), { id: "x" })])
+      .toEqual([52, 25]);
   });
   it("projects orders without customer fields, matches cost math, and bounds all queries <= 1,000 points", () => {
     expect([projectOrder(orderToRest(node)), projectOrders({ orders: [orderToRest(node), orderToRest({ nope: true })] }),

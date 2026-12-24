@@ -23,7 +23,11 @@ const SHIPMENT: Readonly<Record<string, Shipment["status"]>> = Object.freeze({
   OUT_FOR_DELIVERY: "out_for_delivery", READY_FOR_PICKUP: "ready_for_pickup", PICKED_UP: "picked_up",
   ATTEMPTED_DELIVERY: "delivery_attempted", DELAYED: "delayed", DELIVERED: "delivered", NOT_DELIVERED: "problem", FAILURE: "problem",
 });
-const VOID_SHIPMENTS: ReadonlySet<unknown> = new Set(["CANCELED", "LABEL_VOIDED"]);
+// A cancelled or failed fulfilment is not a shipment.
+const VOID_STATUSES: ReadonlySet<unknown> = new Set(["CANCELLED", "ERROR", "FAILURE"]);
+const VOID_DISPLAYS: ReadonlySet<unknown> = new Set(["CANCELED", "LABEL_VOIDED"]);
+const shipmentStatus = (f: Record<string, unknown>): Shipment["status"] =>
+  f["displayStatus"] == null ? (f["status"] === "SUCCESS" ? "shipped" : "unknown") : own(SHIPMENT, f["displayStatus"], "unknown");
 const own = <T>(map: Readonly<Record<string, T>>, key: unknown, fallback: T): T =>
   typeof key === "string" && Object.hasOwn(map, key) ? map[key]! : fallback;
 const fits = <T>(schema: z.ZodType<T>, value: unknown): T | null => {
@@ -39,10 +43,11 @@ const ORDER_GID = /^gid:\/\/shopify\/Order\/([0-9]{1,20})$/;
 export function orderStatusOf(node: Record<string, unknown>): OrderStatus | null {
   const placed = fits(providerTime, node["createdAt"]);
   if (placed === null) return null;
-  // A cancelled or failed fulfilment is not a shipment.
-  const live = listOf(node["fulfillments"]).map(asObj)
-    .filter((f) => f !== undefined && f["status"] === "SUCCESS" && !VOID_SHIPMENTS.has(f["displayStatus"])) as Record<string, unknown>[];
-  let truncated = live.length > ORDER_MAX_SHIPMENTS || listOf(node["fulfillments"]).length > ORDER_MAX_SHIPMENTS;
+  const all = listOf(node["fulfillments"]);
+  const live = all.map(asObj)
+    .filter((f) => f !== undefined && !VOID_STATUSES.has(f["status"]) && !VOID_DISPLAYS.has(f["displayStatus"])) as Record<string, unknown>[];
+  // The read stops at one more than shown, so a void one among them can hide a live one.
+  let truncated = all.length > ORDER_MAX_SHIPMENTS;
   const shipments = live.slice(0, ORDER_MAX_SHIPMENTS).map((f): Shipment => {
     const tracking = listOf(f["trackingInfo"]);
     if (tracking.length > ORDER_MAX_PARCELS) truncated = true;
@@ -50,7 +55,7 @@ export function orderStatusOf(node: Record<string, unknown>): OrderStatus | null
       carrier: fits(trackingCarrierSchema, t?.["company"]), trackingNumber: fits(trackingNumberSchema, t?.["number"]),
       trackingUrl: fits(trackingUrlSchema, t?.["url"]),
     })).filter((p) => p.carrier !== null || p.trackingNumber !== null || p.trackingUrl !== null);
-    return { status: f["displayStatus"] == null ? "shipped" : own(SHIPMENT, f["displayStatus"], "unknown"), parcels };
+    return { status: shipmentStatus(f), parcels };
   });
   return fits(orderStatusSchema, {
     name: node["name"], placedAt: new Date(placed).toISOString(), cancelled: node["cancelledAt"] != null,
@@ -94,8 +99,9 @@ export function createOrderLookup<Row extends { readonly shop_id: string }>(deps
     if (wanted === null || replyEmail === null) return { outcome: "not_matched" };
     const found = await ask(findOrderQuery(), { first: FIND_ORDER_FIRST, query: findOrderSearch(wanted) });
     if (found.kind === "failed") return refused(found.reason);
-    const nodes = asObj(found.data["orders"])?.["nodes"];
-    if (!Array.isArray(nodes)) return { outcome: "unavailable" };
+    const page = asObj(found.data["orders"]), nodes = page?.["nodes"];
+    // More rows than we read could hold the order, or a second one with its name: undecided, not "no match".
+    if (!Array.isArray(nodes) || asObj(page?.["pageInfo"])?.["hasNextPage"] !== false) return { outcome: "unavailable" };
     // The search can be loose or ignored: only the names compared here decide.
     const same = nodes.map(asObj).filter((n) => numberOf(n?.["name"]) === wanted);
     const id = same.length === 1 ? same[0]!["id"] : undefined, orderId = typeof id === "string" ? ORDER_GID.exec(id)?.[1] : undefined;

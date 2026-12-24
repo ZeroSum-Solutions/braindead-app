@@ -37,7 +37,7 @@ function makeWorker() {
   return createShopifyNativeWorker({
     service: (w) => { if (bindArmed) { bindArmed = false; throw new Error("injected: connection lost between provisioning and bind"); }
       return asService(sdb.db.servicePool, w); },
-    client, clock: nc, config: { clientId: CLIENT_ID, secrets: { current: CLIENT_SECRET }, sealKeys, graceDays: 7 },
+    client, clock: nc, config: { clientId: CLIENT_ID, secrets: { current: CLIENT_SECRET }, sealKeys, graceDays: 7, orderReplies: false },
     hub, newId: randomUUID,
   });
 }

@@ -17,9 +17,9 @@ export const getOrderQuery = () => `query GetOrder($id: ID!, $lineItems: Int!) {
 /** C-30: embedded recent orders (no line items, IDs, or customer; 152 pts for 50). */
 export const recentOrdersQuery = () => `query RecentOrders($first: Int!, $query: String) { ${LIST_HEAD}`
   + " { name createdAt displayFinancialStatus displayFulfillmentStatus currencyCode totalPriceSet { shopMoney { amount } } } } }";
-/** C-32 read 1: names only, so no other buyer's email is ever requested. */
+/** C-32 read 1: names only, so no other buyer's email is ever requested; `pageInfo` says whether a second equal name could be unseen. */
 export const FIND_ORDER_FIRST = 50;
-export const findOrderQuery = () => "query FindOrder($first: Int!, $query: String) { orders(first: $first, query: $query) { nodes { id name } } }";
+export const findOrderQuery = () => "query FindOrder($first: Int!, $query: String) { orders(first: $first, query: $query) { nodes { id name } pageInfo { hasNextPage } } }";
 /** C-32: `number` has passed `orderNumberSchema`, so it holds no search syntax. */
 export const findOrderSearch = (number: string) => `name:${number}`;
 /** C-32 read 2: the one order's buyer email and tracking; one more than shown, to know when some are left out. */

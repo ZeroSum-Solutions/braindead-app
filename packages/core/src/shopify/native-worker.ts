@@ -36,8 +36,8 @@ const TOPIC_SHAPE = /^[a-z_]{1,40}\/[a-z_]{1,40}$/;
 export interface ShopifyNativeConfig {
   readonly clientId: string; readonly secrets: { readonly current: string; readonly previous?: string };
   readonly sealKeys: SealKeys; readonly graceDays: number;
-  /** C-32: off unless the operator turned order replies on. */
-  readonly orderReplies?: boolean;
+  /** C-32: off unless the operator turned order replies on. Required, so a worker cannot forget to pass it. */
+  readonly orderReplies: boolean;
 }
 export interface HubPort {
   createHub(input: { key: string; name: string; ownerEmail: string }):

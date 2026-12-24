@@ -115,8 +115,10 @@ export const ORDER_MAX_PARCELS = 5;
 export const trackingCarrierSchema = z.string().trim().min(1).max(60).regex(/^[^\p{C}\p{Zl}\p{Zp}]+$/u, "One line of text");
 export const trackingNumberSchema = z.string().trim().regex(/^[A-Za-z0-9](?:[A-Za-z0-9 -]{0,58}[A-Za-z0-9])?$/);
 export const trackingUrlSchema = httpsUrl(500).refine((v) => {
-  const u = new URL(v);
-  return u.username === "" && u.password === "" && !/(^|\.)myshopify\.com\.?$/i.test(u.hostname) && !/[\s\p{C}]/u.test(v);
+  // Zod runs this for text that is no URL too, so it must not throw.
+  const u = URL.canParse(v) ? new URL(v) : null;
+  return u !== null && u.username === "" && u.password === "" && !/(^|\.)myshopify\.com\.?$/i.test(u.hostname)
+    && /^https:\/\/[^\s\p{C}\\"'<>]+$/iu.test(v);
 }, "A public tracking link");
 export const orderParcelSchema = obj({
   carrier: trackingCarrierSchema.nullable(), trackingNumber: trackingNumberSchema.nullable(), trackingUrl: trackingUrlSchema.nullable(),

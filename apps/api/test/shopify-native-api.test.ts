@@ -15,6 +15,7 @@ import type { ClientIpConfig } from "../src/public/client-ip.js";
 import { parseConnectionsEnv, parseShopifyNativeEnv } from "../src/connections/config.js";
 import { connectionsInternalRoutes } from "../src/connections/internal.js";
 import { shopifyWebhookRoutes } from "../src/connections/shopify-webhook.js";
+import { startConnectionsWorker } from "../src/connections/start.js";
 import {
   call, catchMessage, clock, oc, ORIGIN, SECRET, signedInMember, sm, useHarness, type MemberSetup,
 } from "./setup/t11-helpers.js";
@@ -40,7 +41,7 @@ const NATIVE_ENV = {
 const envError = (v: Record<string, string | undefined>) => catchMessage(() => parseConnectionsEnv(v));
 
 describe("parseShopifyNativeEnv (C-22)", () => {
-  it("stays off when unset, parses full set with defaults, requires CONNECTIONS_, and rejects missing/invalid vars", () => {
+  it("stays off when unset, parses full set with defaults, requires CONNECTIONS_, and rejects missing/invalid vars", async () => {
     expect([parseShopifyNativeEnv({}), parseShopifyNativeEnv({ SHOPIFY_BILLING_APP_HANDLE: "zs" }),
       parseConnectionsEnv(WORKER_ENV).worker?.shopify]).toEqual([null, null, null]);
     expect(parseConnectionsEnv({ ...WORKER_ENV, ...NATIVE_ENV }).worker?.shopify).toMatchObject({
@@ -54,6 +55,17 @@ describe("parseShopifyNativeEnv (C-22)", () => {
       parseShopifyNativeEnv({ ORDER_REPLIES: "on" }), parseConnectionsEnv({ ...WORKER_ENV, ORDER_REPLIES: "on" }).worker?.shopify])
       .toEqual([false, false, false, true, null, null]);
     expect(envError({ ...WORKER_ENV, ...NATIVE_ENV, ORDER_REPLIES: "true" })).toContain("ORDER_REPLIES");
+    // The started worker keeps the switch: off answers at once, on goes to the database (none listens here).
+    const started = async (v: Record<string, string>) => {
+      const env = parseConnectionsEnv({ ...WORKER_ENV, ...NATIVE_ENV, CONNECTIONS_DATABASE_URL: "postgres://zs@127.0.0.1:1/none", ...v }).worker!;
+      const app = startConnectionsWorker(env, { clock: { now: () => new Date(T0) } });
+      try {
+        return await app.native!.orderLookup({ tenantId: randomUUID(), orderNumber: "1", replyEmail: "ada@example.com" })
+          .then((a) => a.outcome, () => "asked the database");
+      } finally { await app.pool.end(); }
+    };
+    expect([await started({}), await started({ ORDER_REPLIES: "off" }), await started({ ORDER_REPLIES: "on" })])
+      .toEqual(["off", "off", "asked the database"]);
     for (const name of Object.keys(NATIVE_ENV)) {
       const rest = Object.fromEntries(Object.entries(NATIVE_ENV).filter(([k]) => k !== name));
       const msg = envError({ ...WORKER_ENV, ...rest, SHOPIFY_API_VERSION: "2026-10" });
@@ -107,7 +119,7 @@ const makeNative = () => createShopifyNativeWorker({
   }),
   config: {
     clientId: CLIENT_ID, secrets: { current: CLIENT_SECRET },
-    sealKeys: parseSealKeys({ current: KEY_A, currentId: "k1" }), graceDays: 7,
+    sealKeys: parseSealKeys({ current: KEY_A, currentId: "k1" }), graceDays: 7, orderReplies: false,
   },
 });
 const build = (shopify: ShopifyPort | null, shopifyAppHandle?: string,
