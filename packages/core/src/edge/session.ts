@@ -56,6 +56,7 @@ import {
 import { Unauthenticated } from "./errors.js";
 import { derivedId } from "./ids.js";
 import { createReplyMethods } from "./reply-flow.js";
+import { createSendRebind } from "./send-rebind.js";
 import type { SessionCheck } from "./session-check.js";
 import { createSiteMethods } from "./site-methods.js";
 
@@ -108,7 +109,7 @@ export const ACTION_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object
     ["customers", ["crm.contact.create-or-find", "crm.deal.create", "crm.deal.move-stage", "crm.deal.set-details", "crm.stage.create",
       "crm.stage.rename", "crm.stage.reorder", "crm.stage.archive", "crm.stage.restore", "contact.enrichment.block"]],
     ["inbox.drafts", ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", C.ORDER_REPLY_DRAFT_ACTION]],
-    ["approve", ["inbox.reply.resume", "approval.approve", "approval.reject"]],
+    ["approve", ["inbox.reply.resume", "inbox.reply.rebind", "approval.approve", "approval.reject"]],
     ["intake", ["intake.item.link", "intake.item.reject"]],
     ["members", ["member.invite", "member.change-role", "member.remove"]],
     ["publish", ["site.create", "site.release.publish", "site.release.activate", "media.asset.upload", "media.variant.generate",
@@ -221,10 +222,9 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       return work(tx, a);
     }, o);
   const readPub = <T>(work: (tx: Transaction) => Promise<T>) => read("publish", work);
-  const readAt = <T>(p: C.Permission | null, work: (tx: Transaction, now: Date, a: mem.MemberAccess) => Promise<T>) => {
-    const now = nowDate();
-    return read(p, (tx, a) => work(tx, now, a));
-  };
+  /** Reads the clock once the transaction runs: what expired while it waited for a connection counts as expired. */
+  const readAt = <T>(p: C.Permission | null, work: (tx: Transaction, now: Date, a: mem.MemberAccess) => Promise<T>) =>
+    read(p, (tx, a) => work(tx, nowDate(), a));
   const readSnap = async <T>(p: C.Permission | null, work: (tx: Transaction) => Promise<T>): Promise<T> => {
     for (let i = 1; ; i += 1) {
       try { return await read(p, work, { isolation: "repeatable read" }); }
@@ -334,6 +334,7 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
   const decide = (a: string) => ct(a, "approval", "approvalId", "approval ID", C.decideApprovalRequestSchema, C.approvalOutputSchema);
   /** A-11: null (every request) for a member who may approve, else only their own. */
   const ownRequests = (a: mem.MemberAccess) => C.roleCan(a.role, "approve") ? null : actorId;
+  const sends = createSendRebind({ tenantId, run, runApproved, read });
   const agentAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.followUpStatusOutputSchema);
   const decideSend = (a: string) => ct(a, "agent_send", "messageId", "message ID", C.decideHeldSendRequestSchema, C.heldSendOutputSchema);
   const kindAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.agentKindStatusOutputSchema, true);
@@ -576,17 +577,21 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       const id = parseId(approvalId, "approval ID"), req = parseInput(C.decideApprovalRequestSchema, body);
       const { id: _id, ...rest } = env(key, "approval", id);
       // A-6/P0-2: if already approved by caller and not yet executed, retry execution without re-approving.
-      const decided = await read("approve", async (tx) => {
+      const { moved, decided } = await read("approve", async (tx) => {
         const row = await approvals.loadApproval(tx, tenantId, id);
-        if (!row || row.status !== "approved" || row.decided_by !== actorId || row.executed_action_id !== null) return null;
-        return (await qFirst<{ id: string; result: C.JsonValue }>(tx,
+        const moved = await sends.moved(tx, rest.idempotencyKey); // After the row, so a move seen there is seen here.
+        if (moved) return { moved, decided: null };
+        if (!row || row.status !== "approved" || row.decided_by !== actorId || row.executed_action_id !== null)
+          return { moved: null, decided: null };
+        return { moved: null, decided: (await qFirst<{ id: string; result: C.JsonValue }>(tx,
           `SELECT id, result FROM actions WHERE tenant_id=$1 AND action_type='approval.approve'
             AND target->>'type'='approval' AND target->>'id'=$2 AND actor_id=$3 ORDER BY created_at LIMIT 1`,
-          [tenantId, id, actorId])) ?? null;
+          [tenantId, id, actorId])) ?? null };
       });
+      if (moved) throw await sends.rebind(id, moved, rest.idempotencyKey); // A-16: the same answer again, or a conflict when it moved another.
       const out = decided ? { actionId: decided.id, result: decided.result }
         : await run({ actionType: "approval.approve", ...rest, payload: toJson({ approvalId: id, ...req }) });
-      return { approval: parseInput(C.approvalOutputSchema, out, "result"), execution: await runApproved(id) };
+      return { approval: parseInput(C.approvalOutputSchema, out, "result"), execution: await sends.run(id, rest.idempotencyKey) };
     },
     rejectApproval: decide("approval.reject"), revokeApproval: decide("approval.revoke"),
     listActions: (q: unknown) =>

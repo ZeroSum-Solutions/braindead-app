@@ -215,6 +215,17 @@ describe("while stopped, and after", () => {
     await w.o().approveReply(draft!, {}, uid()); await run(); await match(row(draft!), { status: "sent" });
   });
 
+  it("moves no request to a changed address while stopped, and refuses a moved one too", async () => {
+    const [draft] = await drafts(1), requests = () => w.rows<{ id: string; status: string }>("SELECT id, status FROM approvals WHERE tenant_id=$1 AND target_id=$2 ORDER BY requested_at, id", [w.a, draft]);
+    const [first] = await requests(), approve = (id: string) => w.o().approveApproval(id, {}, uid());
+    await w.exec("UPDATE crm_contacts SET normalized_email=$3 WHERE tenant_id=$1 AND id=(SELECT contact_id FROM inbox_replies WHERE tenant_id=$1 AND id=$2)", [w.a, draft, `${uid()}@haldenrowe.example`]);
+    await stop(); await expectErr(approve(first!.id), "Conflict", "agents_stopped"); await eq(requests(), [first]);
+    await resume(); w.clk.add(1); const moved = (await rejection(approve(first!.id))).details as { reason: string; approvalId: string };
+    expect(moved.reason).toBe("destination_changed"); expect(await requests()).toMatchObject([{ status: "revoked" }, { id: moved.approvalId, status: "pending" }]);
+    await stop(); await expectErr(approve(moved.approvalId), "Conflict", "agents_stopped");
+    await resume(); await approve(moved.approvalId); await run(); await match(row(draft!), { status: "sent" }); expect(provider.calls).toHaveLength(1);
+  });
+
   it("decides each resume and each held send once, whoever asks at the same time", async () => {
     const [id] = await approved(), { revision } = (await stop()).result;
     let gate = await holdLock(w.service, LOCK, [w.a]);

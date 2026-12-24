@@ -30,6 +30,9 @@ export const draftReplyCommandSchema = replyCmd("inbox.reply.draft", draftReplyI
 export const replyRefInputSchema = obj({ replyId: idSchema });
 export const resumeReplyInputSchema = obj({ replyId: idSchema, approvalId: idSchema });
 export const resumeReplyCommandSchema = replyCmd("inbox.reply.resume", resumeReplyInputSchema);
+/** A-16: withdraws a send bound to an address the customer left, and asks again for the current one. */
+export const rebindReplyInputSchema = obj({ replyId: idSchema, approvalId: idSchema, nextApprovalId: idSchema });
+export const rebindReplyCommandSchema = replyCmd("inbox.reply.rebind", rebindReplyInputSchema);
 /** A-16: binds approved destination; absent only on pre-A-16 proposals (refused destination_changed). */
 export const sendReplyInputSchema = obj({ replyId: idSchema, destination: z.lazy(() => sendDestinationSchema).nullable().optional() });
 export const sendReplyCommandSchema = replyCmd("inbox.reply.send", sendReplyInputSchema);

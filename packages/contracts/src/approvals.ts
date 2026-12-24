@@ -35,8 +35,6 @@ export const approvalSendSchema = obj({
   contactId: idSchema, channel: z.enum(["email", "sms"]),
   destination: z.string().nullable(), subject: z.string().nullable(), body: z.string(),
 });
-/** A-17: the customer an approval concerns: whom a send goes to, or the contact the action targets. */
-const approvalContactSchema = obj({ id: idSchema, displayName: z.string().nullable() }).nullable();
 export const approvalRecordSchema = obj({
   id: idSchema, tenantId: idSchema, actionType: z.string(), target: targetSchema, payload: jsonValueSchema,
   summary: z.string(), status: approvalStatusSchema, standing: approvalStandingSchema,
@@ -44,13 +42,14 @@ export const approvalRecordSchema = obj({
   decidedBy: idSchema.nullable(), decidedAt: instantSchema.nullable(), decisionNote: z.string().nullable(),
   revokedBy: idSchema.nullable(), revokedAt: instantSchema.nullable(), revokeNote: z.string().nullable(),
   executedActionId: idSchema.nullable(), send: approvalSendSchema.nullable().default(null),
-  // On the A-11 reads only: an action result is stored for good, so it leaves these names out.
-  contact: approvalContactSchema.optional(), requester: approvalRequesterSchema.optional(),
 });
 export type ApprovalRecord = z.infer<typeof approvalRecordSchema>;
 export const approvalOutputSchema = actionOutSchema(approvalRecordSchema);
-/** A-11, A-17: an approval as the reads answer it. */
-export const approvalViewSchema = approvalRecordSchema.extend({ contact: approvalContactSchema, requester: approvalRequesterSchema });
+/** A-11, A-17: an approval as the reads answer it. An action result is stored for good, so it leaves these names out. */
+export const approvalViewSchema = approvalRecordSchema.extend({
+  /** The customer it concerns: whom a send goes to, or the contact the action targets. */
+  contact: obj({ id: idSchema, displayName: z.string().nullable() }).nullable(), requester: approvalRequesterSchema,
+});
 export type ApprovalView = z.infer<typeof approvalViewSchema>;
 export const requestApprovalRequestSchema = obj({
   action: proposedActionSchema, summary: noteSchema, expiresInMinutes: expiresInMinutesSchema.default(APPROVAL_DEFAULT_MINUTES),

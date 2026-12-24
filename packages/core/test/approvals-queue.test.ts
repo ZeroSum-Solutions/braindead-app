@@ -1,7 +1,7 @@
 // approvals.md A-11, A-17: the approvals queue reads under zs_runtime.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { approvalViewSchema, type ApprovalView, type ListApprovalsQuery } from "@zs/contracts";
-import { agentActorId, derivedId, seatActorId } from "../src/index.js";
+import { agentActorId, createSession, derivedId, seatActorId } from "../src/index.js";
 import { DAY, HOUR, expectErr, openTwoTenant, uid } from "./edge-helpers.js";
 
 const START = Date.parse("2026-10-19T08:00:00.000Z"), AT = new Date(START);
@@ -66,6 +66,21 @@ describe("status=pending is what can still be decided (A-11)", () => {
     expect([(await m.o().getApproval(dies)).standing, ids(await list(m.o(), { limit: 1, cursor: p1.nextCursor! })),
       await m.o().countApprovals()]).toEqual(["expired", [last], { pending: 2 }]);
     await expectErr(m.o().approveApproval(dies, {}, uid()), "Conflict", "approval_expired");
+  });
+
+  it("reads the clock once it has a connection: what expired during the wait is not listed or counted", async () => {
+    const dies = await put({ expires: START + 1000 }), stays = await put(), { db } = env.deps();
+    const waits = createSession({ ...env.deps(), db: { ...db, tenant: (...a: Parameters<typeof db.tenant>) => {
+      env.clk.now = START + 1000;
+      return db.tenant(...a);
+    } } as typeof db }, { tenantId: env.a, actorId: m.owner.userId });
+    const seen: unknown[] = [];
+    for (const read of [async () => ids(await list(waits)), async () => (await waits.countApprovals()).pending,
+      async () => (await waits.getApproval(dies)).standing]) {
+      env.clk.now = START;
+      seen[seen.length] = await read();
+    }
+    expect(seen).toEqual([[stays], 1, "expired"]);
   });
 
   it("leaves decided requests out and keeps every other status the stored one", async () => {
