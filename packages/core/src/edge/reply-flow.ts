@@ -137,7 +137,10 @@ export function createReplyMethods(host: ReplyFlowHost) {
       const { access, open } = await read("inbox.drafts", async (tx, a) =>
         ({ access: a, open: await openSendApproval(tx, tenantId, id, new Date(readClock(clock))) }));
       if (open && (C.roleCan(access.role, "approve") || (open.status === "pending" && open.requestedBy === actorId)))
-        await revoke(open.id, stepKey(rest.idempotencyKey, "withdraw"));
+        // Withdrawn already, by another member or by an erasure (connections.md C-34), is what this step is for.
+        await revoke(open.id, stepKey(rest.idempotencyKey, "withdraw")).catch((e: unknown) => {
+          if (!(e instanceof C.Conflict) || e.details.reason !== "approval_not_revocable") throw e;
+        });
       return discarded;
     },
   };

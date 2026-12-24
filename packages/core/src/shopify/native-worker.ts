@@ -1,4 +1,4 @@
-// Connections C-21..C-24, C-29, C-30, C-32: native Shopify tier worker (holds client secret + seal keys).
+// Connections C-21..C-24, C-29, C-30, C-32, C-34: native Shopify tier worker (holds client secret + seal keys).
 // ID token authenticates every call; `shopify_locks` serializes exchange/refresh per store (no tx
 // across I/O); writes fence on `generation`; logs/reports carry no secrets or PII.
 import { createHmac, randomInt } from "node:crypto";
@@ -21,6 +21,7 @@ import {
   GET_ORDER_LINE_ITEMS, getOrderQuery, listLineItemsPage,
   listOrdersQuery, listOrdersSearch, orderToRest, recentOrdersQuery,
 } from "./orders.js";
+import { eraseOrderReplies, heldOrderReplies, webhookCustomer } from "./order-erasure.js";
 import { createOrderLookup, type LookupConnection } from "./order-lookup.js";
 import { redactStoreIdentity } from "./redact.js";
 import { SealError, openToken, sealToken, type SealKeys } from "./seal.js";
@@ -53,6 +54,9 @@ export type ShopifyNativeReport =
   | (ShopRef & { readonly kind: SimpleReportKind })
   | (ShopRef & { readonly kind: "bound"; readonly tenantId: string; readonly via: "create_hub" | "claim" | "relink" })
   | (ShopRef & { readonly kind: "webhook"; readonly topic: string; readonly status: number; readonly ms: number })
+  | (ShopRef & { readonly kind: "order_data_request" | "order_data_erased"; readonly tenantId: string; readonly replies: number;
+      readonly webhookId: string; readonly requestId: string | null })
+  | (ShopRef & { readonly kind: "order_list_unreadable"; readonly webhookId: string; readonly entries: number })
   | { readonly kind: "order_lookup"; readonly tenantId: string; readonly connectionId: string | null; readonly code: string; readonly ms: number };
 export interface ShopifyNativeDeps {
   readonly service: <T>(work: (tx: Transaction) => Promise<T>) => Promise<T>;
@@ -644,10 +648,14 @@ export function createShopifyNativeWorker(deps: ShopifyNativeDeps) {
     return "disconnected";
   }
 
+  /** Every connection this store ever had here, locked: an order reply being written right now commits first, and none starts before we end (C-33). */
+  const boundConnections = (tx: Transaction, shopId: string) => qAll<{ tenant_id: string; id: string; account_label: string | null }>(tx,
+    "SELECT tenant_id, id, account_label FROM connections WHERE tier='native' AND external_account_id=$1 ORDER BY tenant_id, id FOR UPDATE", [shopId]);
+
   async function redactHistory(tx: Transaction, shopId: string, shopDomain: string, shopName: string | undefined) {
-    const bound = await qAll<{ tenant_id: string; id: string; account_label: string | null }>(tx,
-      "SELECT tenant_id, id, account_label FROM connections WHERE tier='native' AND external_account_id=$1 FOR UPDATE", [shopId]);
-    if (!bound.length) return;
+    const bound = await boundConnections(tx, shopId);
+    if (!bound.length) return [];
+    const replies = await eraseOrderReplies(tx, { connections: bound, customer: null }, now());
     const id = { domain: shopDomain, shopId, names: [shopName, ...bound.map((r) => r.account_label)].filter((n): n is string => !!n) };
     const js = (v: unknown) => JSON.stringify(redactStoreIdentity(v, id));
     const hist = await qAll<{ tenant_id: string; id: string; idempotency_key: string; payload: unknown; result: unknown }>(tx,
@@ -667,6 +675,7 @@ export function createShopifyNativeWorker(deps: ShopifyNativeDeps) {
     for (const r of evs) {
       await tx.query("UPDATE outbox SET payload=$3::jsonb WHERE tenant_id=$1 AND id=$2", [r.tenant_id, r.id, js(r.payload)]);
     }
+    return replies;
   }
 
   /** C-24: HMAC-verified webhooks with anti-spoofing and reinstall guards. */
@@ -683,6 +692,9 @@ export function createShopifyNativeWorker(deps: ShopifyNativeDeps) {
     const { topic, shopDomain, webhookId } = input;
     if (!topic || !shopDomain || !webhookId || !st || !ss || webhookId.length > 128) return fail401();
     const ok200 = () => done(200, topic, shopDomain);
+    const reportOrderData = (kind: "order_data_request" | "order_data_erased", found: Awaited<ReturnType<typeof heldOrderReplies>>, requestId: string | null) => {
+      for (const { tenantId, replies } of found) report({ kind, shop: shopDomain, tenantId, replies: replies.length, webhookId, requestId });
+    };
     const parsedBody = tryJson(Buffer.from(input.rawBody).toString("utf8"));
     const body = parsedBody.ok ? asObj(parsedBody.value) : undefined;
     if (!body) return done(401);
@@ -699,7 +711,23 @@ export function createShopifyNativeWorker(deps: ShopifyNativeDeps) {
       + " ON CONFLICT (webhook_id) DO NOTHING", [webhookId, topic, shopDomain, now()]).then((r) => r.rowCount === 1);
     const install = await installByDomain(shopDomain);
     if (install && bodyGid !== null && install.shop_id !== bodyGid) return fail401(topic, shopDomain);
-    if (topic === "customers/data_request" || topic === "customers/redact") { await service(recordEv); return ok200(); }
+    if (topic === "customers/data_request" || topic === "customers/redact") {
+      const erase = topic === "customers/redact", { unread, ...customer } = webhookCustomer(body, erase ? "orders_to_redact" : "orders_requested");
+      const found = await service(async (tx) => {
+        if (!(await recordEv(tx))) return null;
+        const scope = { connections: await boundConnections(tx, bodyGid!), customer };
+        if (!erase) return heldOrderReplies(tx, scope);
+        // A lookup that Shopify answered before this event must not be drafted after it (C-33).
+        await tx.query(`UPDATE connections SET updated_at=greatest($2, updated_at + interval '1 microsecond')
+          WHERE tier='native' AND external_account_id=$1 AND status='active'`, [bodyGid, now()]);
+        return eraseOrderReplies(tx, scope, now());
+      });
+      if (found === null) return ok200();
+      if (unread > 0) report({ kind: "order_list_unreadable", shop: shopDomain, webhookId, entries: unread });
+      const requestId = asObj(body["data_request"])?.["id"];
+      reportOrderData(erase ? "order_data_erased" : "order_data_request", found, typeof requestId === "number" ? String(requestId) : null);
+      return ok200();
+    }
     if (install && install.status !== "uninstalled") {
       const state = await probe(shopDomain, AbortSignal.timeout(WEBHOOK_PROBE_MS));
       if (state === "unknown") return done(500, topic, shopDomain);
@@ -730,7 +758,7 @@ export function createShopifyNativeWorker(deps: ShopifyNativeDeps) {
         : cur !== undefined && (Number(cur.generation) !== gen(install)
           || new Date(cur.created_at).getTime() !== new Date(install.created_at).getTime());
       if (reinstalled) return false;
-      await redactHistory(tx, shopId, shopDomain, install?.shop_name);
+      const replies = await redactHistory(tx, shopId, shopDomain, install?.shop_name);
       await disconnectConn(tx, "revoke_outcome=coalesce(revoke_outcome,'revoked')",
         "tier='native' AND external_account_id=$1 AND status<>'disconnected'", [shopId]);
       await tx.query("UPDATE connections SET account_domain='redacted.invalid', external_account_id='redacted'"
@@ -740,10 +768,10 @@ export function createShopifyNativeWorker(deps: ShopifyNativeDeps) {
       await tx.query("DELETE FROM shopify_locks WHERE shop_domain=$1", [shopDomain]);
       await tx.query("DELETE FROM shopify_webhook_events WHERE shop_domain=$1 AND webhook_id<>$2", [shopDomain, webhookId]);
       await tx.query("UPDATE shopify_webhook_events SET shop_domain='redacted.myshopify.com' WHERE webhook_id=$1", [webhookId]);
-      return true;
+      return replies;
     });
-    if (erased === true) report({ kind: "redacted", shop: shopDomain });
-    else if (erased === false) report({ kind: "redact_skipped_reinstall", shop: shopDomain });
+    if (erased === false) report({ kind: "redact_skipped_reinstall", shop: shopDomain });
+    else if (erased !== null) { report({ kind: "redacted", shop: shopDomain }); reportOrderData("order_data_erased", erased, null); }
     return ok200();
   }
 

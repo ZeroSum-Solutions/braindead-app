@@ -14,7 +14,7 @@ const NOTEWORTHY = new Set<ConnectionsWorkerReport["kind"]>([
   "reauthorize", "disconnect_retry", "sweep_failed", "health_failed", "pass_stopped",
   "cooldown", "account_mismatch", "link_orphan", "key_refused", "link_refused", "database_error",
 ]);
-const NATIVE_NOTEWORTHY = new Set<ShopifyNativeReport["kind"]>(["needs_reauth", "non_expiring_refused", "hub_failed", "claim_locked"]);
+const NATIVE_NOTEWORTHY = new Set<ShopifyNativeReport["kind"]>(["needs_reauth", "non_expiring_refused", "hub_failed", "claim_locked", "order_data_request", "order_list_unreadable"]);
 type Logger = { info(m: string, e: unknown): void; warn(m: string, e: unknown): void };
 
 export const connectionsWorkerReporter = (log: Logger) => (event: ConnectionsWorkerReport): void => {
