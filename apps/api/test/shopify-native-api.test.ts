@@ -71,6 +71,12 @@ describe("parseShopifyNativeEnv (C-22)", () => {
     const log = shopifyNativeReporter({ info: note("info"), warn: note("warn") });
     for (const code of ["failed", "answered", "unavailable"]) log({ kind: "order_lookup", tenantId: randomUUID(), connectionId: null, code, ms: 1 });
     expect(lines).toEqual([["warn", "failed"], ["info", "answered"], ["info", "unavailable"]]);
+    // A customer's privacy request needs a person; an erasure that ran does not (C-34).
+    const kinds: unknown[] = [], seen = (level: string) => (_m: string, e: unknown) => { kinds[kinds.length] = [level, (e as { kind: string }).kind]; };
+    const privacy = shopifyNativeReporter({ info: seen("info"), warn: seen("warn") }), about = { shop: "x.myshopify.com", webhookId: "w" };
+    for (const kind of ["order_data_request", "order_data_erased"] as const) privacy({ ...about, kind, tenantId: randomUUID(), replies: 0, requestId: null });
+    privacy({ ...about, kind: "order_list_unreadable", entries: 1 });
+    expect(kinds).toEqual([["warn", "order_data_request"], ["info", "order_data_erased"], ["warn", "order_list_unreadable"]]);
     for (const name of Object.keys(NATIVE_ENV)) {
       const rest = Object.fromEntries(Object.entries(NATIVE_ENV).filter(([k]) => k !== name));
       const msg = envError({ ...WORKER_ENV, ...rest, SHOPIFY_API_VERSION: "2026-10" });

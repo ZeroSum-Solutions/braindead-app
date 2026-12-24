@@ -1,6 +1,6 @@
 # M3c: Inbox v1 and Home
 
-Status: contract for M3c (2026-10-20), revision 6 (2026-12-24). Code follows this file; a change to a
+Status: contract for M3c (2026-10-20), revision 7 (2026-12-24). Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Revision 2 sends replies through M3b's
 approval records (`approvals.md`): I-5..I-8, H-6 and H-8 changed, and `inbox.approve` gave way
 to M3b's `approve`. Revision 3 (hub review): I-4 keeps each step's record through later steps,
@@ -12,7 +12,7 @@ received email. I-1 adds the sender thread, I-2 the `e_` ID, I-3 the metadata-on
 and I-8 its summary; member sessions only. Slice 3 extends these rules to customer threads.
 The I-6 notes of 2026-11-22 (ZSB-41) follow `approvals.md` A-16 and `delivery.md`
 revision 6: the proposal and the send event bind the customer's address. Revision 6 (ZSB-73): I-3, I-5 and I-6 name
-the order reply (`connections.md` C-33).
+the order reply (`connections.md` C-33). Revision 7 (ZSB-73): I-4 names its erasure (C-34).
 
 Scope: the owner's Inbox (one thread per customer, built from what people send through the
 website forms and the bookings they make, plus the business's replies) and Home (leads,
@@ -73,6 +73,9 @@ author and draft time unchanged for every role, the table owner included
 (`inbox_replies_guard`). Status only moves forward: `draft` to `approved` or `discarded`;
 `approved` to `sent` or `failed`. Each step records its actor and time, and no later step
 (settling included) rewrites it. So an approval of a reply ID is an approval of those exact words.
+The one exception takes words away and adds none: when Shopify asks for an order to be erased, the worker replaces the row of an
+order reply by the same row with the text `[erased]`, after revoking its approvals; a draft becomes `discarded` with it, and an
+approved reply that no delivery will settle becomes `failed` (`connections.md` C-34).
 
 **I-5. Draft.** `inbox.reply.draft` `{ replyId, contactId, subject, body }`, permission
 `inbox.drafts` (owners and staff). `replyId` derives from the idempotency key. The body is
@@ -151,11 +154,13 @@ means (revoking its approval stops delivery, A-8, A-10).
   Sender threads and `email` entries are in member-session reads only: MCP and automation-token
   reads list no sender thread and answer `e_` IDs with 404 until inbound-email.md slice 4 (IE-33).
 - `GET /v1/inbox/threads/:threadId`: the summary plus `entries` and `olderEntries`.
-- `POST /v1/inbox/order-replies` `{ contactId, orderNumber }` (`connections.md` C-33);
-- `POST /v1/inbox/replies` `{ contactId, body }` (draft), `POST /v1/inbox/replies/:id/approve`
-  `{}`, `POST /v1/inbox/replies/:id/discard` `{}`; each takes `Idempotency-Key`.
-Reads need `inbox.drafts`; approve needs `approve`. MCP exposes the same reads, draft and
-discard as tools, but no tool approves: deciding stays with an owner in the dashboard or API
+- `POST /v1/inbox/replies` `{ contactId, body, subject? }` (draft), `POST /v1/inbox/order-replies`
+  `{ contactId, orderNumber }` (a draft about an order, `connections.md` C-33),
+  `POST /v1/inbox/replies/:id/approve` `{ destination? }` (the address the owner saw, A-16) and
+  `POST /v1/inbox/replies/:id/discard` `{}`; each takes `Idempotency-Key`.
+Reads, drafts and discard need `inbox.drafts`; approve needs `approve`. These routes take member sessions
+only. The stdio MCP server has the same reads, the plain draft and discard as tools; the hosted `/mcp` has
+the reads alone. No tool drafts an order reply, and no tool approves: deciding stays with an owner in the dashboard or API
 (approvals.md, MCP tools).
 
 **I-9. Storage.** Migration `20261020200000_inbox_home.sql`:

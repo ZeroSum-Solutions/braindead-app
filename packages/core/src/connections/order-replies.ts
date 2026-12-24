@@ -9,17 +9,18 @@ import type { DispatchConfig } from "../actions/dispatch.js";
 import { planGate } from "../billing/plan-gate.js";
 import { readClock } from "../booking/slots.js";
 import { readCompanyFacts } from "../business/facts.js";
-import { pgErrCode, qHit } from "../common.js";
+import { pgErrCode, qFirst, qHit } from "../common.js";
 import { actionHandler, createTarget, idInUse, rowOwned } from "../crm/rows.js";
 import { keyedEnvelope, parseInput, parseKey } from "../edge/dispatch-util.js";
 import { ConnectionsRefused } from "../edge/errors.js";
 import { derivedId, orderReplyApprovalId } from "../edge/ids.js";
 import type { EdgeDependencies } from "../edge/session.js";
 import { SEND_REPLY_ACTION, currentEmail, requireEmail } from "../inbox/replies.js";
+import { timestampToMicros } from "../reads/cursor.js";
 import { runCharges } from "./limits.js";
 import { chargeLimiter, tryConnector, withDeadline } from "./shared.js";
 
-export const ORDER_REPLY_SUBJECT = "About your order";
+export const ORDER_REPLY_SUBJECT = "About your order", ORDER_REPLY_SUMMARY = `Send the reply "${ORDER_REPLY_SUBJECT}"`;
 const NOT_MATCHED_TEXT = "We could not match that order number to this email address, so we cannot share any order details here."
   + " Please check the number in your order confirmation, and write to us from the email address you used to place the order.";
 const MORE_TEXT = "There may be more to this order than this email shows. Write to us if something is missing.";
@@ -69,7 +70,11 @@ export function orderReplyBody(order: OrderStatus | null, business: string, time
 
 type Answered = Extract<ShopifyOrderLookupResponse, { outcome: "matched" | "not_matched" }>;
 /** Handed over in the dispatch config, never in the payload: the action row keeps no order data (C-33). */
-interface OrderReplyCheck { readonly replyEmail: string; readonly answer: Answered }
+interface OrderReplyCheck { readonly replyEmail: string; readonly answer: Answered; readonly store: StoreMark | undefined }
+/** The store as it was before it was asked. `customers/redact` moves the mark (C-34), so an answer from before it is not written after it. */
+interface StoreMark { readonly id: string; readonly mark: string }
+const storeMark = (tx: Transaction, t: string, lock = "") => qFirst<StoreMark>(tx, `SELECT id, ${timestampToMicros("updated_at")} AS mark FROM connections
+  WHERE tenant_id=$1 AND tier='native' AND toolkit='shopify' AND status='active'${lock}`, [t]);
 const checked = (check: OrderReplyCheck): DispatchConfig => ({ orderReplyCheck: check });
 const checkOf = (config: DispatchConfig): OrderReplyCheck => {
   const check = config["orderReplyCheck"] as OrderReplyCheck | undefined;
@@ -82,10 +87,12 @@ const valueOf = <T>(fact: Fact<T>): T | null => (fact.status === "known" ? fact.
 export const draftOrderReplyHandler = actionHandler(
   createTarget("inbox_replies", "inbox_reply", "reply", "An order reply needs an inbox_reply target"), draftOrderReplyCommandSchema,
   async ({ tx, command, binding: { tenantId: t, actorId }, clock, config, payload: p }) => {
-    const { replyEmail, answer } = checkOf(config), order = answer.outcome === "matched" ? answer : null;
+    const { replyEmail, answer, store } = checkOf(config), order = answer.outcome === "matched" ? answer : null;
     // The connection first: nothing that holds a connection's lock may wait for a draft that holds the contact's.
-    if (order && !(await rowOwned(tx, "SELECT 1 FROM connections WHERE tenant_id=$1 AND id=$2 AND status='active' FOR SHARE", [t, order.connectionId])))
-      throw new Conflict("The store is no longer connected", { reason: "store_not_connected" });
+    const current = order ? await storeMark(tx, t, " FOR SHARE") : undefined;
+    if (order && current?.id !== order.connectionId) throw new Conflict("The store is no longer connected", { reason: "store_not_connected" });
+    if (order && (store?.id !== current!.id || store.mark !== current!.mark))
+      throw new Conflict("The store changed during the lookup", { reason: "concurrent_update" });
     if (!(await rowOwned(tx, "SELECT 1 FROM crm_contacts WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [t, p.contactId])))
       throw new TenantDenied("Contact is not owned by this tenant");
     // The worker compared this address. If it is no longer the customer's, the answer is about someone else.
@@ -105,7 +112,7 @@ export const draftOrderReplyHandler = actionHandler(
       `INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
        VALUES ($1,$2,$3,'inbox_reply',$4,$5,$6,$7,$8,$9)`,
       [t, approvalId, SEND_REPLY_ACTION, p.replyId, JSON.stringify({ replyId: p.replyId, destination: replyEmail }),
-        `Send the reply "${ORDER_REPLY_SUBJECT}"`, actorId, now, new Date(now.getTime() + APPROVAL_DEFAULT_MINUTES * 60_000)]);
+        ORDER_REPLY_SUMMARY, actorId, now, new Date(now.getTime() + APPROVAL_DEFAULT_MINUTES * 60_000)]);
     return {
       result: { replyId: p.replyId, approvalId, matched: order !== null, connectionId: order?.connectionId ?? null, orderId: order?.orderId ?? null },
       event: { type: ORDER_REPLY_DRAFT_ACTION, payload: { replyId: p.replyId, approvalId, contactId: p.contactId, matched: order !== null } },
@@ -135,14 +142,14 @@ export function createOrderReplyDraft(host: {
         throw new TenantDenied("Contact is not owned by this tenant");
       // The dispatcher checks the plan again. Here it saves a read of the store for a draft that cannot be written.
       await planGate(tx, tenantId, ORDER_REPLY_DRAFT_ACTION, new Date(readClock(deps.clock)));
-      return { replyEmail: await requireEmail(tx, tenantId, req.contactId) };
+      return { replyEmail: await requireEmail(tx, tenantId, req.contactId), store: await storeMark(tx, tenantId) };
     });
     if (first === "replay") return finish({});
-    const { replyEmail } = first;
+    const { replyEmail, store } = first;
     const { limiter, shopify } = deps.connections!;
     await chargeLimiter(limiter, runCharges(tenantId), signal);
     const answer = await tryConnector(shopify!.orderLookup({ tenantId, orderNumber: req.orderNumber, replyEmail }, withDeadline(signal)));
-    if (answer.outcome === "matched" || answer.outcome === "not_matched") return finish(checked({ replyEmail, answer }));
+    if (answer.outcome === "matched" || answer.outcome === "not_matched") return finish(checked({ replyEmail, answer, store }));
     if (answer.outcome === "off") throw new NotFound();
     if (answer.outcome === "rate_limited") throw new ConnectionsRefused("rate_limited", 10);
     if (answer.outcome === "busy" || answer.outcome === "unavailable") throw new ConnectionsRefused("unavailable");

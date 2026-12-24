@@ -10,6 +10,8 @@ export const qAll = async <T extends object>(tx: Transaction, sql: string, p: re
   (await tx.query<T>(sql, [...p])).rows;
 export const qFirst = async <T extends object>(tx: Transaction, sql: string, p: readonly unknown[] = []): Promise<T | undefined> =>
   (await tx.query<T>(sql, [...p])).rows[0];
+/** A locked read of one row. An erasure may have replaced the row while we waited for it (connections.md C-34): only a new statement sees the new one. */
+export const readLocked = async <T>(read: () => Promise<T | undefined>): Promise<T | undefined> => (await read()) ?? read();
 export const qHit = async (tx: Transaction, sql: string, p: readonly unknown[] = []): Promise<boolean> =>
   ((await tx.query(sql, [...p])).rowCount ?? 0) > 0;
 export const pgErrCode = (e: unknown): string | undefined =>
