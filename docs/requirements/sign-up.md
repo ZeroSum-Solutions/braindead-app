@@ -168,7 +168,7 @@ its member row: that person then gets the operator's tenant, and the free one st
 | SU-3 | Under the runtime role: a signed-up tenant cannot read or change another one, and the role can neither create a tenant, bind an owner nor write the free mark | same |
 | SU-10 | Unsigned, wrong secret, wrong path, stale, replayed; the port against the routes | same |
 | SU-8, SU-9 | Each limit, the same answer for every address, a token with no claim, a dead session | `apps/api/test/sign-up-routes.test.ts` |
-| SU-11 | Sign-up through the general setup, in a phone-size browser | with the dashboard |
+| SU-2, SU-6, SU-11 | Sign-up through the general setup, in a phone-size browser and on a desktop | `apps/dashboard/e2e/live/sign-up.spec.ts` |
 
 ## Known limits (revision 3)
 

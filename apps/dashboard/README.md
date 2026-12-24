@@ -90,10 +90,10 @@ same body the demo adapter sends, and that a booking whose answer was dropped is
 with the same `Idempotency-Key` and replayed by the API.
 
 `e2e/live/sign-up.spec.ts` follows a new address from `/sign-up` through its email link to
-`/setup`, and reads the new tenant, membership, profile and allowances from the database. It
-also covers a sign-up finished later from the page, a person who already has a business, an
-address invited elsewhere, and the hourly limit. Those limits are the real ones, so each test
-first empties the run's `rate_limit_buckets`.
+`/setup` and through the setup of a general business, and reads the new tenant, membership,
+profile, allowances and setup from the database. It also covers a sign-up finished later from
+the page, a person who already has a business, an address invited elsewhere, and the hourly
+limit. Those limits are the real ones, so each test first empties the run's `rate_limit_buckets`.
 
 `e2e/live/body-limits.spec.ts` (desktop only) starts the live build (`.next-live/`) a second
 time on a free port, with its own in-process fake Supabase Auth and a stand-in API that only
