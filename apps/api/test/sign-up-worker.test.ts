@@ -54,9 +54,6 @@ function gate() {
   const until = new Promise<void>((resolve) => { open = resolve; });
   return { until, open };
 }
-const lockWaits = async () => (await getDb().pool.query(
-  "SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database())",
-)).rowCount;
 const newEmail = () => `owner-${randomUUID().slice(0, 8)}@sign-up.example`;
 // The key is spelled out: another one would cut half-made tenants off from the user who has to finish them.
 const ownTenant = (userId: string) => tenantIdForKey(`su-${userId}`);
@@ -85,7 +82,7 @@ describe("sign-up worker environment (SU-1)", () => {
   };
   it("is off unless switched on, and then refuses every missing or unsafe value by name", () => {
     for (const env of [{}, { SIGN_UP_WORKER: "" }, { ...ENV, SIGN_UP_WORKER: "off" }, { ...ENV, SIGN_UP_WORKER: undefined },
-      { ...ENV, VERCEL_ENV: "production" }])
+      { ...ENV, VERCEL_ENV: "production" }, { SIGN_UP_WORKER: "yes", VERCEL_ENV: "production" }])
       expect(parseSignUpWorkerEnv(env)).toBeNull();
     const on = { env: "preview", internalSecrets: { current: SECRET }, serviceDatabaseUrl: LOCAL_SVC, databaseCaCert: undefined,
       projectRef: FAKE_REF, serviceKey: FAKE_SERVICE_KEY };
@@ -262,23 +259,77 @@ describe("complete (SU-5..SU-7)", () => {
 });
 
 describe("what goes wrong in the middle of a creation (SU-7)", () => {
-  const midway = (gotrue = fakeGoTrue()) => {
+  const midway = (gotrue = fakeGoTrue(), call = MID_CREATION) => {
     const [reached, release] = [gate(), gate()];
-    const h = harness({ gotrue, holdAt: { call: MID_CREATION, until: release.until, reached: reached.open } });
+    const h = harness({ gotrue, holdAt: { call, until: release.until, reached: reached.open } });
     return { h, reached: reached.until, release: release.open };
   };
+  /** Ends the connection that holds the locks of the one run that is going on. */
+  const loseLocks = async () => expect((await getDb().pool.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE datname=current_database() AND state='idle' AND pid IN (SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted)`)).rowCount).toBe(1);
 
-  it("fails one run, and not the process, when its lock connection is lost", async () => {
-    const { h, reached, release } = midway(), email = newEmail(), userId = h.gotrue.addUser(email);
-    const run = h.worker.complete({ userId, email }).catch((e: unknown) => e);
-    await reached;
-    const killed = await getDb().pool.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-      WHERE datname=current_database() AND state='idle' AND pid IN (SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted)`);
-    expect(killed.rowCount).toBe(1);
-    release();
-    expect([String(await run), h.gotrue.claimOf(userId)]).toEqual(["SignUpFailed: Sign-up failed at create_tenant: 57P01", undefined]);
+  it("stops one run before its next write, and not the process, when its lock connection is lost", async () => {
+    // The first lookup under the locks, and the first after the tenant is in.
+    for (const [call, half] of [[2, NOTHING], [MID_CREATION, { ...whole("", ""), members: [] }]] as const) {
+      const { h, reached, release } = midway(undefined, call), email = newEmail(), userId = h.gotrue.addUser(email);
+      const run = h.worker.complete({ userId, email }).catch((e: unknown) => e);
+      await reached;
+      await loseLocks();
+      release();
+      expect(String(await run)).toBe("SignUpFailed: Sign-up failed at create_tenant: 57P01");
+      expect([await stateOf(ownTenant(userId)), h.gotrue.claimOf(userId), h.calls.includes("setTenantClaim")]).toEqual([half, undefined, false]);
+      expect(await h.worker.complete({ userId, email })).toEqual({ outcome: "created" });
+      expect(await stateOf(ownTenant(userId))).toEqual(whole(email, userId));
+    }
+  });
+
+  it("writes no member row and no claim without the locks, also where the creation sets the claim itself", async () => {
+    const create = (auth: ReturnType<typeof harness>["auth"], ownerEmail: string, key: string) =>
+      createTenant({ service: getDb().servicePool, clock, generateId: randomUUID, auth }, { key, name: "Made", ownerEmail, dryRun: false });
+    const newKey = () => `op-${randomUUID().slice(0, 8)}`, lostLocks = oc({ code: "57P01" });
+    // An owner who has no user yet gets a member row and no claim. The second lookup is the last one before it.
+    const pending = midway(undefined, 2), key = newKey(), run = create(pending.h.auth, newEmail(), key).catch((e: unknown) => e);
+    await pending.reached;
+    await loseLocks();
+    pending.release();
+    expect([await run, (await stateOf(tenantIdForKey(key))).members]).toEqual([lostLocks, []]);
+
+    // Here the locks go while the member row is being written, right before the claim.
+    const h = harness(), email = newEmail(), userId = h.gotrue.addUser(email), other = newKey(), blocker = await getDb().pool.connect();
+    try {
+      await blocker.query("BEGIN; LOCK TABLE tenant_members IN SHARE MODE");
+      const late = create(h.auth, email, other).catch((e: unknown) => e);
+      while ((await getDb().pool.query("SELECT 1 FROM pg_locks WHERE relation='tenant_members'::regclass AND NOT granted")).rowCount === 0) {
+        await new Promise((resolve) => { setTimeout(resolve, 10); });
+      }
+      await loseLocks();
+      await blocker.query("COMMIT");
+      expect([await late, (await stateOf(tenantIdForKey(other))).members]).toEqual([lostLocks, []]);
+    } finally { blocker.release(true); }
+    expect([h.calls.includes("setTenantClaim"), h.gotrue.claimOf(userId)]).toEqual([false, undefined]);
+    await create(h.auth, email, other);
+    expect(h.gotrue.claimOf(userId)).toBe(tenantIdForKey(other));
+  });
+
+  it("gives no second tenant to an address for which another run started one", async () => {
+    const start = (tenantId: string, email: string) =>
+      sql("INSERT INTO tenants (tenant_id,name,provisioning_owner_email) VALUES ($1,'Started',$2)", [tenantId, email]);
+    const h = harness(), email = newEmail(), userId = h.gotrue.addUser(email), started = randomUUID();
+    await start(started, email);
+    expect([await h.worker.complete({ userId, email }), await stateOf(ownTenant(userId))]).toEqual([{ outcome: "email_in_use" }, NOTHING]);
+    // Once that tenant has its people, only they count: this address is not one of them.
+    await sql("INSERT INTO tenant_members (tenant_id,id,email,role,created_at,updated_at) VALUES ($1,$2,$3,'owner',now(),now())",
+      [started, randomUUID(), newEmail()]);
     expect(await h.worker.complete({ userId, email })).toEqual({ outcome: "created" });
-    expect(await stateOf(ownTenant(userId))).toEqual(whole(email, userId));
+
+    // The other run starts after this one has looked, and stops before this one gets the lock.
+    const late = midway(undefined, 2), address = newEmail(), id = late.h.gotrue.addUser(address);
+    const run = late.h.worker.complete({ userId: id, email: address }).catch((e: unknown) => e);
+    await late.reached;
+    await start(randomUUID(), address);
+    late.release();
+    expect([String(await run), await stateOf(ownTenant(id))]).toEqual(["SignUpFailed: Sign-up failed at email_in_use", NOTHING]);
+    expect(await late.h.worker.complete({ userId: id, email: address })).toEqual({ outcome: "email_in_use" });
   });
 
   it("never gives one address to two users, even when the second replaces the first halfway", async () => {
@@ -287,13 +338,9 @@ describe("what goes wrong in the middle of a creation (SU-7)", () => {
     await reached;
     h.gotrue.users.delete(first);
     const second = h.gotrue.addUser(email);
-    const later = harness({ gotrue: h.gotrue }).worker.complete({ userId: second, email }).catch((e: unknown) => e);
-    let settled = false;
-    void later.then(() => { settled = true; });
-    while (!settled && await lockWaits() === 0) await new Promise((resolve) => { setTimeout(resolve, 10); });
+    expect(await harness({ gotrue: h.gotrue }).worker.complete({ userId: second, email })).toEqual({ outcome: "email_in_use" });
     release();
-    expect([String(await run), String(await later)])
-      .toEqual(["SignUpFailed: Sign-up failed at user_changed", "SignUpFailed: Sign-up failed at create_tenant"]);
+    expect(String(await run)).toBe("SignUpFailed: Sign-up failed at user_changed");
     expect(await sql("SELECT tenant_id, user_id FROM tenant_members WHERE email=$1", [email])).toEqual([{ tenant_id: ownTenant(first), user_id: first }]);
     expect([h.gotrue.claimOf(second), await stateOf(ownTenant(second))]).toEqual([undefined, NOTHING]);
   });

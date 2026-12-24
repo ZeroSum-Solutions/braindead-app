@@ -2,7 +2,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { SIGN_UP_BUSINESS_NAME } from "@zs/contracts";
 import { markSelfSignup, type SignUpPort } from "@zs/core";
-import { asService } from "@zs/db";
+import { asService, type Transaction } from "@zs/db";
 import type { Pool } from "pg";
 import { pgCode } from "../hosted.js";
 import { provisionOwner } from "../provision-owner.js";
@@ -33,12 +33,15 @@ export function createSignUpWorker(deps: {
   const at = <T>(step: string, work: Promise<T>): Promise<T> =>
     work.catch((e: unknown) => { throw e instanceof SignUpFailed ? e : new SignUpFailed(step, e); });
 
-  const readState = (tenantId: string, userId: string, email: string) => asService(pool, async (tx) => {
+  /** `elsewhere` also counts a tenant that another run started for this address and has not given its owner yet. */
+  const readState = async (tx: Transaction, tenantId: string, userId: string, email: string) => {
     const { rows } = await tx.query<{ elsewhere: boolean; name: string | null }>(
-      `SELECT EXISTS (SELECT 1 FROM tenant_members WHERE tenant_id<>$1 AND (email=$3 OR user_id=$2)) AS elsewhere,
+      `SELECT EXISTS (SELECT 1 FROM tenant_members WHERE tenant_id<>$1 AND (email=$3 OR user_id=$2))
+        OR EXISTS (SELECT 1 FROM tenants t WHERE t.tenant_id<>$1 AND t.provisioning_owner_email=$3
+          AND NOT EXISTS (SELECT 1 FROM tenant_members m WHERE m.tenant_id=t.tenant_id)) AS elsewhere,
         (SELECT name FROM tenants WHERE tenant_id=$1) AS name`, [tenantId, userId, email]);
     return rows[0]!;
-  });
+  };
 
   return {
     async start({ email }) {
@@ -61,7 +64,7 @@ export function createSignUpWorker(deps: {
         return user;
       };
       if ((await findUser(email)).tenantId !== null) return { outcome: "exists" };
-      const state = await at("read_state", readState(tenantId, userId, email));
+      const state = await at("read_state", asService(pool, (tx) => readState(tx, tenantId, userId, email)));
       if (state.elsewhere) return { outcome: "email_in_use" };
       if (creating >= SIGN_UP_MAX_CREATIONS) throw new SignUpFailed("busy");
       creating += 1;
@@ -69,7 +72,11 @@ export function createSignUpWorker(deps: {
         const base = { service: pool, clock, generateId };
         await at("create_tenant", createTenant({ ...base, auth: { findUser, setTenantClaim: async () => undefined } },
           { key, name: state.name ?? SIGN_UP_BUSINESS_NAME, ownerEmail: email, dryRun: false },
-          { onCreated: (tx, id) => markSelfSignup(tx, { tenantId: id, now: clock.now() }) }));
+          { onCreated: async (tx, id) => {
+            // Again under the lock on the address: another run may have started a tenant for it since. The next try says so.
+            if ((await readState(tx, id, userId, email)).elsewhere) throw new SignUpFailed("email_in_use");
+            await markSelfSignup(tx, { tenantId: id, now: clock.now() });
+          } }));
         // SU-6: the claim comes after the commit. Nobody calls `complete` for a user who has one, so it must never be early.
         await at("set_claim", provisionOwner({ ...base, auth: { findUser, setTenantClaim: (u, t) => auth.setTenantClaim(u, t) } },
           { tenantId, email, dryRun: false }));

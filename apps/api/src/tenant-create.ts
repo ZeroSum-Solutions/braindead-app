@@ -85,8 +85,14 @@ function refuseUnsafe(input: Checked, existing: Existing, found: { tenantId: str
   ]);
 }
 
-/** Holds session advisory locks on one dedicated connection; fails when it is lost, and destroys it on unlock failure. */
-export async function withSessionLocks<T>(pool: Pool, names: readonly string[], work: () => Promise<T>): Promise<T> {
+/**
+ * Holds session advisory locks on one dedicated connection, and destroys it when it is lost or cannot be unlocked.
+ * `work` gets a check to call before each write: it throws once the locks are gone. It asks the connection itself,
+ * because the driver may hear of the loss only later.
+ */
+export async function withSessionLocks<T>(
+  pool: Pool, names: readonly string[], work: (checkLocks: () => Promise<void>) => Promise<T>,
+): Promise<T> {
   const client = await pool.connect();
   let clean = false, lost: Error | undefined;
   // The connection idles while the work runs. pg-pool does not listen on it then, and an unheard error ends the process.
@@ -100,15 +106,19 @@ export async function withSessionLocks<T>(pool: Pool, names: readonly string[], 
         throw error;
       }
     }
-    const result = await work();
+    const result = await work(async () => {
+      if (lost === undefined) try { await client.query("SELECT 1"); } catch (error) { lost ??= error as Error; }
+      if (lost) throw lost;
+    });
     // Without the locks nothing stopped another run, so the caller must look again.
     if (lost) throw lost;
     return result;
   } finally {
-    try { await client.query("SELECT pg_advisory_unlock_all()"); await client.query("RESET lock_timeout"); clean = true; }
-    catch { /* destroy client so session locks are dropped */ }
-    client.release(!clean);
-    if (clean) client.off("error", onLost);
+    if (lost === undefined) try {
+      await client.query("SELECT pg_advisory_unlock_all()"); await client.query("RESET lock_timeout"); clean = true;
+    } catch { /* destroy client so session locks are dropped */ }
+    client.off("error", onLost);
+    client.release(!clean || lost !== undefined);
   }
 }
 
@@ -123,7 +133,7 @@ export async function createTenant(
   const input = checkTenantCreateInput(raw);
   return raw.dryRun ? execute(deps, input, true)
     : withSessionLocks(deps.service, [`tenant-create:email:${input.email}`, `tenant-create:key:${input.tenantId}`],
-      () => execute(deps, input, false, hooks));
+      (checkLocks) => execute({ ...deps, checkLocks }, input, false, hooks));
 }
 
 async function execute(
@@ -141,6 +151,7 @@ async function execute(
     const timeZoneStep: TenantCreateSummary["timeZoneStep"] = input.timeZone === null
       ? "none" : existing.zone === input.timeZone ? "unchanged" : dryRun ? "would-set" : "set";
     if (!dryRun) {
+      await deps.checkLocks?.();
       if (tenant === "created") {
         await tx.query("INSERT INTO tenants (tenant_id,name,provisioning_owner_email) VALUES ($1,$2,$3)", [input.tenantId, input.name, input.email]);
         await hooks.onCreated?.(tx, input.tenantId);

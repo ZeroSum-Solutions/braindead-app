@@ -23,9 +23,10 @@ export interface SignUpWorkerRuntimeEnv {
 }
 
 export function parseSignUpWorkerEnv(env: Readonly<Record<string, string | undefined>>): SignUpWorkerRuntimeEnv | null {
+  if (isProductionDeployment(env)) return null;
   const switched = switchSchema.safeParse(env.SIGN_UP_WORKER || undefined);
   if (!switched.success) throw new Error("Invalid environment: SIGN_UP_WORKER must be on or off");
-  if (switched.data === "off" || isProductionDeployment(env)) return null;
+  if (switched.data === "off") return null;
   const parsed = schema.safeParse(pickNonEmpty(env, Object.keys(schema.shape)));
   if (!parsed.success) throw new Error(formatIssues(parsed.error));
   const d = parsed.data;

@@ -69,6 +69,7 @@ Then, in this order:
 |---|---|---|
 | The user has a tenant claim | `exists` | nothing |
 | A member row in another tenant has this email or user, invited or active | `email_in_use` | nothing |
+| Another tenant was started for this email and has no member yet (an operator's run that stopped halfway) | `email_in_use` | nothing |
 | Anything else | `created` | what is missing (SU-6) |
 
 A failure is a 503 with nothing about the person in it, and the same request can be sent again.
@@ -85,14 +86,15 @@ A failure is a 503 with nothing about the person in it, and the same request can
 
 No template, booking page, resource, message or agent is created: setup does that.
 
-**SU-7. Retries and races.** The tenant id is derived from the user id (`su-<user id>`), so one user can
-never get two sign-up tenants. `createTenant` holds a lock on the email and on the tenant while it
-writes, and repeats SU-5's checks of the claim and the email under it. The claim is set under the user's
-lock, as for the operator script. A run that stopped at any step is finished by the next one, which keeps
-the name the tenant has by then and never marks an existing tenant again. A run goes on when its caller
-has given up, so a slow one still ends, and the next says `exists`. It fails if its lock connection is
-lost. A worker runs at most two creations at once per instance, because each holds one connection for
-its locks; a third is a 503.
+**SU-7. Retries and races.** The tenant id is derived from the user id (`su-<user id>`), so one user
+can never get two sign-up tenants. `createTenant` holds a lock on the email and on the tenant while it
+writes, and repeats SU-5's checks of the claim and the email under it. When the connection that holds
+the locks is lost, the run stops before its next write: the tenant, the member row or the claim. The
+claim is set under the user's lock, as for the operator script. A run that stopped at any step is
+finished by the next one, which keeps the name the tenant has by then and never marks an existing
+tenant again. A run goes on when its caller has given up, so a slow one still ends, and the next says
+`exists`. A worker runs at most two creations at once per instance, because each holds one connection
+for its locks; a third is a 503.
 
 **SU-8. Limits.** Counted in the shared Postgres limiter before the worker is called. Every bucket of a
 request is charged together or not at all. A refusal is 429 with `Retry-After`.
@@ -159,7 +161,8 @@ before, and their tenants are never marked free. The two paths refuse each other
   a user. Sign-in has the same trait, and both are limited per client address.
 - Users who never follow their link stay in Supabase Auth, without a tenant, until ZSB-31 sweeps them.
 - A sign-up that stops after its tenant is inserted, for a user whose email address then changes, cannot be
-  finished: the tenant was started for the old address. An operator has to help.
+  finished: the tenant was started for the old address. If that user is deleted, a new one with the address
+  gets `email_in_use`. An operator has to help in both cases.
 - Someone invited to a workspace cannot start their own with that address until the invitation is
   removed. Someone removed from a workspace keeps its claim, and so needs an operator or another address.
 - There is no CAPTCHA. The two limits for everyone together bound the cost of an attack. An attacker who
