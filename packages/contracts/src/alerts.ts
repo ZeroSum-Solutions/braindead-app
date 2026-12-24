@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { actionOutSchema, idSchema, instantSchema, obj, sha256Schema, targetCmd } from "./primitives.js";
+import { actionOutSchema, idSchema, instantSchema, obj, posInt, sha256Schema, targetCmd } from "./primitives.js";
 
 /** Push alerts for waiting approvals (approvals.md A-18..A-20). */
 export const ALERT_DEVICE_ADD_ACTION = "alert.device.add", ALERT_DEVICE_REMOVE_ACTION = "alert.device.remove";
@@ -34,3 +34,8 @@ export const addAlertDeviceCommandSchema = deviceCmd(ALERT_DEVICE_ADD_ACTION, ob
 export const removeAlertDeviceCommandSchema = deviceCmd(ALERT_DEVICE_REMOVE_ACTION, obj({ deviceId: idSchema }));
 export const alertDeviceOutputSchema = actionOutSchema(alertDeviceSchema);
 export const alertDeviceRemovedOutputSchema = actionOutSchema(obj({ id: idSchema, removed: z.boolean() }));
+
+/** A-19: all that a message to a phone holds. The phone adds the words, so nothing about a customer can reach a lock screen. */
+export const alertMessageSchema = obj({ count: posInt, approvalId: idSchema.nullable() })
+  .refine((m) => (m.count === 1) === (m.approvalId !== null), "An approval is named only when the message is about one");
+export type AlertMessage = z.infer<typeof alertMessageSchema>;
