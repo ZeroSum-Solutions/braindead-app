@@ -13,7 +13,8 @@ export default defineConfig({
   use: {
     // Loopback, not "localhost": that name can resolve to another interface or IPv6 first.
     baseURL: `http://127.0.0.1:${PORT}`,
-    trace: "retain-on-failure",
+    // "retain-on-failure" records every test and slows the whole run; CI records the retry of a failed one.
+    trace: process.env.CI ? "on-first-retry" : "retain-on-failure",
     // Keep the service worker out of the way of route assertions.
     serviceWorkers: "block",
   },
