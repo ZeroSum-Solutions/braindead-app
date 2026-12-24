@@ -8,7 +8,7 @@ import pg from "pg";
 import { createFakeGoogle } from "../../../../packages/core/test/calendar/fake-google";
 import { findBundleLeaks } from "../../scripts/bundle-secrets";
 import { assertThrowawayDatabaseEnv, childEnv, type Env } from "./child-env";
-import { LIVE } from "./env";
+import { LIVE, SECOND_COMPANY } from "./env";
 import { createFakeGoTrue, serveFakeGoTrue } from "./fake-gotrue";
 import { bindPort, stopChild } from "./helpers";
 import { pgAuthStore } from "./pg-auth-store";
@@ -113,21 +113,24 @@ export default async function globalSetup() {
     const owner = await store.userById(ownerId);
     if (!owner) throw new Error("seed:demo did not add the owner to the auth stub");
 
-    const addUser = async (email: string, role?: "staff") => {
+    const secondTenantId = randomUUID();
+    await authPool.query("INSERT INTO public.tenants (tenant_id, name) VALUES ($1, $2)", [secondTenantId, SECOND_COMPANY.name]);
+    const addUser = async (email: string, role?: "owner" | "staff", tenant = tenantId, invitedBy: string | null = ownerId) => {
       const id = randomUUID();
       await authPool.query(
         "INSERT INTO auth.users (id, email, raw_app_meta_data) VALUES ($1, $2, $3::jsonb)",
-        [id, email, JSON.stringify({ tenant_id: tenantId })],
+        [id, email, JSON.stringify({ tenant_id: tenant })],
       );
       if (role) {
         await authPool.query(
           `INSERT INTO public.tenant_members (tenant_id, id, email, user_id, role, invited_by, created_at, updated_at)
-           VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, now(), now())`, [tenantId, email, id, role, ownerId],
+           VALUES ($1, gen_random_uuid(), $2, $3, $4, $5, now(), now())`, [tenant, email, id, role, invitedBy],
         );
       }
       return id;
     };
     const [staffId, outsiderId] = [await addUser("staff@example.com", "staff"), await addUser("outsider@example.com")];
+    await addUser(SECOND_COMPANY.email, "owner", secondTenantId, null);
     const anonKey = randomBytes(24).toString("base64url");
     const auth = await serveFakeGoTrue(createFakeGoTrue({ jwtSecret, issuer: ISSUER, anonKey, store, ttlSeconds: MAX_TTL }));
     closers.push(auth.close);

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { proxyApiRequest } from "../src/lib/server/api-proxy";
 import { readBoundedBody } from "../src/lib/server/body";
@@ -56,6 +57,32 @@ describe("api proxy sign-in, guards, body reader, and media routes", () => {
         .toEqual([401, tokenCalls, true]);
       for (const ck of cleared.values()) expect(ck.value).toBeNull();
     }
+  });
+
+  it("refuses a tab that was opened for another company or person, before the API hears of it", async () => {
+    const { harness, go } = await signedIn(), me = `${harness.tenantId}/${harness.owner.id}`;
+    const call = async (m: string, p: string, openedFor: string) => {
+      const r = await go(m, p, m === "GET" ? undefined : {}, { "Idempotency-Key": "k-1", Origin: ORIGIN, "X-ZS-Opened-For": openedFor });
+      return [r.status, r.ok ? null : await r.json(), r.headers.get("set-cookie")];
+    };
+    const refused = [401, { error: { code: "Unauthorized", message: "Invalid or missing access token", details: { reason: "other_sign_in" } } }, null];
+    for (const other of [`${randomUUID()}/${harness.owner.id}`, `${harness.tenantId}/${randomUUID()}`, harness.tenantId, "null", ""]) {
+      expect([await call("GET", "v1/crm/contacts", other), await call("POST", "v1/exports", other)], other).toEqual([refused, refused]);
+    }
+    expect(harness.apiCalls).toHaveLength(0);
+    // The one who is signed in stays signed in, and the API does not get the header.
+    expect([await call("GET", "v1/crm/contacts", me), await call("POST", "v1/exports", me)]).toEqual([[200, null, null], [200, null, null]]);
+    expect(harness.apiCalls.map((c) => hdr(c, "x-zs-opened-for"))).toEqual([null, null]);
+  });
+
+  it("leaves it to the API what the same person sees who is in no company any more", async () => {
+    const harness = createLiveHarness();
+    harness.owner.appMetadata = {};
+    const jar = await signInThroughLink(harness);
+    const ask = async (userId: string) => (await proxyReq(harness, jar, "GET", "v1/crm/contacts", undefined,
+      { "X-ZS-Opened-For": `${harness.tenantId}/${userId}` })).status;
+    expect([await ask(harness.owner.id), harness.apiCalls.length]).toEqual([200, 1]);
+    expect([await ask(randomUUID()), harness.apiCalls.length]).toEqual([401, 1]);
   });
 
   it("relays errors/keys, checks origin/Host/trustProxy, and enforces route/method/browser allowlists", async () => {

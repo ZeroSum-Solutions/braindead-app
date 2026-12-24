@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import type { ZsApi } from "../src/lib/api";
 import {
-  actAs, btn, clickBtn, expectAlert, expectGone, expectNoOverflow, h1, lnk, openAccountItem, openAccountMenu, openPage, shot, tid, writes,
+  actAs, btn, clickBtn, expectAlert, expectGone, expectNoOverflow, expectStoppedTab, h1, lnk, openAccountItem, openAccountMenu, openPage, pressAfterOtherSignIn, shot, tid, writes,
 } from "./helpers";
 
 // data-export.md EX-11: the account menu, the saved ZIP, a connection that drops, and staff.
@@ -52,6 +52,20 @@ test("goes on with the same export after the connection drops", async ({ page })
   await clickBtn(page, "Continue export");
   await expect(tid(page, "export-ready")).toBeVisible();
   expect(await writes(page, "tenant.export")).toHaveLength(1);
+});
+
+test("a tab whose company changed starts no export, and stops one that is under way", async ({ page }) => {
+  await openPage(page, "/account/export", "Export your data");
+  await pressAfterOtherSignIn(btn(page, "Start export"));
+  await expectStoppedTab(page);
+  expect(await writes(page, "tenant.export")).toEqual([]);
+
+  await openPage(page, "/account/export", "Export your data");
+  await clickBtn(page, "Start export");
+  await expect(page.getByRole("status").getByText("Reading", { exact: false })).toBeVisible();
+  await page.evaluate(() => window.__zsDemo!.signInElsewhere());
+  await expectStoppedTab(page);
+  await expectGone(lnk(page, "Save ZIP file"));
 });
 
 test("starts a new export after the first one expired half way", async ({ page }) => {

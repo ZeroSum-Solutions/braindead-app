@@ -107,11 +107,9 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
       const [lost, status] = [new ApiError("network", "Gone."), (kind: "forbidden" | "conflict" | "unauthorized", code: number) => new ApiError(kind, kind, code)];
       const [no, taken, out] = [status("forbidden", 403), status("conflict", 409), status("unauthorized", 401)];
       const done = { actionId: PAGE, replayed: true, result: {} } as never;
-      const other = new ApiError("forbidden", "Another company.", 403, "other_company"), same = async () => undefined;
-      const run = async (...answers: unknown[]) => runAs(same, ...answers);
-      const runAs = async (check: () => Promise<void>, ...answers: unknown[]) => {
+      const run = async (...answers: unknown[]) => {
         const applyTemplate = vi.fn(async () => { const next = answers.shift(); if (next instanceof Error) throw next; return next as never; });
-        const end = applyAndAsk({ applyTemplate }, { templateId: "jewelry", timeZone: "UTC" }, check).catch((e: unknown) => e);
+        const end = applyAndAsk({ applyTemplate }, { templateId: "jewelry", timeZone: "UTC" }).catch((e: unknown) => e);
         await vi.runAllTimersAsync();
         return [await end, applyTemplate.mock.calls.length];
       };
@@ -122,9 +120,6 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
         const [got, calls] = await run(lost, second);
         expect([(got as ApiError).kind, calls]).toEqual([end!.kind, 2]);
       }
-      // Signed in to another company by then: the second ask is not sent, and the first may have gone through.
-      expect(await runAs(async () => { throw other; }, lost, done)).toEqual([other, 1]);
-      expect(await runAs(async () => { throw no; }, lost, done)).toEqual([lost, 1]);
     } finally { vi.useRealTimers(); }
   });
 

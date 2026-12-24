@@ -3,8 +3,10 @@ import { createServerClient, parseCookieHeader, serializeCookieHeader, type Cook
 import { isAuthRetryableFetchError, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { expiredCalendarCookies } from "./calendar-connect";
 import { expiredConnectionCookies } from "./connections-cookies";
-import { API_HEADERS, EMPTY_STATUSES, apiReply, copyHeaders, withCookies } from "./http";
-import { isHttps, reportSetupProblem, type LiveConfig, type LiveSetup } from "./live-config";
+import { demoErrorBody } from "../api/errors";
+import { memberKey, OPENED_FOR_HEADER, OTHER_SIGN_IN } from "../opened-for";
+import { API_HEADERS, EMPTY_STATUSES, apiReply, copyHeaders, parseJsonObject, withCookies } from "./http";
+import { isHttps, jsonAnswer, reportSetupProblem, type LiveConfig, type LiveSetup } from "./live-config";
 import { isSameOrigin } from "./origin";
 
 export const AUTH_COOKIE = "zs-auth";
@@ -76,6 +78,17 @@ export async function lookupSession(auth: AuthContext): Promise<SessionLookup> {
     : error && isAuthRetryableFetchError(error) ? { status: "unavailable" } : { status: "signed_out" };
 }
 
+/** Refuses a tab that was opened for another person or company than the one signed in now. The same person without a
+ *  company any more passes: the API says what that means. The API verifies the token; this only compares it with the header. */
+export function refuseOtherTab(req: Request, auth: AuthContext, accessToken: string): Response | null {
+  const openedFor = req.headers.get(OPENED_FOR_HEADER);
+  if (openedFor === null) return null;
+  const claims = parseJsonObject(Buffer.from(accessToken.split(".")[1] ?? "", "base64url"));
+  const [userId, tenantId] = [claims?.sub, (claims?.app_metadata as { tenant_id?: unknown } | undefined)?.tenant_id];
+  const same = typeof tenantId === "string" ? openedFor === memberKey({ tenantId, userId: String(userId) }) : openedFor.endsWith(`/${String(userId)}`);
+  return same ? null : auth.finish(jsonAnswer(401, demoErrorBody("Unauthorized", { reason: OTHER_SIGN_IN }), API_HEADERS));
+}
+
 export interface LiveSession { readonly config: LiveConfig; readonly auth: AuthContext; readonly bearer: string; readonly secure: boolean }
 export async function requireLiveSession(
   req: Request, setup: LiveSetup | null, opts?: string | { missing?: number; check?: () => Response | null },
@@ -92,6 +105,8 @@ export async function requireLiveSession(
   const auth = authFor(req, config), lookup = await lookupSession(auth);
   if (lookup.status === "unavailable") return auth.finish(apiReply(502, "Internal"));
   if (lookup.status === "signed_out") return auth.finish(apiReply(401, "Unauthorized"));
+  const other = refuseOtherTab(req, auth, lookup.session.access_token);
+  if (other) return other;
   return { config, auth, bearer: lookup.session.access_token, secure: isHttps(req, config.trustProxy) };
 }
 
