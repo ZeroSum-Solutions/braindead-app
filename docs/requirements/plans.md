@@ -885,9 +885,10 @@ standing of PL-27 decides, at each run and again at each draft:
 
   A tenant an operator created is read-only after its plan and comped after its grant, as before (PL-8, PL-21).
 - **What stays after the end.** The agent's switch keeps its position, so drafting resumes with the next plan. On Free, a
-  draft made before the end stays the owner's to edit, approve and send, inside Free's 100 emails: that calls no model. A
-  read-only tenant can only reject or discard it until its plan is paid (PL-8). A run that is open at the end makes no
-  further model call and no further draft.
+  draft made before the end stays the owner's to edit, approve and send, inside Free's 100 emails: that calls no model
+  (the builder's call: no decision covers it, and the owner of this product can change it). A read-only tenant can only
+  reject or discard it until its plan is paid (PL-8). A run that is open at the end makes no further model call and no
+  further draft.
 - **What is not an AI draft.** Template wording suggestions (agents.md G-19) write a template, not a message to a
   customer: Free keeps them, inside its 5 cents a day for each kind (hosted, no suggestion model is switched on yet). A
   templated kind sends fixed text and calls no model.
@@ -900,7 +901,8 @@ standing of PL-27 decides, at each run and again at each draft:
 
 **PL-29. Tester codes** (contract only: not built). A tester code lets one invited person give their own new company the
 Solo plan for 14 days (`TESTER_GRANT` in `packages/contracts`), with no card and no operator step at redemption. The owner
-of this product approves each batch before its codes exist.
+of this product approves each batch before its codes exist. D-2 decides those points, the single use and the bound email.
+The rest of this rule is the builder's, for the owner to change; the two calls that change what a tester gets are marked.
 - **The code.** 16 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (80 random bits), shown in groups of four; case,
   spaces and dashes do not matter when it is typed. It works once, for one email address, until the batch's expiry. The
   database stores its SHA-256 hash and never the code. The code is in no log, receipt, action payload or outbox event:
@@ -919,14 +921,17 @@ of this product approves each batch before its codes exist.
   and the 14 days itself and takes neither a plan nor an end date.
 - **Who can redeem.** Only a tenant whose standing is Free and that has no Checkout open (PL-4). A comped, paying, trialing
   or granted tenant is refused and the code stays unused.
-- **A plan bought during the grant wins.** Unlike an operator's grant (PL-21), a tester grant counts only while the tenant
+- **A plan bought during the grant wins** (the builder's call, for the owner to change: PL-21 says that a grant wins, and no
+  decision makes a tester grant different). Unlike an operator's grant, a tester grant counts only while the tenant
   has no entitled subscription (`trialing`, `active`, `past_due`): from the first paid plan or trial on, that plan's
   limits, notices and charge are the ones in force and shown, so a tester who picks Pro gets Pro. The plan page keeps
   offering the paid plans during a tester grant. The migration adds what tells the two kinds of grant apart.
 - **What it takes away.** Solo includes no automation token and Free includes one, so during the grant a new token is
   refused; one the tenant already has keeps working, as on a paid Solo plan.
 - **The grant.** PL-21's columns: `solo`, ending 14 times 24 hours after redemption. `granted_by` names the batch and
-  `grant_note` the code's row, never the email. It does not use up the card trial of PL-4: the tester may still start it.
+  `grant_note` the code's row, never the email. It does not use up the card trial of PL-4: the tester may still
+  start it, so one tenant can have 14 days without a card and then 14 with one (the builder's call, for the owner to
+  change: D-2 says one trial per tenant and does not say whether a tester grant counts as it).
 - **The operator script.** As PL-24 (dry run, backup, apply, receipt). A batch names its addresses and its expiry. The dry
   run prints them, a digest of the batch and the most it can cost in model calls: $14 a code once the company budget is
   enforced (14 days of Solo's dollar), until then $14 a code for each agent kind that can call a model. The owner approves
