@@ -13,6 +13,7 @@ describe("intent keys", () => {
       intents.keyFor({ ...booking, startsAt: "2026-10-20T15:00:00.000Z" }) === first]).toEqual([first, false, false]);
     intents.settle(booking, lost); expect(intents.keyFor(booking)).toBe(first);
     intents.settle(booking, new ApiError("server", "boom", 503)); expect(intents.keyFor(booking)).toBe(first);
+    intents.settle(booking, new ApiError("server", "slow", 408)); expect(intents.keyFor(booking)).toBe(first);
     intents.settle(booking, demoError("Conflict", { reason: "overlap" }));
     expect([intents.keyFor(booking) === first, intents.keyFor(other)]).toEqual([false, b]);
     const move = { dealId: "d1", pipelineId: "p1", stageId: "deposit", expectedRevision: 3 }, mk = intents.keyFor(move);
@@ -27,7 +28,7 @@ describe("intent keys", () => {
   it.each([
     [undefined, true], [null, true], [demoError("ValidationFailed"), true],
     [demoError("Conflict", { reason: "stale_revision" }), true], [lost, false],
-    [new ApiError("server", "boom", 500), false], [new ApiError("invalid_response", "bad", 200), false],
+    [new ApiError("server", "boom", 500), false], [new ApiError("server", "slow", 408), false], [new ApiError("invalid_response", "bad", 200), false],
     [new Error("thrown by code"), false],
   ])("isDefinitive(%#) -> %s", (err, exp) => expect(isDefinitive(err)).toBe(exp));
 });

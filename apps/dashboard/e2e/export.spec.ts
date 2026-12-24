@@ -90,6 +90,7 @@ test("shows the owners-only page when a read is refused", async ({ page }) => {
   await page.evaluate(() => window.__zsDemo!.refuseExportReads(true));
   await expect(page.getByRole("main")).toContainText("Only an owner can export the data of this business.");
   await expectGone(btn(page, "Continue export"), btn(page, "Start export"));
+  await expect(tid(page, "export-owners-only")).toBeFocused();
 });
 
 test("makes no file after the owner left, drops a finished one, and does not wait for a browser that says it is offline", async (

@@ -1,6 +1,7 @@
 # Owner data export
 
-Status: revision 2 (2026-12-24: EX-3 says what free text can hold, EX-8 counts from after the wait, EX-11
+Status: revision 3 (2026-12-24: EX-11 adds the size limit, and where the focus goes when the owner role is
+lost). Revision 2 (2026-12-24: EX-3 says what free text can hold, EX-8 counts from after the wait, EX-11
 is written out). Revision 1 (2026-12-24, ZSB-30, backlog B13). Built. The API is in `packages/core/src/export/`,
 `packages/contracts/src/export.ts` and `/v1/exports`; the screen and the saved file are in
 `apps/dashboard` (`src/components/account/export-view.tsx`, `src/lib/export-file.ts`). Code follows
@@ -128,7 +129,9 @@ staff do not, and the page tells them it is for owners.
   and after quotes or spaces) at the start of the text and after every `;`, tab and line break. Numbers
   and E.164 phone numbers stay as they are.
 - The browser builds the file. The rows and the file live only in the open page: leaving it or signing
-  out there drops them, and so does the next request after the owner role is lost. No cache keeps them.
+  out there drops them, and so does the next request after the owner role is lost: the message that the page
+  is for owners then gets the focus. No cache keeps them.
+- A plain ZIP cannot hold more than 4 GB. The page makes no file then, and says so.
 - When the connection drops, the next try goes on from the same page of the same export, so it does not
-  use another of the five starts. After `export_expired` the next try starts a new export. Offline, a
+  use another of the five starts. A 408 of the dashboard's own proxy counts as a dropped connection. After `export_expired` the next try starts a new export. Offline, a
   start fails at once and is not kept for later.

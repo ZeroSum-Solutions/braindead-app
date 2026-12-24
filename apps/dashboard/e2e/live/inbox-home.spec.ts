@@ -73,13 +73,14 @@ test("a website booking shows in Calendar, Customers, Inbox and Home, and an own
   try {
     const [resultsCalls, ownerCalls] = [[] as string[], [] as string[]];
     staff.page.on("request", (call) => {
-      if (call.url().includes("/api/v1/home/")) resultsCalls.push(call.url());
+      if (call.url().includes("/api/v1/home/results")) resultsCalls.push(call.url());
       const p = new URL(call.url()).pathname;
       if (p === "/api/v1/wallet" || p === "/api/v1/connections") ownerCalls.push(p);
     });
     await staff.page.goto("/");
     await expect(staff.page.getByRole("heading", { name: "Next appointments" })).toBeVisible();
-    await expectGone(region(staff.page, "Revenue this week"), tid(staff.page, "tile-leads"));
+    await expect(tid(staff.page, "briefing-new_leads")).toHaveText(/^\d+ new leads?\.$/);
+    await expectGone(region(staff.page, "Revenue this week"), tid(staff.page, "tile-leads"), tid(staff.page, "briefing-approvals"));
     await staff.page.goto(threadUrl);
     const staffPane = staff.page.getByRole("article");
     await fillAndClick(staffPane, { [`Reply to ${name}`]: `Hello from the front desk (${tag}).` }, "Save draft");
@@ -115,6 +116,9 @@ test("a website booking shows in Calendar, Customers, Inbox and Home, and an own
     bookings: before.bookings + 1, websiteBookings: before.websiteBookings + 1,
   });
   await expect(tid(page, "results-ranges")).toContainText("This week: ");
+  // The same briefing as at the start of this test: the real API kept when it was opened (H-10).
+  await expect(tid(page, "briefing-new_leads")).toHaveText(/^\d+ new leads?\.$/);
+  expect(await page.evaluate(async () => (await (await fetch("/api/v1/home/briefing?zone=UTC")).json()).opened)).toBe(true);
   await shot(page, "23-home-results", info.project.name, LIVE_PREFIX);
 });
 

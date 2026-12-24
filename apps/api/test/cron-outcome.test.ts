@@ -21,6 +21,9 @@ describe("runFailure", () => {
     ["connections", { disconnected: 0, swept: 0, checked: 2, failed: 2, succeeded: 0 },
       { disconnected: 1, swept: 0, checked: 2, failed: 1, succeeded: 2 },
       { disconnected: 0, swept: 0, checked: 0, failed: 0, succeeded: 0 }],
+    ["approval-alerts", { tenants: 3, sent: 0, gone: 0, refused: 1, unknown: 1, errors: 1 },
+      { tenants: 3, sent: 1, gone: 0, refused: 1, unknown: 0, errors: 1 },
+      { tenants: 0, sent: 0, gone: 0, refused: 0, unknown: 0, errors: 0 }],
   ])("%s: only-failures alerts; success or idle does not", (job, allFailed, someOk, noWork) => {
     expect([runFailure(job, allFailed), runFailure(job, someOk), runFailure(job, noWork)])
       .toEqual([expect.stringMatching(/failed/), null, null]);

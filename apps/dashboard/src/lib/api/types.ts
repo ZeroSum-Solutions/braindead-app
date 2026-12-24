@@ -83,6 +83,8 @@ export interface ZsApi {
   approveReply(replyId: string, o: WriteOptions, destination?: string | null): Promise<C.ReplyRecord>;
   discardReply(replyId: string, o: WriteOptions): Promise<C.ReplyRecord>;
   getResults(q: HomeResultsQuery, o?: ReadOptions): Promise<C.HomeResults>;
+  getBriefing(zone: string, o?: ReadOptions): Promise<C.HomeBriefing>;
+  openBriefing(i: { asOf: string }, o: WriteOptions): Promise<C.OpenBriefingOutput["result"]>;
   getFollowUpStatus(o?: ReadOptions): Promise<C.FollowUpStatus>;
   updateFollowUpSettings(i: C.UpdateFollowUpSettingsRequest, o: WriteOptions): Promise<C.FollowUpStatus>;
   killFollowUp(i: C.KillFollowUpRequest, o: WriteOptions): Promise<C.FollowUpStatus>;

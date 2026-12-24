@@ -244,6 +244,8 @@ export function createHttpClient(config: HttpClientConfig): HttpApi {
     approveReply: (id, o, dest) => actRes(`${INBOX}/replies/${enc(id)}/approve`, dest ? { destination: dest } : {}, C.replyOutputSchema, o),
     discardReply: (id, o) => actRes(`${INBOX}/replies/${enc(id)}/discard`, {}, C.replyOutputSchema, o),
     getResults: (q, o) => get("/v1/home/results", C.homeResultsSchema, o, { ...q }),
+    getBriefing: (zone, o) => get("/v1/home/briefing", C.homeBriefingSchema, o, { zone }),
+    openBriefing: (i, o) => actRes("/v1/home/briefing/open", i, C.openBriefingOutputSchema, o),
     listTranscriptions: l("/v1/transcriptions", C.transcriptionListSchema),
     getTranscription: byId("/v1/transcriptions/", C.transcriptionDetailSchema),
     listIntakeJobs: l(DOC, C.intakeJobListSchema),

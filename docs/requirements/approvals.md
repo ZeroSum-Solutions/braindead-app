@@ -440,6 +440,9 @@ recently observed first, each with `fresh`. Same permission as F-2.
 - A-18: `packages/core/test/alert-devices.test.ts` under the runtime role (on, off, on again, another member on the same
   phone, the limit, staff, tenant B, a removed member, refused addresses and keys, nothing secret in the stored action) and
   `apps/api/test/alerts.test.ts` over HTTP, also with no key set.
+- A-19: `packages/core/test/alert-worker.test.ts` with a fake push service that checks the signature and decrypts as a browser
+  does (the RFC 8291 example, one alert only, grouping, three workers at once, refusals, unknown outcomes, a dropped phone, who
+  gets none, nothing private in the message) and `apps/api/test/approval-alerts.test.ts` for the cron.
 - `packages/core/test/sources.test.ts`: observe, monotonic replays, freshness edges, subject
   ownership, permission per subject, `requireFresh`, lock order that differs from clock order.
 - API and MCP tests cover the routes and tools.

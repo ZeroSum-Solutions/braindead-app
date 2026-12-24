@@ -16,7 +16,7 @@ const DENY = ("healthz v1/admin/users v1/crm v1/crm/.. v2/crm/deals v1/me/x v1/a
   "v1/enrichment/.. v1/contact/c-1/enrichment v1/setup/.. v2/setup v1/billing/invoices " +
   "v1/exports v1/exports/x-1 v1/exports/x-1/files v1/exports/x-1/files/contacts/all v1/exports/x-1/rows/contacts " +
   "v1/exports/x-1/files/contacts.csv").split(" ");
-const GETS = ("v1/me v1/members v1/approvals v1/approvals/a-1 v1/sources v1/inbox/threads v1/inbox/threads/c_x v1/home/results " +
+const GETS = ("v1/me v1/members v1/approvals v1/approvals/a-1 v1/sources v1/inbox/threads v1/inbox/threads/c_x v1/home/results v1/home/briefing " +
   "v1/agents/followup v1/agents/followup/runs v1/agents/followup/runs/r-1 v1/sites v1/sites/s-1/releases v1/transcriptions " +
   "v1/transcriptions/j-1 v1/document-intake/jobs v1/document-intake/jobs/j-1 v1/calendar/connections v1/business " +
   "v1/contacts/c-1/enrichment v1/enrichment/proposals v1/enrichment/requests/r-1 v1/billing/plan v1/wallet v1/actions " +
@@ -24,7 +24,7 @@ const GETS = ("v1/me v1/members v1/approvals v1/approvals/a-1 v1/sources v1/inbo
 const POSTS = ("v1/approvals/a-1/approve v1/billing/portal v1/billing/plan/checkout v1/approvals v1/sources " +
   "v1/enrichment/requests v1/contacts/c-1/enrichment/block v1/agents/followup/kill v1/agents/followup/runs " +
   "v1/setup/apply v1/setup/booking-pages/p-1/published v1/browser/kill v1/browser/resume v1/browser/targets v1/browser/runs " +
-  "v1/exports").split(" ");
+  "v1/exports v1/home/briefing/open").split(" ");
 const signedIn = async (options?: Parameters<typeof createLiveHarness>[0]) => {
   const { harness, jar } = await signedInOwner(options);
   return { harness, jar, go: (m: string, p: string, body?: unknown, h: Record<string, string> = {}, setup = harness.setup) =>
