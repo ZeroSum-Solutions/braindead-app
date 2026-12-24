@@ -17,20 +17,23 @@ export interface SupabaseSessionCheckOptions {
   readonly fetch?: typeof fetch; readonly cacheSeconds?: number; readonly timeoutMs?: number; readonly maxCacheEntries?: number;
 }
 export const DEFAULT_SESSION_CACHE_SECONDS = 5, MAX_SESSION_CACHE_SECONDS = 30;
+// The session check reads the first three only. An odd value in another field must not close every route, so it
+// becomes the one that gives nothing: no email, not confirmed, anonymous, no tenant.
 const userSchema = z.object({
   id: z.string(), banned_until: z.string().nullish(), deleted_at: z.string().nullish(),
-  email: z.string().nullish(), email_confirmed_at: z.string().nullish(), is_anonymous: z.boolean().nullish(),
-  app_metadata: z.record(z.string(), z.unknown()).nullish(),
+  email: z.string().nullish().catch(null), email_confirmed_at: z.string().nullish().catch(null),
+  is_anonymous: z.boolean().nullish().catch(true), app_metadata: z.record(z.string(), z.unknown()).nullish().catch(null),
 });
 export type LiveUser = z.infer<typeof userSchema>;
+const userUrl = (supabaseUrl: string) => new URL("/auth/v1/user", supabaseUrl).href;
 /** Asks Supabase Auth for the token's user. Null: the session has ended, or the user is banned or deleted. */
 export async function readLiveUser(
   opts: Pick<SupabaseSessionCheckOptions, "supabaseUrl" | "anonKey" | "clock" | "fetch" | "timeoutMs">, token: string, signal?: AbortSignal,
 ): Promise<LiveUser | null> {
-  const timeout = AbortSignal.timeout(opts.timeoutMs ?? 5_000);
+  const timeout = AbortSignal.timeout(opts.timeoutMs ?? 5_000), url = userUrl(opts.supabaseUrl);
   let res: Response;
   try {
-    res = await (opts.fetch ?? fetch)(new URL("/auth/v1/user", opts.supabaseUrl).href, {
+    res = await (opts.fetch ?? fetch)(url, {
       headers: { Authorization: `Bearer ${token}`, apikey: opts.anonKey, Accept: "application/json" },
       redirect: "error", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
@@ -48,6 +51,7 @@ export function createSupabaseSessionCheck(opts: SupabaseSessionCheckOptions): S
   const cacheSeconds = opts.cacheSeconds ?? DEFAULT_SESSION_CACHE_SECONDS;
   if (!Number.isInteger(cacheSeconds) || cacheSeconds < 0 || cacheSeconds > MAX_SESSION_CACHE_SECONDS)
     throw new Error(`Session cache must be 0 to ${MAX_SESSION_CACHE_SECONDS} whole seconds`);
+  userUrl(opts.supabaseUrl); // A bad URL stops the start, not every request.
   const maxEntries = opts.maxCacheEntries ?? 10_000, live = new Map<string, number>(), now = () => opts.clock.now().getTime();
   const ask = async (input: SessionCheckInput) => (await readLiveUser(opts, input.token))?.id === input.actorId;
   return {

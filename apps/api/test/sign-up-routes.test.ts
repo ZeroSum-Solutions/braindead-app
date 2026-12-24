@@ -1,13 +1,14 @@
 // The public sign-up routes (sign-up.md SU-1, SU-8, SU-9) over the real worker, a fake Auth API and the runtime role.
 import { randomUUID } from "node:crypto";
 import { SignJWT } from "jose";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SIGN_UP_COMPLETE_PATH, SIGN_UP_START_PATH, memberListSchema } from "@zs/contracts";
 import { createHttpSignUpPort, createSupabaseSessionCheck, readLiveUser, type SignUpPort } from "@zs/core";
 import { asService } from "@zs/db";
 import { createApp, createHs256Verifier } from "../src/app.js";
 import { parseServerEnv } from "../src/config.js";
 import { mailboxOf, SIGN_UP_LIMITS } from "../src/public/sign-up.js";
+import { createServer } from "../src/server.js";
 import { signUpInternalRoutes } from "../src/sign-up/internal.js";
 import { createSignUpWorker, signUpTenantKey } from "../src/sign-up/worker.js";
 import { createSupabaseAuthAdmin } from "../src/supabase-auth-admin.js";
@@ -25,7 +26,7 @@ const sql = <T extends object>(text: string, params: unknown[] = []) =>
   asService(getDb().servicePool, async (tx) => (await tx.query<T>(text, params)).rows);
 
 type Session = Partial<{ email: string | null; email_confirmed_at: string | null; is_anonymous: boolean; banned_until: string;
-  deleted_at: string; id: string; status: number }>;
+  deleted_at: string; id: string; status: number; app_metadata: Record<string, unknown> }>;
 const DAY = 24 * 60 * 60_000;
 let days = 0;
 /** The API and the worker as two apps, joined only by the signed port and by one fake Auth API. Every stack has days of its
@@ -49,12 +50,13 @@ function stack(options: { port?: Partial<SignUpPort>; day?: number } = {}) {
     const user = gotrue.users.get(held.userId) as FakeUser;
     return Response.json({ email_confirmed_at: NOW, is_anonymous: false, ...user, ...held.is }, { status: held.is.status ?? 200 });
   }) as never;
+  const reports: unknown[] = [];
   const verifier = createHs256Verifier(SECRET, { clock }), supabase = { supabaseUrl: "https://auth.example", anonKey: ANON, clock, fetch: authApi };
   const app = createApp({
     verifier, sessionCheck: createSupabaseSessionCheck({ ...supabase, cacheSeconds: 0 }), clock, db, generateId: randomUUID,
     config: { allowedOrigins: [] }, onError: (e) => { errors.push(e); },
     signUp: { secrets: { current: SIGN_IN_LIMITER_SECRET }, port, identity: verifier,
-      readUser: (token, signal) => readLiveUser(supabase, token, signal) },
+      readUser: (token, signal) => readLiveUser(supabase, token, signal), report: (event) => { reports.push(event); } },
   });
   /** What following the emailed link gives: a session whose token repeats the user's tenant claim, if there is one. */
   const signIn = async (userId: string, is: Session = {}, claims: Record<string, unknown> = {}) => {
@@ -78,7 +80,7 @@ function stack(options: { port?: Partial<SignUpPort>; day?: number } = {}) {
     expect((await complete(await signIn(userId))).body).toEqual({ outcome: "created" });
     return { email, userId, tenantId: tenantIdForKey(signUpTenantKey(userId)), token: await signIn(userId) };
   };
-  return { day, app, gotrue, errors, asked, start, complete, signIn, signUp, userOf, sessions, wait: (ms: number) => { at += ms; } };
+  return { day, clock, app, gotrue, errors, reports, worker, authApi, asked, start, complete, signIn, signUp, userOf, sessions, wait: (ms: number) => { at += ms; } };
 }
 
 describe("environment (SU-1)", () => {
@@ -101,6 +103,29 @@ describe("environment (SU-1)", () => {
       [{ SIGN_UP_WORKER_URL: "http://worker.example" }, /SIGN_UP_WORKER_URL.*https/], [{ SIGN_UP_WORKER_URL: `${WORKER}/x` }, /origin/],
       [{ SESSION_CHECK: "local-stub" }, /SESSION_CHECK=supabase/],
     ], secrets);
+  });
+
+  it("reaches the worker and Supabase Auth with the settings of the real server", async () => {
+    const s = stack(), url = new URL(getDb().url), email = newEmail(), warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    url.username = "zs_runtime";
+    let workerUp = true;
+    vi.stubGlobal("fetch", async (to: string, init: RequestInit) => {
+      const { origin } = new URL(to);
+      if (origin === WORKER) return workerUp ? s.worker.request(to, init) : new Response(null, { status: 404 });
+      if (origin === "https://abcd.supabase.co") return (s.authApi as typeof fetch)(to, init);
+      throw new Error(`unexpected call to ${origin}`);
+    });
+    const { app, pool } = await createServer(parseServerEnv({ ...ENV, ...ON, DATABASE_URL: url.href, JWT_SECRET: SECRET }), s.clock);
+    onTestFinished(async () => { vi.unstubAllGlobals(); warned.mockRestore(); await pool.end(); });
+    const start = () => call(app, "POST", SIGN_UP_START_PATH, { headers: dashboard, body: { address: nextIp(), email } });
+    expect((await start()).status).toBe(204);
+    const token = await s.signIn(s.userOf(email)!);
+    expect((await call(app, "POST", SIGN_UP_COMPLETE_PATH, { token })).body).toEqual({ outcome: "created" });
+    expect((await call(app, "GET", "/v1/me", { token })).status).toBe(401);
+    expect(warned).not.toHaveBeenCalled();
+    workerUp = false;
+    expect((await start()).status).toBe(503);
+    expect(warned.mock.calls).toEqual([["Sign-up worker gave no answer", { operation: "start", reason: "status" }]]);
   });
 
   it("has no route when off", async () => {
@@ -132,6 +157,14 @@ describe("start (SU-4, SU-8, SU-9)", () => {
     expect([s.gotrue.users.size, s.asked.length, (await call(s.app, "GET", SIGN_UP_START_PATH, { headers: dashboard })).status]).toEqual([2, 4, 404]);
   });
 
+  it("has the limits of the contract", () => {
+    const HOUR = 60 * 60_000;
+    expect(SIGN_UP_LIMITS).toEqual({
+      email: { limit: 3, windowMs: HOUR }, address: { limit: 5, windowMs: HOUR }, global: { limit: 20, windowMs: HOUR },
+      user: { limit: 10, windowMs: DAY }, tenants: { limit: 100, windowMs: DAY },
+    });
+  });
+
   it("limits each mailbox, each client address and everyone together, across instances, before the worker is asked", async () => {
     const one = stack(), two = stack({ day: one.day }), name = `ada${randomUUID().slice(0, 6)}`;
     const mailbox = [`${name}@gmail.com`, `${name.split("").join(".")}+a@gmail.com`, `${name}+b@googlemail.com`];
@@ -150,6 +183,11 @@ describe("start (SU-4, SU-8, SU-9)", () => {
     const same = [];
     for (let i = 0; i <= SIGN_UP_LIMITS.address.limit; i += 1) same.push((await own.start(newEmail(), `2001:db8:7:9::${i + 1}`)).status);
     expect(same).toEqual([...Array(SIGN_UP_LIMITS.address.limit).fill(204), 429]);
+    // A refused request is charged to nobody, not even to the address it named.
+    const spared = newEmail(), counted = async (key: string) =>
+      (await sql<{ count: number }>("SELECT count FROM rate_limit_buckets WHERE key=decode($1,'hex')", [shaHex(key)]))[0]?.count;
+    expect((await own.start(spared, "2001:db8:7:9::99")).status).toBe(429);
+    expect([await counted(`sign-up-email:${mailboxOf(spared)}`), await counted("sign-up-global")]).toEqual([undefined, SIGN_UP_LIMITS.address.limit]);
     expect((await own.start(newEmail(), "2001:db8:7:a::1")).status).toBe(204);
     // One shared bucket for whatever is not an IP address, so a dashboard that knows no address cannot skip the limit.
     const unknown = [];
@@ -173,6 +211,11 @@ describe("start (SU-4, SU-8, SU-9)", () => {
     expect([res.headers.get("retry-after"), res.headers.get("cache-control"), JSON.stringify(res.body).includes(email)]).toEqual(["1", "no-store", false]);
     s.gotrue.failAll(null);
     expect((await s.start(email)).status).toBe(204);
+    // The caller learns nothing more, so the log has to name the step and the reason, and no person.
+    const person = await s.signIn(s.userOf(email)!);
+    s.gotrue.failAll(503);
+    expect((await s.complete(person)).status).toBe(503);
+    expect(s.reports).toEqual([{ operation: "start", reason: "status" }, { operation: "complete", reason: "status" }]);
   });
 });
 
@@ -210,8 +253,8 @@ describe("complete (SU-5, SU-8, SU-9)", () => {
     expectErr(await s.complete(await s.signIn(userId, { status: 500 })), 503, "Unavailable");
     expect([(await call(s.app, "POST", SIGN_UP_COMPLETE_PATH)).status, s.asked, await sql("SELECT 1 FROM tenants WHERE tenant_id=ANY($1)",
       [[userId, other].map((id) => tenantIdForKey(signUpTenantKey(id)))])]).toEqual([401, [], []]);
-    // A body names nobody: the token's user is the one who gets the tenant.
-    const good = await call(s.app, "POST", SIGN_UP_COMPLETE_PATH, { token: await s.signIn(userId), body: { userId: other, email: "x@y.example" } });
+    // A body names nobody: the token's user is the one who gets the tenant. An empty claim is no claim.
+    const good = await call(s.app, "POST", SIGN_UP_COMPLETE_PATH, { token: await s.signIn(userId, { app_metadata: { tenant_id: null } }), body: { userId: other, email: "x@y.example" } });
     expect([good.body, s.gotrue.claimOf(other), s.gotrue.claimOf(userId)])
       .toEqual([{ outcome: "created" }, undefined, tenantIdForKey(signUpTenantKey(userId))]);
   });

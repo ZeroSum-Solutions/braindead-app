@@ -1,6 +1,6 @@
 // Public sign-up routes (sign-up.md SU-8, SU-9): who is asking, how often, and nothing else. The worker does the work.
-import { memberEmailSchema, signUpStartBodySchema, ValidationFailed, type SignUpOutcome } from "@zs/contracts";
-import { tryConnector, type EdgeDependencies, type LiveUser, type SignUpPort } from "@zs/core";
+import { memberEmailSchema, signUpStartBodySchema, ValidationFailed, type SignUpOperation, type SignUpOutcome } from "@zs/contracts";
+import { ConnectorUnavailable, tryConnector, type EdgeDependencies, type LiveUser, type SignUpPort } from "@zs/core";
 import { Hono } from "hono";
 import type { AppEnv } from "../app.js";
 import { Unauthenticated, type IdentityVerifier } from "../auth.js";
@@ -11,7 +11,7 @@ import type { Charge, RateLimiter } from "./limiter.js";
 
 export const SIGN_UP_PREFIX = "/public/v1/sign-up";
 const HOUR = 60 * 60_000;
-/** SU-8. `global` is part of the project's hourly email allowance, which sign-in links also use. */
+/** SU-8. Fixed windows: twice a limit can fall in one hour, so the project's hourly email limit needs room for 2 x `global`. */
 export const SIGN_UP_LIMITS = Object.freeze({
   email: { limit: 3, windowMs: HOUR }, address: { limit: 5, windowMs: HOUR }, global: { limit: 20, windowMs: HOUR },
   user: { limit: 10, windowMs: 24 * HOUR }, tenants: { limit: 100, windowMs: 24 * HOUR },
@@ -22,6 +22,8 @@ export interface SignUpApiConfig {
   readonly port: SignUpPort; readonly identity: IdentityVerifier;
   readonly readUser: (token: string, signal: AbortSignal) => Promise<LiveUser | null>;
   readonly limiter?: RateLimiter;
+  /** Why the worker gave no answer (SU-10). The caller gets a bare 503 for all of them. */
+  readonly report?: (event: { readonly operation: SignUpOperation; readonly reason: ConnectorUnavailable["detail"] }) => void;
 }
 
 const GMAIL: ReadonlySet<string> = new Set(["gmail.com", "googlemail.com"]);
@@ -41,7 +43,11 @@ const startCharges = (address: string, email: string): Charge[] => {
 };
 
 export function signUpRoutes(edge: EdgeDependencies, config: SignUpApiConfig & { readonly limiter: RateLimiter }) {
-  const { port, identity, readUser, limiter } = config, fromDashboard = sharedBearer(config.secrets);
+  const { port, identity, readUser, limiter, report } = config, fromDashboard = sharedBearer(config.secrets);
+  const ask = <T>(operation: SignUpOperation, work: Promise<T>): Promise<T> => tryConnector(work.catch((error: unknown) => {
+    if (error instanceof ConnectorUnavailable) report?.({ operation, reason: error.detail });
+    throw error;
+  }));
   return new Hono<AppEnv>().use("*", noStore).use("*", limitBody(2048, NO_STORE))
     .post("/start", async (c) => {
       if (!fromDashboard(c)) throw new Unauthenticated("Invalid credentials");
@@ -49,7 +55,7 @@ export function signUpRoutes(edge: EdgeDependencies, config: SignUpApiConfig & {
       if (!body.success) throw new ValidationFailed("Invalid sign-up request");
       const { address, email } = body.data;
       await admitLimit(limiter, edge, c, startCharges(address, email));
-      await tryConnector(port.start({ email }, c.var.signal));
+      await ask("start", port.start({ email }, c.var.signal));
       return c.body(null, 204);
     })
     .post("/complete", async (c) => {
@@ -62,11 +68,11 @@ export function signUpRoutes(edge: EdgeDependencies, config: SignUpApiConfig & {
       const answer = (outcome: SignUpOutcome) => c.json({ outcome }, 200);
       if (user.app_metadata?.tenant_id != null) return answer("exists");
       const email = memberEmailSchema.safeParse(user.email);
-      if (!email.success) throw new ValidationFailed("This account's email address cannot own a workspace");
+      if (!email.success) throw new ValidationFailed("Unusable account email");
       await admitLimit(limiter, edge, c, [
         { key: `sign-up-user:${userId}`, rule: SIGN_UP_LIMITS.user },
         { key: "sign-up-tenants", rule: SIGN_UP_LIMITS.tenants },
       ]);
-      return answer((await tryConnector(port.complete({ userId, email: email.data }, c.var.signal))).outcome);
+      return answer((await ask("complete", port.complete({ userId, email: email.data }, c.var.signal))).outcome);
     });
 }

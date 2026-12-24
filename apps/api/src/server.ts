@@ -68,6 +68,7 @@ export async function createServer(
       secrets: signUp.dashboardSecrets, identity: verifier, ...shared,
       port: createHttpSignUpPort({ workerUrl: signUp.workerUrl, env: signUp.env, secrets: { current: signUp.internalSecret }, clock }),
       readUser: (token, signal) => readLiveUser({ ...signUp.auth, clock }, token, signal),
+      report: (event) => warn("Sign-up worker gave no answer", event),
     } }),
     ...(env.resendWebhook === null ? {} : { resendWebhook: {
       secrets: env.resendWebhook.secrets,
