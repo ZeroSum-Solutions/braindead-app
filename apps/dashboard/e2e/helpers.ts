@@ -27,10 +27,10 @@ export const expectNoSample = (s: Scope) => expect(tid(s, "sample-badge")).toHav
 export const expectStatus = (s: Scope, text: Text) => expect(statusText(s, text)).toBeVisible();
 export const expectAlert = (s: Scope, text: Text, contain = false) =>
   contain ? expect(s.getByRole("alert")).toContainText(text) : expect(s.getByRole("alert")).toHaveText(text);
-/** This tab was opened for someone who is not signed in any more: it shows and holds nothing. */
 /** Another tab signs in to another company, and this one is pressed before a request can tell it so. */
 export const pressAfterOtherSignIn = (button: Locator) =>
   button.evaluate((el: HTMLElement) => { window.__zsDemo!.signInElsewhere(); el.click(); });
+/** This tab was opened for someone who is not signed in any more: it shows and holds nothing. */
 export const expectStoppedTab = async (p: Page) => {
   await expect(h1(p, "This tab has stopped")).toBeVisible();
   await expect(tid(p, "switched")).toContainText("If you had just saved something here, sign in as before and check that it went through.");

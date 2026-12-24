@@ -78,9 +78,8 @@ export async function lookupSession(auth: AuthContext): Promise<SessionLookup> {
     : error && isAuthRetryableFetchError(error) ? { status: "unavailable" } : { status: "signed_out" };
 }
 
-/** Whom the API will act for with this token. The API verifies the token; this only compares it with what the tab says. */
 /** Refuses a tab that was opened for another person or company than the one signed in now. The same person without a
- *  company any more passes: the API says what that means. */
+ *  company any more passes: the API says what that means. The API verifies the token; this only compares it with the header. */
 export function refuseOtherTab(req: Request, auth: AuthContext, accessToken: string): Response | null {
   const openedFor = req.headers.get(OPENED_FOR_HEADER);
   if (openedFor === null) return null;
