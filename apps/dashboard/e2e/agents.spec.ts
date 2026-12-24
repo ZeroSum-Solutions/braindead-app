@@ -68,7 +68,7 @@ test("shows what agents and website tasks spent together, and stops at the compa
   await clickBtn(reviews, "Suggest wording");
   await expectAlert(reviews, "Your agents and website tasks together reached the company's daily limit. Try again later.");
   // What one card spends moves the other card too.
-  const tasks = region(page, "Website tasks"), limit = "Your agents and website tasks together used the company's daily limit. They run again as that cost drops.";
+  const tasks = region(page, "Website tasks"), limit = "Your agents and website tasks together leave too little of the company's daily limit for a website task. It can run again as that cost drops. If it still can't after a day, your plan's limit is too small for it.";
   await expectTids(tasks, { "browser-state": "Limit reached", "browser-blocked": limit });
   await others(1_000_000 - 2 * 87);
   await expect(tid(tasks, "browser-state")).toHaveText("Ready");

@@ -440,9 +440,9 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
   clock is read. A caller that writes the settings row first (G-19's suggestion) takes the first two
   locks before that write. Settling a call takes none of the first three.
 - After the call: the reported usage replaces the worst case. A failed, aborted or timed-out call,
-  one with no usable usage, one whose worker died and one whose run was closed meanwhile keep the
-  worst case for the whole window, because the provider may still bill them. Every retry is a new
-  call with its own reservation.
+  one with no usable usage (a count below zero or above 10,000,000 tokens is not usable), one whose
+  worker died and one whose run was closed meanwhile keep the worst case for the whole window, because
+  the provider may still bill them. Every retry is a new call with its own reservation.
 - A call never costs more than it reserved, unless the provider reports a higher bill. That call
   settles at the whole bill, never cut to the reservation: the total then includes the excess, the
   next reservation counts it, and the server reports an error, because a price or the size rule is

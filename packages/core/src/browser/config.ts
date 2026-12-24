@@ -1,5 +1,5 @@
 // Browser task configuration (injected, no process.env) and Vault/static credential resolvers (BT-8).
-import { ValidationFailed } from "@zs/contracts";
+import { BROWSER_LIMITS, ValidationFailed } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { PROVIDER_FRAMING_TOKENS, priceUsage, type ModelPrices } from "../agents/cost.js";
 import { asObj, qFirst, tryJson } from "../common.js";
@@ -17,6 +17,14 @@ export function browserConfig(
   const largest = { inputTokens: input.stepMaxRequestBytes + PROVIDER_FRAMING_TOKENS, outputTokens: input.stepMaxOutputTokens };
   const cfg: BrowserConfig = { currency: "usd", leaseMs: 120_000, stallGraceMs: 300_000, allowLoopback: false, ...input,
     stepModelReserveMicros: Math.max(...Object.keys(input.modelPrices).map((m) => priceUsage(input.modelPrices, m, largest))) };
+  // A step's event must be able to report the largest usage that the step was allowed.
+  if (largest.inputTokens > BROWSER_LIMITS.maxUsageTokens) throw new ValidationFailed("stepMaxRequestBytes is more than an event can report");
+  if (largest.outputTokens > BROWSER_LIMITS.maxUsageTokens) throw new ValidationFailed("stepMaxOutputTokens is more than an event can report");
+  if (Object.values(input.modelPrices).some((p) => !(p.inputMicrosPerMillionTokens >= 0 && p.outputMicrosPerMillionTokens >= 0)))
+    throw new ValidationFailed("modelPrices must not be negative");
+  // Else a run that names no limit of its own could never pay for one step (BT-9).
+  if (cfg.stepModelReserveMicros > BROWSER_LIMITS.maxCostMicrosPerRunDefault)
+    throw new ValidationFailed("A step may not cost more than a run's default limit");
   for (const [val, min, msg] of [
     [cfg.stepPrice, 1, "stepPrice must be a positive integer"],
     [cfg.stepMaxRequestBytes, 1, "stepMaxRequestBytes must be a positive integer"],

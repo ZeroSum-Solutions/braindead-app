@@ -213,22 +213,24 @@ describe("runs, suggestions and status at the ceiling (G-22)", () => {
   it("keeps the worst case when the usage is unknown, and records a bill above it in full", async () => {
     await w.dueInquiries(3);
     const need = await worst(), base = await total(), errors: unknown[] = [];
-    await match(reporting(withUsage({ inputTokens: -1, outputTokens: 5 }), errors).runScheduled(w.a, uid()), { skipped: 1 });
-    expect([await total(), errors]).toEqual([base + need, []]);
+    // The second count is more than the database can store.
+    const broken = [{ inputTokens: -1, outputTokens: 5 }, { inputTokens: 5, outputTokens: 2 ** 31 }], kept = base + broken.length * need;
+    for (const usage of broken) await match(reporting(withUsage(usage), errors).runScheduled(w.a, uid()), { skipped: 1 });
+    expect([await total(), errors]).toEqual([kept, []]);
     const usage = { inputTokens: 1_000, outputTokens: 4_000_000 }, bill = 3_000_350;
     await match(reporting(withUsage(usage), errors).runScheduled(w.a, uid()), { drafted: 1 });
-    expect(await total()).toBe(base + need + bill);
+    expect(await total()).toBe(kept + bill);
     expect(errors).toEqual([expect.objectContaining({ billedMicros: bill, model: FAKE_MODEL_ID })]);
     expect(errors[0]).toBeInstanceOf(ModelBillOverrun);
-    expect(await reserve(w.a, REV, 1)).toEqual({ status: "company_budget", spent: base + need + bill, capMicros: BUDGET });
+    expect(await reserve(w.a, REV, 1)).toEqual({ status: "company_budget", spent: kept + bill, capMicros: BUDGET });
   });
 
   it("settles at the bill when the answer's text is unusable, and warns when that bill passes 80% of the kind's cap", async () => {
     await w.dueInquiries(1);
-    const errors: unknown[] = [], base = await total(), usage = { prompt_tokens: 1_000, completion_tokens: 12_000_000 };
+    const errors: unknown[] = [], base = await total(), usage = { prompt_tokens: 6_000_000, completion_tokens: 9_000_000 };
     const model = createFollowUpModel(createCerebrasModel({ apiKey: "k",
       fetch: async () => ({ ok: true, status: 200, json: async () => ({ id: "req-1", choices: [], usage }) }) }));
-    const billedMicros = priceUsage(VENDOR_MODEL_PRICES, model.model, { inputTokens: 1_000, outputTokens: 12_000_000 });
+    const billedMicros = priceUsage(VENDOR_MODEL_PRICES, model.model, { inputTokens: 6_000_000, outputTokens: 9_000_000 });
     const warnings = () => w.cnt("outbox", "tenant_id=$1 AND event_type='agent.cost_warning'", [w.a]), before = await warnings();
     const run = await createFollowUpAgent(w.deps(), { model, modelPrices: VENDOR_MODEL_PRICES, maxCandidatesPerRun: 1,
       report: (e) => { errors.push(e.error); } }).runScheduled(w.a, uid());

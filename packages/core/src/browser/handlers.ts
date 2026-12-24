@@ -113,6 +113,8 @@ export const browserHandlers: Readonly<Record<string, ActionHandler>> = Object.f
       if (!found) throw new NotFound();
       if (!found.enabled || !found.attestedBy) throw refuse("target_disabled");
       const blocked = browserBlockReason(settings, false, await blockFigures(tx, binding.tenantId, now, stepModelReserveMicros));
+      // BT-9: a run that cannot pay for one step would only use up one of the day's runs.
+      if (p.maxCostMicros < stepModelReserveMicros && (!blocked || blocked === "company_budget")) throw refuse("cost_cap");
       if (blocked) throw refuse(blocked);
       await tx.query(
         `INSERT INTO browser_runs (tenant_id, id, target_id, task_kind, requested_by, requested_at, params,

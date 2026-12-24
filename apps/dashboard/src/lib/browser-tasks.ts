@@ -30,7 +30,7 @@ export const BROWSER_BLOCKED_WORDS: Record<NonNullable<BrowserStatus["blockedBy"
   tenant_killed: "Website tasks are stopped. An owner can resume them.",
   daily_cap: "Today's limit of runs is used up. It starts again tomorrow.",
   cost_cap: "Today's cost limit is used up. It starts again tomorrow.",
-  company_budget: "Your agents and website tasks together used the company's daily limit. They run again as that cost drops.",
+  company_budget: "Your agents and website tasks together leave too little of the company's daily limit for a website task. It can run again as that cost drops. If it still can't after a day, your plan's limit is too small for it.",
 };
 export const BROWSER_REFUSED_WORDS: Record<string, string> = {
   ...BROWSER_BLOCKED_WORDS,

@@ -82,10 +82,10 @@ describe("demo adapter: website tasks and follow-up agent (BT-3..BT-12, G-2..G-1
       renderData(h(BrowserTasksCard), [[keys.browser, { ...base, ...patch }], [keys.browserRuns, runs],
         [keys.followUp, { companyBudget: { spentMicros: capMicros, capMicros, warning: false } }]], { staff });
     const full = stripHtml(card({ blockedBy: "company_budget" }, false, [halted]));
-    has(full, "Limit reached", "Your agents and website tasks together used the company's daily limit. They run again as that cost drops.",
+    has(full, "Limit reached", "Your agents and website tasks together leave too little of the company's daily limit for a website task. It can run again as that cost drops. If it still can't after a day, your plan's limit is too small for it.",
       "Stopped because your agents and website tasks together reached the company's daily limit.");
     const locked = stripHtml(card({ blockedBy: "company_budget" }, false, [], 0));
-    has(locked, "Your business is read-only until billing is fixed. Open Account, then Plan."); lacks(locked, "They run again");
+    has(locked, "Your business is read-only until billing is fixed. Open Account, then Plan."); lacks(locked, "It can run again");
     has(stripHtml(card()), "It only reads", "Ready", "It can run now.", "Stop website tasks",
       "Save invoices now", "Cascade Dental Supply", "No runs yet");
     const stoppedHtml = card({

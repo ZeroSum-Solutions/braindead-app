@@ -276,14 +276,19 @@ export function createBrowserRunnerService(deps: BrowserRunnerServiceDeps) {
       const closed = row.status === "queued" || row.status === "running" ? await closeRun(tx, row, out, at) : row;
       return (await getBrowserRun(tx, closed.tenant_id, closed.id)) ?? mapRun(closed);
     }),
-    closeStalledRuns: (limit = 100) => deps.service(async (tx) => {
-      const at = now();
-      const rows = await qRows<RunRow>(tx, `SELECT ${RUN_COLUMNS} FROM browser_runs WHERE status='running'
-        AND started_at + make_interval(secs => (deadline_ms + $2) / 1000.0) < $1 ORDER BY started_at, id LIMIT $3 FOR UPDATE SKIP LOCKED`,
-      [at, config.stallGraceMs, limit]);
-      for (const r of rows) await closeRun(tx, r, { status: "stopped", reason: "stalled" }, at);
-      return rows.length;
-    }),
+    /** BT-12: one transaction per run, so that no sweep holds the wallet of one company while it waits for another's. */
+    async closeStalledRuns(limit = 100) {
+      const at = now(), stalled = "status='running' AND started_at + make_interval(secs => (deadline_ms + $2) / 1000.0) < $1";
+      const due = await deps.service((tx) => qRows<{ id: string }>(tx,
+        `SELECT id FROM browser_runs WHERE ${stalled} ORDER BY started_at, id LIMIT $3`, [at, config.stallGraceMs, limit]));
+      let closed = 0;
+      for (const { id } of due) closed += await deps.service(async (tx) => {
+        const r = await qOne<RunRow>(tx, `SELECT ${RUN_COLUMNS} FROM browser_runs WHERE ${stalled} AND id=$3 FOR UPDATE SKIP LOCKED`,
+          [at, config.stallGraceMs, id]);
+        return r ? (await closeRun(tx, r, { status: "stopped", reason: "stalled" }, now()), 1) : 0;
+      });
+      return closed;
+    },
     getRun: (tid: string, runId: string) => deps.service((tx) => getBrowserRun(tx, tid, runId)),
   };
 }

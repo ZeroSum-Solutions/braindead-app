@@ -154,7 +154,9 @@ is held to these rules:
   both as `stepLimits`, so a runner always holds the limits its step was reserved for. It does not send a larger
   request; when it cannot make one fit, it reports the step as `stop` with no tokens used and ends the
   run `cost_cap`. A step's reservation is what those two limits cost at the dearest price in the
-  config, with a token counted as one byte and the framing allowance of `agents.md` G-15.
+  config, with a token counted as one byte and the framing allowance of `agents.md` G-15. The server refuses
+  to start with a negative price, with a limit above the 10,000,000 tokens that an event can report, or when that
+  reservation is more than a run's default `maxCostMicros` (500,000), because such a run could never take a step.
 - An admission reserves that amount against the run's cost cap, the tenant's daily browser cost cap and the
   company budget (`agents.md` G-22), whose lock order it follows: the plan lock (shared), the company budget
   lock, the run row; then the clock and the lease are checked. The budget lock also keeps two steps of one
@@ -163,7 +165,8 @@ is held to these rules:
   `cost_cap`; when only the budget refuses, it is `company_budget`.
 - The claim refuses a run whose first step could not be reserved now, with the same reasons. The status
   (`blockedBy`) and `browser.run.request` (`Conflict`) say `cost_cap` or `company_budget` when that cap or
-  the budget has no room for one step. The company's figures are on the agent status (G-22).
+  the budget has no room for one step. A request whose own `maxCostMicros` is below one step is refused with
+  `cost_cap` too, so it uses none of the day's runs. The company's figures are on the agent status (G-22).
 - A step's event replaces the reservation with the usage it reports. A step that reports no usage, and
   one that never reports (a lost lease, a closed or stalled run), keep the reservation as their cost. A bill
   above the reservation is recorded in full and reported as an error with its tenant and run.
@@ -202,7 +205,8 @@ agents' global switch (`agents.md` G-3), the tenant's browser kill switch
 next step. `browser.kill` (permission `inbox.drafts`) engages it and `browser.resume`
 (`agents`, owners only) clears it, as G-3 does for agents. A CAPTCHA, an MFA prompt or an
 unknown dialog ends the run `needs_owner`; the runner never solves or waits for a solver. A run
-still `running` past its deadline plus a grace is closed `stalled` (as `agents.md` G-16).
+still `running` past its deadline plus a grace is closed `stalled` (as `agents.md` G-16), each run in a
+transaction of its own.
 Browser tasks are off by default (`browser_task_settings.enabled`).
 
 **BT-13. Hand-off to document intake.** `supplier_invoice_download` accepts only PDF files up

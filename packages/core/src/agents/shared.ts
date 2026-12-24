@@ -68,8 +68,10 @@ export const agentCommand = (
   actionType, idempotencyKey: key, payload: payload as ActionCommand["payload"],
   target: { tenantId: tid, type, id }, approvalReference: { tenantId: tid, id: derivedId(tid, key, "approval") },
 });
-export const validUsage = ({ usage: u }: TextModelResult) =>
-  Number.isInteger(u.inputTokens) && u.inputTokens >= 0 && Number.isInteger(u.outputTokens) && u.outputTokens >= 0;
+/** More tokens than any model takes or writes: a count above this is a broken answer, and the database could not store it. */
+const MAX_USAGE_TOKENS = 10_000_000;
+const validCount = (n: number) => Number.isInteger(n) && n >= 0 && n <= MAX_USAGE_TOKENS;
+export const validUsage = ({ usage: u }: TextModelResult) => validCount(u.inputTokens) && validCount(u.outputTokens);
 export async function warnCost(
   dispatch: (c: ActionCommand) => Promise<ActionResult>, tid: string, kind: AgentKind,
   actionType: string, getZone: () => Promise<string>, at: Date, onError: (e: unknown) => void,

@@ -22,6 +22,7 @@ export const BROWSER_LIMITS = Object.freeze({
   maxOrigins: 5, maxPaths: 10, maxStepsDefault: 25, maxStepsMax: 100, deadlineMsDefault: 600_000, deadlineMsMax: 3_600_000,
   maxRunsPerDayDefault: 5, maxCostMicrosPerDayDefault: 5_000_000, maxCostMicrosPerRunDefault: 500_000,
   maxPdfBytes: 20 * 1024 * 1024, maxPdfsPerRun: 50, maxScreenshotBytes: 5 * 1024 * 1024,
+  maxUsageTokens: 10_000_000,
 });
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -138,7 +139,7 @@ export const browserEventInputSchema = obj({
   step: int, action: browserActionSchema, url: z.string().max(2000).optional(), screenshotRef: idSchema.optional(),
   usage: obj({
     lane: z.enum(["personal_data", "no_personal_data"]), model: str(1, 200),
-    inputTokens: intRange(0, 10_000_000), outputTokens: intRange(0, 10_000_000),
+    inputTokens: intRange(0, BROWSER_LIMITS.maxUsageTokens), outputTokens: intRange(0, BROWSER_LIMITS.maxUsageTokens),
   }).optional(),
 });
 export const browserFinishInputSchema = z.discriminatedUnion("outcome", [

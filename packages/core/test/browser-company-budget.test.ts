@@ -1,6 +1,6 @@
 // Browser task steps under the one budget per company (browser-tasks.md BT-9, agents.md G-22).
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { Conflict, TenantDenied, companyDailyBudgetMicros, type AgentKind } from "@zs/contracts";
+import { BROWSER_LIMITS, Conflict, TenantDenied, ValidationFailed, browserEventInputSchema, companyDailyBudgetMicros, type AgentKind } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { FAKE_MODEL_ID, FAKE_MODEL_PRICES, ModelBillOverrun, browserConfig, createSession, setPlanGrant } from "../src/index.js";
 import { companySpent, lockCompanyBudget, reserveModelCall } from "../src/agents/cost.js";
@@ -230,6 +230,13 @@ describe("one ceiling for agents and browser steps (BT-9, G-22)", () => {
     await spend(w.tenantId, BUDGET);
     await match(w.o.getStatus(), { blockedBy: "cost_cap" });
     await expectErr(w.o.requestRun({ targetId: w.targetId, month: "2026-09" }, id), "Conflict", "cost_cap");
+    const run = await env.world({ maxRunsPerDay: 1 }), runs = () => env.one("SELECT count(*)::int AS n FROM browser_runs WHERE tenant_id=$1", [run.tenantId]);
+    // A run that cannot pay for one step is refused, so it uses none of the day's runs.
+    await expectErr(run.requestRun({ maxCostMicros: RESERVE - 1 }), "Conflict", "cost_cap");
+    expect(await runs()).toEqual({ n: 0 });
+    await spend(run.tenantId, BUDGET); await expectErr(run.requestRun({ maxCostMicros: RESERVE - 1 }), "Conflict", "cost_cap");
+    env.clk.add(DAY); await run.requestRun({ maxCostMicros: RESERVE }); expect(await runs()).toEqual({ n: 1 });
+    await expectErr(run.requestRun({ maxCostMicros: RESERVE - 1 }), "Conflict", "daily_cap");
     const day = await env.world({ maxCostMicrosPerDay: 2 * RESERVE - 1 }), { lease } = await started(day);
     await day.runner.control(lease); await day.runner.appendEvent(lease, { action: "open" }); await spend(day.tenantId, BUDGET);
     expect(await day.runner.control(lease)).toEqual({ stop: "cost_cap" });
@@ -249,8 +256,32 @@ describe("one ceiling for agents and browser steps (BT-9, G-22)", () => {
     expect([r.modelRequests, r.sent, await total(w.tenantId)]).toEqual([[], [], 0]);
     const prices = { ...FAKE_MODEL_PRICES, dear: { inputMicrosPerMillionTokens: 1_000_000, outputMicrosPerMillionTokens: 2_000_000 } };
     expect(browserConfig({ stepPrice: 1, modelPrices: prices, ...SMALL_STEP }).stepModelReserveMicros).toBe(257 + 26);
-    for (const bad of [{ stepMaxRequestBytes: 0 }, { stepMaxOutputTokens: 1.5 }, { modelPrices: {} }])
-      expect(() => browserConfig({ stepPrice: 1, modelPrices: prices, ...SMALL_STEP, ...bad })).toThrow();
+    const odd = (price: object) => ({ modelPrices: { ...prices, odd: { ...prices.dear, ...price } } }), most = 10_000_000;
+    const config = (o: object) => browserConfig({ stepPrice: 1, modelPrices: prices, ...SMALL_STEP, ...o });
+    const cheap = (outputMicrosPerMillionTokens: number) => ({ stepMaxOutputTokens: most, stepMaxRequestBytes: most - 256,
+      modelPrices: { cheap: { inputMicrosPerMillionTokens: 0, outputMicrosPerMillionTokens } } });
+    for (const bad of [{ stepMaxRequestBytes: 0 }, { stepMaxOutputTokens: 1.5 }, { modelPrices: {} }, odd({ inputMicrosPerMillionTokens: -1 }),
+      odd({ outputMicrosPerMillionTokens: -1 }), { ...cheap(1), stepMaxOutputTokens: most + 1 }, { ...cheap(1), stepMaxRequestBytes: most - 255 }])
+      expect(() => config(bad), JSON.stringify(bad)).toThrow(ValidationFailed);
+    // An event can report the largest usage of a step that the config allows, and a run's default limit pays for one step.
+    expect(config(cheap(50_000)).stepModelReserveMicros).toBe(BROWSER_LIMITS.maxCostMicrosPerRunDefault);
+    expect(() => config(cheap(50_001))).toThrow(ValidationFailed);
+    browserEventInputSchema.parse({ step: 1, action: "stop", usage: { ...usage(most), inputTokens: most } });
+  });
+
+  it("closes each stalled run on its own, so one company's wallet does not hold up another's", async () => {
+    const [a, b] = [await env.world(), await env.world()];
+    env.clk.add(DAY); await a.runner.closeStalledRuns(); // Runs of the tests before this one.
+    const first = await started(a); env.clk.add(1); const second = await started(b); env.clk.add(DAY); // The sweep takes the oldest first.
+    const wallet = await holdWork(env.service, (tx) => tx.query("SELECT 1 FROM wallets WHERE tenant_id=$1 FOR UPDATE", [b.tenantId]));
+    const sweep = a.runner.closeStalledRuns();
+    try {
+      await waitForLock(env.database.pool, wallet.pid);
+      await match(a.run(first.id), { status: "stopped", stopReason: "stalled" }); await match(a.wallet(), { reserved: 0 });
+      expect(await b.runner.closeStalledRuns()).toBe(0); // The first sweep has the other run.
+    } finally { wallet.release(); }
+    await wallet.done; expect(await sweep).toBe(2);
+    await match(b.run(second.id), { status: "stopped", stopReason: "stalled" }); await match(b.wallet(), { reserved: 0 });
   });
 
   it("does not deadlock with claims, events, closes, grants and agent calls", async () => {
