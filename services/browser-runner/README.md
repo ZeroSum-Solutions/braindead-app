@@ -47,13 +47,19 @@ Do this by hand on the pilot Mac, once. Nothing in this repository does it for y
 The `BrowserExecutor` protocol in `browser_runner/loop.py` is the seam. An implementation:
 
 - gets the claim and a profile directory, and calls `hooks.before_step()` before every step,
-  stopping when it answers a reason (kill, cap or deadline);
+  stopping when it answers a reason (kill, cap, budget or deadline);
+- sends at most one model request per `before_step()`, a retry included, and none larger than the
+  `stepLimits` (`maxRequestBytes`, `maxOutputTokens`) that the `/control` answer carries, because that
+  is what the server reserved for the step (BT-9). `before_step()` returns only the stop reason today, so
+  this slice must pass the limits on. When a request cannot fit, it records a `stop` step whose usage has
+  no tokens, so the step costs nothing, and returns `Outcome("stopped", "cost_cap")`;
 - passes the claim's credentials to Browser Use only as sensitive-data placeholders bound to the
   target's origins, so the model sees placeholders, never values (BT-8);
 - refuses any request outside the target's origins and paths, and any write other than the one
   sign-in POST (BT-5), mirroring `packages/core/src/browser/policy.ts`;
 - sends each step to `hooks.record_step()` with the URL it touched (the server keeps only origin
-  and path), and each PDF to `hooks.save_artifact()`;
+  and path) and the model usage, and each PDF to `hooks.save_artifact()`. A step without usage is
+  charged its whole reservation;
 - returns `Outcome("read_done")` or `Outcome("stopped", <reason>)`. An exception becomes
   `runner_error` with no detail.
 

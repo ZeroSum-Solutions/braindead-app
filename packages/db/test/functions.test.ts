@@ -17,7 +17,7 @@ const ourFunctions = async (tx: Transaction, roles = ["authenticated", "service_
 
 const SP_FNS = new Set(["booking_overrides_valid(jsonb)", "booking_weekly_valid(jsonb)"]);
 const OUR_FNS = [
-  "agent_model_calls_guard()", "agent_runs_guard()", "approvals_transition()", "automation_token_sites_check()",
+  "agent_model_calls_guard()", "agent_runs_guard()", "agent_tasks_guard()", "approvals_transition()", "automation_token_sites_check()",
   "automation_token_sites_creation_only()", "automation_token_usage_grow_only()", "automation_tokens_revoke_only()",
   "booking_cancel_guard()", "booking_contacts_contact_deleted()", "booking_contacts_guard()", "booking_overrides_valid(jsonb)",
   "booking_page_disclosures_append_only()", "booking_pages_disclosure_versioned()", "booking_resources_time_zone_known()",

@@ -68,7 +68,10 @@ export const requestEntrySchema = obj({
   status: intakeStatusSchema, name: z.string(), notes: z.string().nullable(),
   booking: obj({ id: idSchema, resourceId: idSchema, startsAt: bookingInstantSchema, endsAt: bookingInstantSchema }).nullable(),
 });
-export const replyEntrySchema = obj({ type: z.literal("reply"), at: crmInstantSchema, reply: replyRecordSchema });
+/** `addressLocked` (connections.md C-33): this reply can go only to the address its order was placed from. Left out for every other reply. */
+export const replyEntrySchema = obj({
+  type: z.literal("reply"), at: crmInstantSchema, reply: replyRecordSchema, addressLocked: z.literal(true).optional(),
+});
 export const emailEntrySchema = obj({
   type: z.literal("email"), id: idSchema, at: crmInstantSchema, fromAddress: z.string(),
   fromName: z.string().nullable(), subject: z.string().nullable(), contentPending: z.boolean(),

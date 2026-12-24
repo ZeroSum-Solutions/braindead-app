@@ -27,7 +27,7 @@ const rowsOf = async (w: Awaited<ReturnType<typeof env.world>>, id: string) => (
   artifacts: await env.rows("SELECT t::text AS row FROM browser_run_artifacts t WHERE tenant_id=$1", [w.tenantId]),
 });
 
-beforeAll(async () => { env = await openBrowserEnv("2026-10-20T12:00:00.000Z", 1_000, true); });
+beforeAll(async () => { env = await openBrowserEnv(); });
 afterEach(async () => { await env.closeSites(); vi.restoreAllMocks(); });
 afterAll(() => env?.close());
 

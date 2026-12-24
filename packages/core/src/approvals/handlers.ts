@@ -50,6 +50,7 @@ const transition = (
   status: "approved" | "rejected" | "revoked", schema: DecisionParser,
   perm: C.Permission | null, cols: string, actorKey: string, postLockClock: boolean,
   guard: (row: ApprovalRowNonNull, access: Awaited<ReturnType<typeof requireMember>>, actorId: string, now: Date) => void,
+  check?: (tx: Transaction, tId: string, row: ApprovalRowNonNull) => Promise<unknown>,
 ): ActionHandler => ({
   resolveTarget: resolveExisting,
   async handle({ tx, command, binding: { tenantId: t, actorId }, now: initial, clock }) {
@@ -58,18 +59,21 @@ const transition = (
     const row = (await loadApproval(tx, t, p.approvalId, "update"))!;
     const now = postLockClock ? clock() : initial; // A-3: post-lock read counts lock wait toward expiry.
     guard(row, access, actorId, now);
+    await check?.(tx, t, row);
     await tx.query(`UPDATE approvals SET status=$3,${cols} WHERE tenant_id=$1 AND id=$2`,
       [t, p.approvalId, status, actorId, now, p.note ?? null]);
     return result(tx, t, p.approvalId, now, status, actorKey, actorId);
   },
 });
-const decide = (status: "approved" | "rejected", schema: DecisionParser) => transition(
+const decide = (status: "approved" | "rejected", schema: DecisionParser, check?: Parameters<typeof transition>[7]) => transition(
   status, schema, "approve", "decided_by=$4,decided_at=$5,decision_note=$6", "decidedBy", true,
   (row, _a, _u, now) => {
     if (row.status !== "pending") throw new C.Conflict("The approval was already decided", { reason: "approval_not_pending" });
     if (standing(row, now) === "expired") throw new C.Conflict("The approval has expired", { reason: "approval_expired" });
-  });
-export const approveApprovalHandler = decide("approved", C.approveApprovalCommandSchema);
+  }, check);
+export const approveApprovalHandler = decide("approved", C.approveApprovalCommandSchema,
+  // connections.md C-33: an order reply whose customer has another address now is refused before it is marked approved.
+  async (tx, t, row) => { if (row.action_type === SEND_REPLY_ACTION && row.target_type === "inbox_reply") await replySendPayload(tx, t, row.target_id); });
 export const rejectApprovalHandler = decide("rejected", C.rejectApprovalCommandSchema);
 export const revokeApprovalHandler = transition("revoked", C.revokeApprovalCommandSchema, null,
   "revoked_by=$4,revoked_at=$5,revoke_note=$6", "revokedBy", false, (row, access, actorId) => {

@@ -1,19 +1,20 @@
 // M2a owner/staff permission matrix enforced in core under zs_runtime.
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ROLE_PERMISSIONS, TenantDenied, roleCan, type Permission } from "@zs/contracts";
+import { ORDER_REPLY_DRAFT_ACTION, ROLE_PERMISSIONS, TASK_ACTIONS, TenantDenied, roleCan, type Permission } from "@zs/contracts";
 import { ACTION_PERMISSIONS, PAYLOAD_PERMISSION_ACTIONS, type Session } from "../src/edge/session.js";
 import { PUBLIC_REQUEST_ACTION } from "../src/intake/public-request.js";
 import { templateHandlers } from "../src/templates/handlers.js";
 import { templatedKindHandlers } from "../src/templates/send.js";
 import { createPublicSession } from "../src/edge/public-session.js";
 import {
-  AGENT_ACTIONS, agentHandlers, approvalHandlers, bookingCancelHandlers, bookingContactHandlers, bookingHandlers,
+  AGENT_ACTIONS, agentHandlers, agentTaskHandlers, approvalHandlers, bookingCancelHandlers, bookingContactHandlers, bookingHandlers,
   bookingOutcomeHandlers, bookingSelfServiceHandlers, browserHandlers, businessHandlers, calendarHandlers, connectionHandlers,
   createFakeImageWorkflowPort, createImageWorker, createMemorySiteStore, crmHandlers, dealDetailsHandlers, documentIntakeHandlers,
   enrichmentHandlers, generateSealKeyPair, imageHandlers, inboxHandlers, intakeHandlers, memberHandlers, outreachHandlers,
   parseImageConfig, parseSealPublicKey, pendingGrantId, plainSiteCompiler, planHandlers, sealRefreshToken, setupHandlers,
-  signPendingGrant, siteHandlers, sourceHandlers, stageHandlers, stripeConfigSchema, topUpHandlers, type GoogleClient, type StripeClient,
+  signPendingGrant, siteHandlers, sourceHandlers, stageHandlers, stripeConfigSchema, topUpHandlers, type ConnectorPort,
+  type GoogleClient, type ShopifyPort, type StripeClient,
 } from "../src/index.js";
 import { stubPlans } from "./billing/plan-helpers.js";
 import { createTestEnv, dispatchDirect, MONDAY_WEEKLY, mkCmd, rgbaPng, type TestEnv } from "./kit.js";
@@ -24,7 +25,7 @@ const BY_PERM: Record<string, string[]> = {
   calendar: ["booking.create", "booking.cancel", "booking.outcome.set", "booking.contact.link", "booking.contact.unlink"],
   customers: ["crm.contact.create-or-find", "crm.deal.create", "crm.deal.move-stage", "crm.deal.set-details",
     "crm.stage.create", "crm.stage.rename", "crm.stage.reorder", "crm.stage.archive", "crm.stage.restore", "contact.enrichment.block"],
-  "inbox.drafts": ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", "agent.kill", "agent.kind.kill", "browser.kill"],
+  "inbox.drafts": ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", ORDER_REPLY_DRAFT_ACTION, "agent.kill", "agent.kind.kill", "browser.kill"],
   approve: ["inbox.reply.resume", "inbox.reply.rebind", "approval.approve", "approval.reject"],
   intake: ["intake.item.link", "intake.item.reject"],
   members: ["member.invite", "member.change-role", "member.remove"],
@@ -59,7 +60,10 @@ const spec = { kind: "plain", title: "Halden & Rowe" };
 let env: TestEnv, hour = 9, shade = 1, pubSlot = 0, custSlot = 0, startSlot = 0, custRes: string | undefined;
 let t: { tenantId: string; resourceId: string; pipelineId: string; stages: [string, string]; ownerId: string;
   dealId: string; contactId: string; pageId: string; publicResourceId: string; siteId: string; releaseId: string };
-const extra = () => ({ bookingKeys, billing: { stripe, plans: stubPlans() }, calendar: cal, sites, images });
+/** Every lookup answers `not_matched`: the matrix is about who may ask. */
+const connections = { orderReplies: true, connector: {} as ConnectorPort, stateSecrets: { current: "s".repeat(32) }, limiter: { take: async () => ({ ok: true as const }) },
+  shopify: { orderLookup: async () => ({ outcome: "not_matched" as const }) } as unknown as ShopifyPort };
+const extra = () => ({ connections, bookingKeys, billing: { stripe, plans: stubPlans() }, calendar: cal, sites, images });
 const sFor = (actor: string, tid = t.tenantId): Session => env.session(tid, actor, extra());
 const ownerS = () => sFor(t.ownerId);
 const png = () => rgbaPng(shade++ % 250 + 1, 2);
@@ -157,6 +161,7 @@ function operations(s: Session, actorId: string = randomUUID()) {
     }],
     ["inbox.drafts", {
       draftReply: () => s.draftReply({ contactId: t.contactId, body: "Hi" }, k()),
+      draftOrderReply: () => s.draftOrderReply({ contactId: t.contactId, orderNumber: "1001" }, k()),
       discardReply: async () => s.discardReply(await ownDraft(), {}, k()),
       listThreads: () => s.listThreads({}),
       getThread: async () => { await ownDraft(); return s.getThread(`c_${t.contactId}`); },
@@ -256,7 +261,7 @@ afterAll(async () => { await env?.close(); });
 
 describe("permission map and session matrix", () => {
   it("matches every registered action and role definition", () => {
-    const excluded = new Set([PUBLIC_REQUEST_ACTION, ...PAYLOAD_PERMISSION_ACTIONS, ...AGENT_ACTIONS,
+    const excluded = new Set([PUBLIC_REQUEST_ACTION, ...PAYLOAD_PERMISSION_ACTIONS, ...AGENT_ACTIONS, ...TASK_ACTIONS,
       "media.variant.stage", "media.variant.fail", "catalog.intake.result", "catalog.intake.fail",
       "outreach.mailbox.connect", "outreach.mailbox.disconnect", ...Object.keys(bookingSelfServiceHandlers)]);
     const registered = Object.keys({
@@ -264,11 +269,11 @@ describe("permission map and session matrix", () => {
       ...crmHandlers, ...dealDetailsHandlers, ...stageHandlers, ...inboxHandlers, ...intakeHandlers, ...memberHandlers, ...approvalHandlers,
       ...sourceHandlers, ...topUpHandlers, ...planHandlers, ...calendarHandlers, ...connectionHandlers, ...siteHandlers, ...agentHandlers,
       ...templateHandlers, ...templatedKindHandlers, ...browserHandlers, ...businessHandlers, ...imageHandlers, ...enrichmentHandlers,
-      ...outreachHandlers, ...documentIntakeHandlers, ...setupHandlers,
+      ...outreachHandlers, ...documentIntakeHandlers, ...setupHandlers, ...agentTaskHandlers,
     }).filter((a) => !excluded.has(a)).sort();
     expect([...PAYLOAD_PERMISSION_ACTIONS].sort()).toEqual(["approval.request", "approval.revoke", "source.observe"]);
     expect(Object.keys(ACTION_PERMISSIONS).sort()).toEqual(registered);
-    for (const a of [PUBLIC_REQUEST_ACTION, ...Object.keys(bookingSelfServiceHandlers), ...AGENT_ACTIONS])
+    for (const a of [PUBLIC_REQUEST_ACTION, ...Object.keys(bookingSelfServiceHandlers), ...AGENT_ACTIONS, ...TASK_ACTIONS])
       expect(Object.keys(ACTION_PERMISSIONS)).not.toContain(a);
     expect({ ...ACTION_PERMISSIONS }).toEqual(EXPECTED);
     expect(ROLE_PERMISSIONS.staff).toEqual(["calendar", "customers", "inbox.drafts"]);

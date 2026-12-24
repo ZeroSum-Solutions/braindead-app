@@ -5,9 +5,10 @@ import type { WriteOptions } from "../types";
 import * as S from "./shared";
 
 export interface DemoBrowserControls { setGlobalBrowserKill(killed: boolean): void }
-const STEP_PRICE_MICROS = 10, SEEDED_TARGET_ID = "5b7d9f1a-2c4e-4a6b-8d0f-1a2b3c4d5e6f";
+interface BrowserCtx extends S.DemoCtx { companyBudget(now: Date): C.CompanyBudget }
+const STEP_PRICE_MICROS = 10, RUN_STEPS = 5, SEEDED_TARGET_ID = "5b7d9f1a-2c4e-4a6b-8d0f-1a2b3c4d5e6f";
 
-export function createDemoBrowser(ctx: S.DemoCtx) {
+export function createDemoBrowser(ctx: BrowserCtx) {
   const gate = S.createAgentGate<{ enabled: boolean; maxRunsPerDay: number; maxCostMicrosPerDay: number }>(
     ctx, { enabled: true, maxRunsPerDay: 5, maxCostMicrosPerDay: 5_000_000 },
   );
@@ -22,10 +23,11 @@ export function createDemoBrowser(ctx: S.DemoCtx) {
   const since = (now: Date) => [...runs.values()].filter((r) => Date.parse(r.requestedAt) > now.getTime() - S.DAY_MS);
   const costToday = (now: Date) => since(now).reduce((sum, r) => sum + r.costMicros, 0);
   const blockedBy = (now: Date): C.BrowserStatus["blockedBy"] => {
-    const { settings, killed, globalKilled } = gate.get();
+    const { settings, killed, globalKilled } = gate.get(), company = ctx.companyBudget(now);
     return S.firstBlock([
       [globalKilled, "global_killed"], [!settings.enabled, "disabled"], [killed !== null, "tenant_killed"],
-      [since(now).length >= settings.maxRunsPerDay, "daily_cap"], [costToday(now) >= settings.maxCostMicrosPerDay, "cost_cap"],
+      [since(now).length >= settings.maxRunsPerDay, "daily_cap"], [costToday(now) + STEP_PRICE_MICROS > settings.maxCostMicrosPerDay, "cost_cap"],
+      [company.spentMicros + STEP_PRICE_MICROS > company.capMicros, "company_budget"],
     ]);
   };
   const status = (): C.BrowserStatus => {
@@ -63,24 +65,27 @@ export function createDemoBrowser(ctx: S.DemoCtx) {
     requestBrowserRun: (input: Pick<C.RequestBrowserRunRequest, "targetId" | "month">, opts: WriteOptions) => S.runMutation(
       ctx, "browser.run.request", input, opts, C.requestBrowserRunRequestSchema, (req) => {
         const now = ctx.now(), target = targets.get(req.targetId);
-        const reason = blockedBy(now) ?? (!target?.enabled ? "target_disabled" : null);
+        const reason = blockedBy(now) ?? (!target?.enabled ? "target_disabled" : null), company = ctx.companyBudget(now);
         if (reason || !target) throw S.conflict(reason ?? "target_disabled");
         const at = now.toISOString(), id = ctx.newId();
-        const artifacts: C.BrowserArtifact[] = [`${req.month}-001.pdf`, `${req.month}-002.pdf`].map((name) => ({
+        // BT-9: the run stops before the step the company budget has no room for. The files come with the fourth step.
+        const steps = Math.min(RUN_STEPS, Math.floor((company.capMicros - company.spentMicros) / STEP_PRICE_MICROS));
+        const artifacts: C.BrowserArtifact[] = (steps < 4 ? [] : [`${req.month}-001.pdf`, `${req.month}-002.pdf`]).map((name) => ({
           id: ctx.newId(), kind: "invoice_pdf", name, bytes: 48_000, sha256: "0".repeat(64), createdAt: at,
         }));
         const origin = target.allowedOrigins[0] ?? null, path = target.allowedPaths[0] ?? "/";
         const events = ([
           ["sign_in", target.signInPath], ["open", path], ["set_date_filter", path], ["download", path], ["stop", null],
-        ] as const).map(([action, p], i): C.BrowserRunEvent => ({
+        ] as const).slice(0, steps).map(([action, p], i): C.BrowserRunEvent => ({
           seq: i + 1, origin, path: p, action, screenshotRef: null, model: null,
           inputTokens: 0, outputTokens: 0, costMicros: 0, createdAt: at,
         }));
         const run: C.BrowserRun = {
-          id, targetId: req.targetId, taskKind: target.taskKind, status: "completed", stopReason: null,
+          id, targetId: req.targetId, taskKind: target.taskKind,
+          ...(steps < RUN_STEPS ? { status: "stopped", stopReason: "company_budget" } : { status: "completed", stopReason: null }),
           requestedBy: ctx.actor().userId, requestedAt: at, startedAt: at, finishedAt: at, month: req.month,
           maxSteps: req.maxSteps, deadlineMs: req.deadlineMs, maxCostMicros: req.maxCostMicros,
-          steps: events.length, costMicros: events.length * STEP_PRICE_MICROS, attempt: 1, artifactCount: artifacts.length,
+          steps, costMicros: steps * STEP_PRICE_MICROS, attempt: 1, artifactCount: artifacts.length,
         };
         runs.set(id, run); details.set(id, { events, artifacts });
         return S.clone(run);
@@ -94,5 +99,6 @@ export function createDemoBrowser(ctx: S.DemoCtx) {
       return S.clone({ run, ...details.get(id)! });
     },
     setGlobalBrowserKill: (v: boolean) => gate.setGlobal(v),
+    browserSpend: costToday,
   };
 }

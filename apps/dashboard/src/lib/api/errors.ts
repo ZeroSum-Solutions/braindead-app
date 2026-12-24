@@ -50,6 +50,7 @@ const FIELD_MESSAGES: Record<string, string> = {
   email: "Enter an email address like name@example.com.", phone: "Enter a phone number with country code, like +1 212 555 0142.",
   displayName: "Names can be up to 200 characters.",
 };
+export const READ_ONLY_MESSAGE = "Your business is read-only until billing is fixed. Open Account, then Plan.";
 const CONFLICT_MESSAGES: Record<string, string> = {
   overlap: "That time was just taken.",
   slot_unavailable: "That time was just taken.",
@@ -71,6 +72,11 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   no_email: "This customer has no email address yet. Add one in Customers, then approve the reply.",
   destination_changed:
     "The customer's address changed since you opened this reply. Nothing was sent. Check the new address, then approve again.",
+  order_reply_address:
+    "This reply can go only to the address the order was placed from. The customer has a different address now. For a new reply, the order must be looked up again.",
+  store_not_connected: "No store is connected, so we cannot look up orders.",
+  store_needs_reconnect: "Your store needs to be connected again before we can look up orders.",
+  order_access_denied: "Your store does not let us check who placed an order.",
   approved_by_other: "Another owner already approved this reply. They finish sending it, or revoke their approval first.",
   stale_release: "Another version went live since you opened this page.",
   intake_not_in_review: "This price list is no longer waiting for review.",
@@ -91,18 +97,20 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   approval_expired: "This expired before anyone decided it. Look up the company again for fresh details.",
   template_already_applied: "This business already has a setup. It cannot be changed here.",
   plan_price_hold: "Your plan is being checked with our billing provider. Try again later or contact support.",
-  plan_read_only: "Your business is read-only until billing is fixed. Open Account, then Plan.",
+  plan_read_only: READ_ONLY_MESSAGE,
   plan_limit: "Your plan's limit is reached. Choose a bigger plan in Account, then Plan.",
   no_customer: "There is no billing account yet. Choose a plan first.",
   checkout_open: "A checkout is already open. Finish it, or wait an hour and start again.",
   checkout_closed: "That checkout closed. Start a new one.",
   plan_exists: "You already have a plan. Change it in Manage billing.",
+  cost_cap: "This agent's daily limit for the writing service is used up or set to zero.",
+  company_budget: "Your agents and website tasks together reached the company's daily limit. Try again later.",
   billing_provider: "Your plan is billed through Shopify. Manage it from your Shopify admin.",
 };
 
 const SLOT_TAKEN = new Set(["overlap", "slot_unavailable"]);
 const DEAL_CHANGED = new Set(["stale_revision", "concurrent_update"]);
-const REPLY_CONFLICT = new Set(["not_draft", "no_email", "approved_by_other", "destination_changed"]);
+const REPLY_CONFLICT = new Set(["not_draft", "no_email", "approved_by_other", "destination_changed", "order_reply_address"]);
 export const CALENDAR_UNAVAILABLE = "This calendar is not available to your account.";
 
 export const isApiError = (error: unknown, kind?: ApiErrorKind): error is ApiError =>

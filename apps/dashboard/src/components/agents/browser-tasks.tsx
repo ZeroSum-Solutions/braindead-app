@@ -8,12 +8,13 @@ import { DisabledReason } from "@/components/ui/disabled-reason";
 import { EmptyState, ErrorNote, LoadingRows } from "@/components/ui/states";
 import { dollars } from "@/lib/agents";
 import { isApiError } from "@/lib/api";
+import { READ_ONLY_MESSAGE } from "@/lib/api/errors";
 import {
   BROWSER_ACTION_WORDS, BROWSER_BLOCKED_WORDS, BROWSER_REFUSED_WORDS, BROWSER_RUN_STATUS,
   fileSize, monthLabel, recentMonths, stopSentence,
 } from "@/lib/browser-tasks";
 import { plural } from "@/lib/plural";
-import { useBrowserRun, useBrowserRuns, useBrowserStatus, useDisplayZone } from "@/lib/queries";
+import { useBrowserRun, useBrowserRuns, useBrowserStatus, useDisplayZone, useFollowUpStatus } from "@/lib/queries";
 import { MANAGE_AGENTS, useCan } from "@/lib/session";
 import {
   AgentCard, ErrAlert, firstError, KillControls, LIST_CLS, META_CLS, MUTED_CLS, QueryBody,
@@ -45,7 +46,7 @@ function BrowserControls({ status }: { status: BrowserStatus }) {
   const months = useMemo(() => recentMonths(new Date()), []), runnable = status.targets.filter((t) => t.enabled);
   const [targetId, setTargetId] = useState(runnable[0]?.id ?? ""), [month, setMonth] = useState(months[1] ?? months[0]!);
   const chosen = runnable.find((t) => t.id === targetId) ?? runnable[0];
-  const refresh = () => inv(keys.browser, keys.browserRuns), show = (next: BrowserStatus) => qc.setQueryData(keys.browser, next);
+  const refresh = () => inv(keys.browser, keys.browserRuns, keys.followUp), show = (next: BrowserStatus) => qc.setQueryData(keys.browser, next);
   const sw = useKillSwitch({
     kill: (input, req) => api.killBrowser(input, req), resume: (req) => api.resumeBrowser(req), onSettled: refresh,
     onStopped: (next) => { show(next); toast("Website tasks stopped. Nothing runs until an owner resumes them.", "info"); },
@@ -56,13 +57,16 @@ function BrowserControls({ status }: { status: BrowserStatus }) {
     onSuccess: () => toast("Run started. Watch its steps below."),
   });
   const failure = firstError(sw.stop, sw.resume, request), runBlocked = status.blockedBy !== null || !chosen;
+  // A read-only business has no budget at all (G-22), and only fixing its billing helps.
+  const readOnly = useFollowUpStatus().data?.companyBudget?.capMicros === 0 && status.blockedBy === "company_budget";
+  const why = readOnly ? READ_ONLY_MESSAGE : status.blockedBy ? BROWSER_BLOCKED_WORDS[status.blockedBy] : null;
   const refused = request.isError && isApiError(request.error, "conflict") && request.error.reason
     ? BROWSER_REFUSED_WORDS[request.error.reason] ?? null : null;
   return (
     <div className="space-y-4 text-sm text-fg-2">
       {status.killed ? <p data-testid="browser-killed">Stopped on {when(status.killed.at, zone)}.
         {status.killed.note ? <> Note: <q className="break-words">{status.killed.note}</q></> : null}</p> : null}
-      <p data-testid="browser-blocked">{status.blockedBy ? BROWSER_BLOCKED_WORDS[status.blockedBy] : "It can run now."}</p>
+      <p data-testid="browser-blocked">{why ?? "It can run now."}</p>
       <p className={META_CLS} data-testid="browser-usage">
         Today: {plural(status.runsToday, "run", "runs")} of {status.settings.maxRunsPerDay},
         {" "}{dollars(status.costTodayMicros)} of {dollars(status.settings.maxCostMicrosPerDay)}.</p>
@@ -81,7 +85,7 @@ function BrowserControls({ status }: { status: BrowserStatus }) {
           <Button type="submit" variant="secondary" disabled={runBlocked || request.isPending} aria-busy={request.isPending}
             aria-describedby={runBlocked ? "browser-run-reason" : undefined}>Save invoices now</Button>
           {runBlocked ? <DisabledReason id="browser-run-reason">
-            {status.blockedBy ? BROWSER_BLOCKED_WORDS[status.blockedBy] : "Add a website first."}</DisabledReason> : null}
+            {why ?? "Add a website first."}</DisabledReason> : null}
           {refused ? <p className="text-sm text-fg-2" role="alert" data-testid="browser-refused">{refused}</p> : null}
         </form> : null}
       <ErrAlert error={failure && !refused ? failure : null} cls="" />

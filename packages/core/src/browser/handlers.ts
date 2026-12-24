@@ -12,7 +12,7 @@ import { parseOrFail } from "../crm/rows.js";
 import { toJson } from "../edge/dispatch-util.js";
 import { requireMember } from "../members/access.js";
 import { secretPrefix, type BrowserConfig } from "./config.js";
-import { browserBlockReason, browserStatus, dayFigures, getBrowserRun, getTarget, loadSettings } from "./rows.js";
+import { blockFigures, browserBlockReason, browserStatus, getBrowserRun, getTarget, loadSettings } from "./rows.js";
 
 export const BROWSER_SETTINGS_ACTION = "browser.settings.update";
 export const BROWSER_TARGET_SAVE_ACTION = "browser.target.save";
@@ -35,7 +35,7 @@ const switchHandler = (
   kill: boolean, parse: (cmd: Parameters<ActionHandler["handle"]>[0]["command"]) => string | null,
 ): ActionHandler => ({
   resolveTarget: resolveBrowserSettings,
-  async handle({ tx, command, binding, now }) {
+  async handle({ tx, command, binding, now, config }) {
     await requireMember(tx, binding.tenantId, binding.actorId, kill ? "inbox.drafts" : "agents");
     const note = parse(command);
     await tx.query("INSERT INTO browser_task_settings (tenant_id, updated_at) VALUES ($1,$2) ON CONFLICT (tenant_id) DO NOTHING",
@@ -43,7 +43,7 @@ const switchHandler = (
     const cur = (await loadSettings(tx, binding.tenantId, true))!;
     await toggleKill(tx, "browser_task_settings", "tenant_id=$1", [binding.tenantId],
       kill, cur.killed_at !== null, now, binding.actorId, note, true);
-    return { result: toJson(await browserStatus(tx, binding.tenantId, now)) };
+    return { result: toJson(await browserStatus(tx, binding.tenantId, now, browserOf(config).stepModelReserveMicros)) };
   },
 });
 
@@ -62,7 +62,7 @@ export const browserHandlers: Readonly<Record<string, ActionHandler>> = Object.f
              revision=revision+1, updated_at=$5 WHERE tenant_id=$1`
         : "INSERT INTO browser_task_settings (tenant_id, enabled, max_runs_per_day, max_cost_micros_per_day, updated_at)" +
           " VALUES ($1,$2,$3,$4,$5)", [binding.tenantId, p.enabled, p.maxRunsPerDay, p.maxCostMicrosPerDay, now]);
-      return { result: toJson(await browserStatus(tx, binding.tenantId, now)) };
+      return { result: toJson(await browserStatus(tx, binding.tenantId, now, browserOf(config).stepModelReserveMicros)) };
     },
   },
   [BROWSER_TARGET_SAVE_ACTION]: {
@@ -101,18 +101,18 @@ export const browserHandlers: Readonly<Record<string, ActionHandler>> = Object.f
   [BROWSER_RUN_REQUEST_ACTION]: {
     resolveTarget: resolveOfType("browser_run"),
     async handle({ tx, command, binding, now, config }) {
-      browserOf(config);
+      const { stepModelReserveMicros } = browserOf(config);
       await requireMember(tx, binding.tenantId, binding.actorId, "agents");
       const { payload: p, target } = parseOrFail(requestBrowserRunCommandSchema, command);
       const settings = await loadSettings(tx, binding.tenantId, true);
       const globalKilled = await readGlobalKilled(tx, true);
       const refuse = (reason: string) => new Conflict("A browser task cannot start now", { reason });
-      const early = browserBlockReason(settings, globalKilled, { runs: 0, costMicros: 0, reservedMicros: 0 });
+      const early = browserBlockReason(settings, globalKilled);
       if (early) throw refuse(early);
       const found = await getTarget(tx, binding.tenantId, p.targetId);
       if (!found) throw new NotFound();
       if (!found.enabled || !found.attestedBy) throw refuse("target_disabled");
-      const blocked = browserBlockReason(settings, false, await dayFigures(tx, binding.tenantId, now));
+      const blocked = browserBlockReason(settings, false, await blockFigures(tx, binding.tenantId, now, stepModelReserveMicros));
       if (blocked) throw refuse(blocked);
       await tx.query(
         `INSERT INTO browser_runs (tenant_id, id, target_id, task_kind, requested_by, requested_at, params,

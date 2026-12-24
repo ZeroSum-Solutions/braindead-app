@@ -13,21 +13,27 @@ export interface DemoAgentControls {
   setGlobalAgentKill(killed: boolean): void;
   globalAgentKill(): boolean;
   setFollowUpModel(available: boolean): void;
+  /** What the company's other agents spent today, so a demo can reach the shared budget (G-22). */
+  setOtherAgentSpend(micros: number): void;
 }
 interface AgentCtx extends S.DemoCtx {
   contacts: Map<string, C.ContactRecord>; intakeItems: Map<string, C.IntakeItemRecord>;
   replies: Map<string, C.ReplyRecord>; seed: DemoFollowUp;
+  suggestionSpend(now: Date): number;
+  browserSpend(now: Date): number;
 }
 const MAX_CANDIDATES_PER_RUN = 5, COST_PER_DRAFT = 87, COST_CAP = 1_000_000;
 
 export function createDemoAgents(ctx: AgentCtx) {
   const gate = S.createAgentGate(ctx, ctx.seed.settings, ctx.seed.revision, ctx.seed.updatedAt);
-  let modelAvailable = true;
+  let modelAvailable = true, otherSpend = 0;
   const runs = new Map(ctx.seed.runs.map((r) => [r.id, S.clone(r)]));
   const decisions: C.FollowUpDecision[] = S.clone(ctx.seed.decisions);
   const draftsSince = (fromMs: number, cid?: string) => decisions.filter((d) =>
     d.outcome === "drafted" && Date.parse(d.createdAt) > fromMs && (!cid || d.contactId === cid)).length;
   const costSpent = (now: Date) => draftsSince(now.getTime() - S.DAY_MS) * COST_PER_DRAFT;
+  const companyBudget = (now: Date) => S.demoCompanyBudget(
+    costSpent(now) + ctx.suggestionSpend(now) + ctx.browserSpend(now) + otherSpend);
   const blockedBy = (now: Date): C.FollowUpStopReason | null => {
     const { settings, killed, globalKilled } = gate.get();
     return S.firstBlock([
@@ -35,13 +41,14 @@ export function createDemoAgents(ctx: AgentCtx) {
       [S.inQuietHours(settings, now), "quiet_hours"],
       [draftsSince(now.getTime() - S.DAY_MS) >= settings.maxDraftsPerDay, "daily_cap"],
       [costSpent(now) >= COST_CAP, "cost_cap"],
+      [companyBudget(now).spentMicros >= companyBudget(now).capMicros, "company_budget"],
     ]);
   };
   const status = (): C.FollowUpStatus => {
     const now = ctx.now(), reason = blockedBy(now), spent = costSpent(now);
     return {
       ...gate.statusBase(), canDraft: reason === null, blockedBy: reason, costSpentMicros: spent,
-      costCapMicros: COST_CAP, costWarning: spent * 5 >= COST_CAP * 4,
+      costCapMicros: COST_CAP, costWarning: spent * 5 >= COST_CAP * 4, companyBudget: companyBudget(now),
     };
   };
   const candidates = (now: Date) => {
@@ -87,6 +94,8 @@ export function createDemoAgents(ctx: AgentCtx) {
         for (const item of candidates(now)) {
           if (draftsSince(now.getTime() - S.DAY_MS) >= settings.maxDraftsPerDay) { stopReason = "daily_cap"; break; }
           const contact = ctx.contacts.get(item.contactId!), reason = skipReason(contact, now);
+          const company = companyBudget(now);
+          if (!reason && company.spentMicros + COST_PER_DRAFT > company.capMicros) { stopReason = "company_budget"; break; }
           let reply: C.ReplyRecord | null = null;
           if (!reason && contact) {
             const first = (contact.displayName ?? item.submitted.name).split(" ")[0];
@@ -127,5 +136,7 @@ export function createDemoAgents(ctx: AgentCtx) {
     setGlobalAgentKill: (v: boolean) => gate.setGlobal(v),
     globalAgentKill: () => gate.isGlobal(),
     setFollowUpModel(v: boolean) { modelAvailable = v; },
+    setOtherAgentSpend(v: number) { otherSpend = v; },
+    companyBudget,
   };
 }

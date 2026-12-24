@@ -172,7 +172,7 @@ Kept as written before the grill. All nine were resolved in the ZSB-81 grill on 
    `direction.md` and the ZAB brief keep a person on every send, post and spend. The stricter rule
    wins; autonomy is earned per task type at stage 4. D-5.
 6. **Agent count.** "Hundreds of agents" means hundreds of task types under a few seats, not
-   hundreds of standing agents. `agents.md` still rules out delegation; B12 revises it first.
+   hundreds of standing agents. `agents.md` G-23..G-27 define the seats and the first two delegated tasks.
 7. **Agent computers.** Parked; the OpenMausBot pilot already failed on approvals (V-30).
 8. **Voice first.** the owner wants talking to the companion to be the main way to work. V-01 said
    text first, voice later, and rule 5 keeps approvals on a screen. Voice can do everything except

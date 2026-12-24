@@ -1,6 +1,6 @@
 // PL-8/PL-21/PL-25/PL-27 plan gate and advisory locks. Imports nothing from the action layer.
 import {
-  CANCEL_BOOKING_ACTION, COMPANY_DAILY_BUDGET_CENTS, CONFIRMATION_SEND_ACTION, Conflict, EMAIL_ALLOWANCE_WINDOW_DAYS,
+  CANCEL_BOOKING_ACTION, companyDailyBudgetMicros, CONFIRMATION_SEND_ACTION, Conflict, EMAIL_ALLOWANCE_WINDOW_DAYS,
   ENTITLED_PLAN_STATUSES, FREE_PLAN_LIMITS, FREE_SITE_PUBLISHES_PER_DAY, MESSAGE_SEND_REQUESTED, PLAN_CATALOG, PLAN_CHECKOUT_CREATE_ACTION,
   PLAN_SITE_PUBLISHES_PER_DAY, planModelCapMicros, REMINDER_QUEUE_ACTION, REVIEW_QUEUE_ACTION,
   type HubPlan, type PlanLimits, type PlanStatus,
@@ -16,6 +16,8 @@ export const lockTenantPlan = planLock("plan");
 export const lockTenantPlanShared = planLock("plan", true);
 /** Separate from plan lock so sends never wait on Stripe reads; always acquired after plan lock. */
 export const lockTenantEmails = planLock("plan-email");
+/** agents.md G-22: one reservation at a time per company. Always acquired after the plan lock and before any settings row. */
+export const lockTenantModelBudget = planLock("model-budget");
 
 export interface PlanGrantColumns { readonly granted_plan: HubPlan | null; readonly granted_until: Date | null }
 export const GRANT_COLUMNS = "granted_plan, granted_until";
@@ -72,7 +74,7 @@ export async function planModelCap(tx: Transaction, tid: string, kind: string, n
 /** agents.md G-22: what all agents of the company may spend on model calls in 24 hours. */
 export function companyBudgetMicros(row: PlanStandingRow | null | undefined, now: Date): number {
   const s = planStanding(row, now);
-  return s.readOnly ? 0 : COMPANY_DAILY_BUDGET_CENTS[s.plan ?? (s.source === "free" ? "free" : "comped")] * 10_000;
+  return s.readOnly ? 0 : companyDailyBudgetMicros(s.plan ?? (s.source === "free" ? "free" : "comped"));
 }
 export const companyBudget = async (tx: Transaction, tid: string, now: Date): Promise<number> =>
   companyBudgetMicros(await readPlanRow(tx, tid), now);
@@ -98,6 +100,7 @@ export const READ_ONLY_ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
   "agent.run.finish", "agent.run.stall", "agent.kind.run.finish", "agent.cost.warn", "member.remove", "connection.disconnect",
   "calendar.google.disconnect", "automation.token.revoke", "approval.reject", "approval.revoke", "inbox.reply.discard",
   "outreach.campaign.pause", "outreach.prospect.stop", "outreach.mailbox.disconnect", "booking.self_cancel", "inbound.email.receive",
+  "agent.task.expire", "agent.task.complete", "agent.task.fail", "agent.task.wait", "agent.task.settle", "agent.task.cancel",
 ]);
 const COUNTED: Readonly<Record<string, { resource: keyof PlanLimits; count: string }>> = {
   "member.invite": { resource: "seats", count: "SELECT count(*)::int AS used FROM tenant_members WHERE tenant_id=$1" },

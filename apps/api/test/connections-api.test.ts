@@ -38,7 +38,7 @@ const build = (connector: ConnectorPort | null, l: ConnectionLimiter = lim, repo
   clock, db: h.database.db, generateId: randomUUID, config: { allowedOrigins: [ORIGIN] },
   activepieces: { keySecrets: { current: ACTIVEPIECES_KEY_SECRET } },...(connector ? {
     connections: {
-      connector, stateSecrets: { current: STATE }, returnUrl: RETURN_URL, limiter: l,
+      connector, stateSecrets: { current: STATE }, returnUrl: RETURN_URL, limiter: l, orderReplies: false,
       report: (e) => reports.push(e), ...(reportQuota ? { reportQuota } : {}),},} : {}),});
 beforeAll(async () => {
   h = await createApiHarness({ clock, activepieces: {} });
@@ -337,11 +337,13 @@ describe("connections HTTP, callback, MCP & env (C-2..C-30, H-8..H-9)", () => {
       pa({ ...vals, CONNECTIONS_STATE_PREVIOUS_SECRET: stP })?.stateSecrets,
       pa({ ...vals, CONNECTIONS_INTERNAL_PREVIOUS_SECRET: intP })?.internalSecret]).toEqual([null, null,
       { workerUrl: vals.CONNECTIONS_WORKER_URL, env: "preview", internalSecret: INTERNAL,
-        stateSecrets: { current: STATE }, returnUrl: RETURN_URL, embeddedAddressSecret: null },
+        stateSecrets: { current: STATE }, returnUrl: RETURN_URL, embeddedAddressSecret: null, orderReplies: false },
       addr, { current: STATE, previous: stP }, INTERNAL,]);
+    // C-32: the switch of order replies. Alone it turns nothing on, and it is not one of the all-or-none variables.
+    expect([pa({ ORDER_REPLIES: "on" }), ...["", "off", "on"].map((v) => pa({ ...vals, ORDER_REPLIES: v })?.orderReplies)]).toEqual([null, false, false, true]);
     checkMissing(pa, vals, Object.keys(vals), [INTERNAL, STATE], (k) => new RegExp(k));
     checkBadEnv(pa, vals, [[{ CONNECTIONS_EMBEDDED_ADDRESS_SECRET: "short" }, "CONNECTIONS_EMBEDDED_ADDRESS_SECRET"],
-      [{ CONNECTIONS_EMBEDDED_ADDRESS_SECRET: STATE }, "must differ"],
+      [{ CONNECTIONS_EMBEDDED_ADDRESS_SECRET: STATE }, "must differ"], [{ ORDER_REPLIES: "true" }, "ORDER_REPLIES"],
       [{ CONNECTIONS_WORKER_URL: "https://workers.haldenrowe.example/internal" }, "CONNECTIONS_WORKER_URL"],
       [{ CONNECTIONS_WORKER_URL: "http://workers.haldenrowe.example" }, "CONNECTIONS_WORKER_URL"],
       [{ CONNECTIONS_STATE_SECRET: "short" }, "CONNECTIONS_STATE_SECRET"], [{ CONNECTIONS_STATE_SECRET: INTERNAL }, "must differ"],

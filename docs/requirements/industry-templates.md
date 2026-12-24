@@ -1,8 +1,8 @@
 # Industry templates
 
 Status: contract, revision 5 (2026-12-24, ZSB-26). Revision 5 adds the `general` template and the facts an
-owner confirms with it (IT-12), under the plan `docs/plans/2026-12-23-cloud-run.md`; until its code
-lands, the API and `/setup` follow revision 4. Approved by delegation: the owner asked for an autonomous
+owner confirms with it (IT-12), under the plan `docs/plans/2026-12-23-cloud-run.md`; until the
+phone screen lands, `/setup` follows revision 4. Approved by delegation: the owner asked for an autonomous
 overnight build "suitable for all of the 4 starting industries" (2026-11-07) after naming them on
 2026-11-06; the owner confirms or revises this file on review. Code follows this file; a change to a
 numbered rule needs a new revision first. Revision 2 applies the spec review by GPT-6.1 Sol and
@@ -115,7 +115,7 @@ data), and any vertical integration beyond the connections catalog (`connections
   and listed in `NEVER_APPROVED_ACTIONS`. Order: authorize (owner), validate the template id
   (404) and the IANA `timeZone` (422 `invalid_time_zone`), read the setup row (replay or 409), and
   only then reserve the key, so a staff call or a bad id never stores the key. Owner first: staff
-  get 403 whatever else is wrong with the request. The handler repeats the checks that guard the
+  get 403 whatever else is wrong with the request. The zone is read without the spaces around it. The handler repeats the checks that guard the
   writes (the server's `template:<templateId>` key, a zone PostgreSQL knows, no setup row yet),
   so a direct dispatch cannot skip them. In one transaction
   it: writes the confirmed zone to the business profile (the owner confirmed it on the preview;
@@ -162,9 +162,10 @@ data), and any vertical integration beyond the connections catalog (`connections
   in the dashboard API proxy.
   Dashboards built before revision 5 refuse a whole answer that names an id they do not know, and the
   API and the dashboard deploy on their own. So the `general` preview is in `templates` only when the
-  request says `?general=1`, and either may deploy first (the migration goes before both). `applied`
-  always tells the truth: a tab opened before the deploy must be reloaded once its tenant applied
-  `general`.
+  request says `?general=1`. `applied` always tells the truth, so an older dashboard refuses the whole
+  setup answer once its tenant applied `general`. **Deploy order:** the migration, then a dashboard that
+  knows `general` (one built from revision 5), then the API. Nobody applies `general` before that dashboard
+  is live. A tab opened before the deploy must be reloaded once its tenant applied `general`.
 
 - **IT-7 Dashboard first run.** `/setup` shows the templates as cards, `general` last (label, summary, stage
   list, appointment type and hours, booking page title, recommended connections). The owner picks
@@ -244,9 +245,10 @@ data), and any vertical integration beyond the connections catalog (`connections
   (`facts.hours.mon`), after the owner check and before every other check of IT-4. An unknown template
   id stays 404.
   The one IT-4 transaction then also:
-  - locks the profile row and compares `expectedRevision` as BP-7 does: 409 `stale_revision` with
-    `currentRevision`, no writes and no stored key. The setup row is read first, so the loser of a race
-    with another template hears `template_already_applied`;
+  - locks the profile row, then reads the setup row in a later statement, then compares
+    `expectedRevision` as BP-7 does: 409 `stale_revision` with `currentRevision`, no writes and no stored
+    key. In this order, the loser of a race with another template hears `template_already_applied`. Every
+    template takes the lock first;
   - saves the name, description, services, hours and time zone in one update that raises the revision
     once, with BP-19's mark, in the acting owner's name, on each value that changed. The industry
     templates keep writing the zone without a mark. `business.profile.update` and this action share one
