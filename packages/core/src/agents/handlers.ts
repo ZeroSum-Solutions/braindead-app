@@ -184,7 +184,8 @@ export const agentHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
     resolveTarget: (tx, t) => resolveRun(tx, t, loadRun, "The run ID is already in use"),
     async handle({ tx, command, binding, now }) {
       const { payload: p } = parseOrFail(startFollowUpRunCommandSchema, command), tid = binding.tenantId;
-      const c = await loadControls(tx, tid, false), company = await companyFigures(tx, tid, now);
+      // Under the stop's lock (G-28): a run starts wholly before a stop or not at all.
+      const c = await loadControls(tx, tid, true), company = await companyFigures(tx, tid, now);
       const stop: FollowUpStopReason | null = gate(c, await readGlobalKilled(tx, false), now)
         ?? ((await draftsToday(tx, tid, now)) >= c.settings.maxDraftsPerDay ? "daily_cap"
           : (await costSpent(tx, tid, "inquiry_followup", now)) >=

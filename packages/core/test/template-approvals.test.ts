@@ -10,6 +10,7 @@ import { suggestionRequest } from "../src/templates/suggest.js";
 import { readCompanyFacts } from "../src/business/facts.js";
 import { loadBookingFact, templatedSettings } from "../src/templates/send.js";
 import { controlsFromRow } from "../src/agents/controls.js";
+import { holdLock, waitForLock } from "./edge-helpers.js";
 import { createTestEnv, DAY_MS, expectErr, HOUR_MS, makeDeliveryWorker, type TestEnv } from "./kit.js";
 
 const START = Date.parse("2026-11-02T00:00:00.000Z");
@@ -130,6 +131,54 @@ beforeAll(async () => {
 afterAll(async () => { await env?.close(); });
 
 describe("templated agents & standing approvals (G-15..G-21, A-15, A-16, B-43..B-46)", () => {
+  it("holds a queued reminder when the tenant's agents are stopped, and queues no other (G-28)", async () => {
+    const off = await booked({ hour: 9 }), b = await booked({ base: off.base });
+    await ready(REM); await runNow(REM); const other = await booked({ base: b.base, hour: 11 });
+    const [msg, gone] = await Promise.all([b, off].map(async (x) => (await sendEv(x.bookingId))[0]!.payload.messageId));
+    const stopped = (await s(staff).stopAgents({}, randomUUID())).result, sent = provider.calls.length;
+    expect(stopped).toMatchObject({ heldSends: 2, uncertainSends: 0 });
+    await wRun(); await wRun(); expect(provider.calls).toHaveLength(sent);
+    await expect(runNow(REM)).resolves.toMatchObject({ status: "stopped", stopReason: "tenant_killed" });
+    expect(await sendEv(other.bookingId)).toHaveLength(0);
+    await s().resumeAgents({ expectedRevision: stopped.revision }, randomUUID()); await wRun(); expect(provider.calls).toHaveLength(sent);
+    // A reminder is worth nothing once its appointment is cancelled or has started.
+    const { held } = await s().getAgentStop(), seen = (id: string) => ({ heldAt: held.find((h) => h.messageId === id)!.heldAt });
+    const release = (id: string) => s().releaseHeldSend(id, seen(id), randomUUID());
+    await s(staff).cancelBooking(off.bookingId, {}, randomUUID()); await expectErr(release(gone!), "Conflict", { reason: "booking_over" });
+    await withClk(b.startsAt.getTime(), () => expectErr(release(msg!), "Conflict", { reason: "booking_over" }));
+    await release(msg!); await wRun();
+    expect(await deliv(b.bookingId)).toMatchObject({ status: "sent" });
+    expect(provider.calls.slice(sent).filter((c) => c.text.includes("see you"))).toHaveLength(1); // The other call is the notice of the cancellation.
+    await s(staff).discardHeldSend(gone!, seen(gone!), randomUUID()); await wRun();
+    expect(await deliv(off.bookingId)).toMatchObject({ status: "blocked", final_reason: "agents_stopped" });
+  });
+
+  it("queues a reminder wholly before a stop or not at all, in the middle of a run too (G-28)", async () => {
+    const b = await booked(); await ready(REM);
+    // The stop commits while the run asks to start: no run row is written until it is decided.
+    const runs = () => env.rows("SELECT id FROM agent_runs WHERE tenant_id=$1", [env.a]), before = (await runs()).length;
+    const gate = await holdLock(env.service, "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('agent-tenant-stop:' || $1::uuid::text, 0))", [env.a]);
+    const first = s().stopAgents({}, randomUUID()); await waitForLock(env.database.pool, gate.pid);
+    const asked = runNow(REM); await waitForLock(env.database.pool, gate.pid, 2); expect(await runs()).toHaveLength(before); gate.release();
+    await expect(asked).resolves.toMatchObject({ status: "stopped", stopReason: "tenant_killed" });
+    await s().resumeAgents({ expectedRevision: (await first).result.revision }, randomUUID());
+    // The stop commits before the queue step reads it.
+    const flag = await holdLock(env.service, "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('agent-global-switch', 0))", []);
+    const late = runNow(REM); await waitForLock(env.database.pool, flag.pid);
+    const { revision } = (await s().stopAgents({}, randomUUID())).result; flag.release();
+    await expect(late).resolves.toMatchObject({ status: "stopped", stopReason: "tenant_killed" }); expect(await sendEv(b.bookingId)).toHaveLength(0);
+    await s().resumeAgents({ expectedRevision: revision }, randomUUID());
+    // The queue step has read it and goes on: the stop waits, then holds what was queued.
+    const link = await holdLock(env.service, "SELECT 1 FROM booking_contacts WHERE tenant_id=$1 AND booking_id=$2 FOR UPDATE", [env.a, b.bookingId]);
+    const early = runNow(REM); await waitForLock(env.database.pool, link.pid);
+    let done = false; const stopping = s().stopAgents({}, randomUUID()).then((r) => { done = true; return r.result; });
+    await new Promise((r) => setTimeout(r, 300)); expect(done).toBe(false); link.release(); await early;
+    expect(await sendEv(b.bookingId)).toHaveLength(1); const { heldSends, revision: again } = await stopping, sent = provider.calls.length;
+    expect(heldSends).toBe(1); await wRun(); expect(provider.calls).toHaveLength(sent);
+    await s().resumeAgents({ expectedRevision: again }, randomUUID());
+    for (const h of (await s().getAgentStop()).held) await s().discardHeldSend(h.messageId, { heldAt: h.heldAt }, randomUUID());
+  });
+
   it("handles revisions, immutability, standing approval and reminder queue", async () => {
     const f = await write(REM), second = await write(REM, { body: "See {customer_first_name}." });
     expect(f.revisions[0]).toMatchObject({ revision: f.currentRevision, current: true, channel: "email", approved: false,

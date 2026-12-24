@@ -49,6 +49,15 @@ export const followUpRoutes = (agentFor?: (c: AppContext) => FollowUpAgent) => r
   ...(agentFor ? ([["post", "/runs", async (c) => agentFor(c).runForMember(c.var.session.principal, await body(c), key(c)), 201]] satisfies RouteDef[]) : []),
 ]);
 
+/** G-28: the tenant stop, and the owner's decision on each send it holds. */
+export const agentStopRoutes = () => routes([
+  ["get", "/", (c) => c.var.session.getAgentStop()],
+  ["post", "/", async (c) => c.var.session.stopAgents(await body(c), key(c))],
+  ["post", "/resume", async (c) => c.var.session.resumeAgents(await body(c), key(c))],
+  ["post", "/sends/:id/release", async (c) => c.var.session.releaseHeldSend(pid(c), await body(c), key(c))],
+  ["post", "/sends/:id/discard", async (c) => c.var.session.discardHeldSend(pid(c), await body(c), key(c))],
+]);
+
 export function agentKindRoutes(templates?: TemplateRouteFactories) {
   const k = (c: AppContext) => pid(c, "agentKind");
   const extra: RouteDef[] = templates ? [

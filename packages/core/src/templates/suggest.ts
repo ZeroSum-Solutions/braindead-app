@@ -8,6 +8,7 @@ import {
 import type { ScopedDatabase, Transaction } from "@zs/db";
 import { z } from "zod";
 import { loadControls } from "../agents/controls.js";
+import { requireAgentsRunning } from "../agents/stop.js";
 import {
   atWarningLine, costSpent, effectiveCostCap, executeReservedCall, lockCompanyBudget, priceFor, reserveModelCall, worstCase, type ModelPrices,
 } from "../agents/cost.js";
@@ -58,13 +59,14 @@ export async function suggestTemplate(
   const subjectId = derivedId(tenantId, key, "suggestion");
 
   const res = await read(async (tx) => {
-    // Lock order (PL-27, G-22): plan and company budget before the settings row is written, then reserveModelCall.
+    // Lock order (PL-27, G-22, G-28): plan, company budget and tenant stop before the settings row is written, then reserveModelCall.
     await lockCompanyBudget(tx, tenantId);
     // A key asks once. Decided before any cap, so a retry never hears "try again later"; the lock keeps a second row out.
     const asked = await qOne<{ writing: boolean | null }>(tx, `SELECT bool_or(outcome='started') AS writing FROM agent_model_calls
       WHERE tenant_id=$1 AND agent_kind=$2 AND run_id IS NULL AND subject_id=$3`, [tenantId, kind, subjectId]);
     if (asked?.writing) return { status: "exists" } as const;
     if (asked?.writing === false) throw new Conflict("This suggestion request was already answered", { reason: "suggestion_used" });
+    await requireAgentsRunning(tx, tenantId);
     await tx.query("INSERT INTO agent_settings (tenant_id, agent_kind, config, updated_at) VALUES ($1,$2,$3,$4)" +
       " ON CONFLICT (tenant_id, agent_kind) DO NOTHING",
     [tenantId, kind, JSON.stringify(agentKindConfigSchemas[kind].parse({})), now()]);

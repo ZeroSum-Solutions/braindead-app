@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { AgentKind, AgentLane } from "./agents.js";
+import { followUpRunStatusSchema, followUpStopReasonSchema, type AgentKind, type AgentLane } from "./agents.js";
 import {
   actionOutSchema, idSchema, instantSchema, int, intRange, nonnegInt, obj, targetCmd,
 } from "./primitives.js";
@@ -37,16 +37,22 @@ export const SEAT_CATALOG: Readonly<Record<Seat, SeatDefinition>> = Object.freez
 
 export const agentTaskTypeSchema = z.enum(["booking_reply", "order_reply", "inquiry_followup_run"]);
 export type AgentTaskType = z.infer<typeof agentTaskTypeSchema>;
-/** G-23, G-27: who does a type, who may queue it, and the record IDs it is about. */
+/** G-24: a customer's text never reaches a task, so each type names its result's IDs, counts and fixed words. */
+export type AgentTaskResult = Readonly<Record<string, string | number | boolean | null | undefined>>;
+/** The draft it made, if it made one. */
+const replyTaskResult = obj({ replyId: idSchema.optional() });
+/** G-23, G-27: who does a type, who may queue it, the record IDs it is about and what it may answer. */
 export const TASK_CATALOG: Readonly<Record<AgentTaskType, {
   readonly seat: Seat; readonly queuedBy: Seat; readonly input: z.ZodType<Readonly<Record<string, string | undefined>>>;
+  readonly result: z.ZodType<AgentTaskResult>;
 }>> = {
-  booking_reply: { seat: "assistant", queuedBy: "chief_of_staff", input: obj({
+  booking_reply: { seat: "assistant", queuedBy: "chief_of_staff", result: replyTaskResult, input: obj({
     contactId: idSchema, intakeItemId: idSchema.optional(), bookingId: idSchema.optional(),
   }).refine((v) => v.intakeItemId ?? v.bookingId, "Name the request or the booking to answer") },
-  order_reply: { seat: "assistant", queuedBy: "chief_of_staff", input: obj({
+  order_reply: { seat: "assistant", queuedBy: "chief_of_staff", result: replyTaskResult, input: obj({
     contactId: idSchema, connectionId: idSchema, orderId: z.string().regex(/^[0-9]{1,20}$/) }) },
-  inquiry_followup_run: { seat: "assistant", queuedBy: "assistant", input: obj({ runId: idSchema }) },
+  inquiry_followup_run: { seat: "assistant", queuedBy: "assistant", input: obj({ runId: idSchema }), result: obj({
+    status: followUpRunStatusSchema, drafted: nonnegInt, skipped: nonnegInt, stopReason: followUpStopReasonSchema.nullable() }) },
 };
 
 /** G-26: a type is tried again until it has happened `max` times on one task, after delayMs * 2^(n-1), capped. */
@@ -65,7 +71,7 @@ export const taskRetryDelay = (failure: TaskFailure, n: number): number | null =
 
 export const agentTaskStatusSchema = z.enum(["queued", "claimed", "waiting_approval", "done", "failed", "cancelled"]);
 export type AgentTaskStatus = z.infer<typeof agentTaskStatusSchema>;
-/** IDs, counts, flags and fixed words only: a customer's text never reaches a task. */
+/** The shape every result shares; `complete` also checks the type's own schema. */
 export const taskResultSchema = z.record(
   z.string().regex(/^[a-z][A-Za-z]{0,39}$/), z.union([idSchema, int, z.boolean(), z.null(), z.string().regex(/^[a-z][a-z_]{0,39}$/)]),
 ).refine((r) => Object.keys(r).length <= 20, "Expected at most 20 fields");

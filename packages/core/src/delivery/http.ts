@@ -111,14 +111,15 @@ export function anyHmacMatch(
 }
 export function createLeasedOps<Row extends { tenant_id: string; id: string }>(
   service: <T>(work: (tx: Transaction) => Promise<T>) => Promise<T>, table: LeaseTable, cols: string,
-  cfg: { leaseMs: number; workerId: string; backoffBaseMs: number }, clock: () => Date, genId: () => string,
+  cfg: { leaseMs: number; workerId: string; backoffBaseMs: number }, clock: () => Date, genId: () => string, onlyIf = "true",
 ) {
   return {
     claim: (limit = 10) => {
       const [at, token] = [clock(), genId()];
       return service(async (tx) => (await tx.query<{ tenant_id: string; id: string }>(
         `WITH due AS (SELECT tenant_id, id FROM ${table}
-           WHERE (status IN ('pending','uncertain') AND next_attempt_at <= $1) OR (status='leased' AND lease_expires_at <= $1)
+           WHERE ((status IN ('pending','uncertain') AND next_attempt_at <= $1) OR (status='leased' AND lease_expires_at <= $1))
+             AND ${onlyIf}
            ORDER BY next_attempt_at, id LIMIT $2 FOR UPDATE SKIP LOCKED)
          UPDATE ${table} t SET status='leased', lease_token=$3, lease_owner=$4, lease_expires_at=$5, updated_at=$1
            FROM due WHERE t.tenant_id=due.tenant_id AND t.id=due.id RETURNING t.tenant_id, t.id`,

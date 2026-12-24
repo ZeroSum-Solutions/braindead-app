@@ -46,6 +46,7 @@ const CONFLICT_REASONS = new Set([
   "intake_changed", "intake_target_changed", "plan_exists", "checkout_open", "checkout_closed", "no_customer", "founding_full",
   "billing_provider", "plan_read_only", "plan_limit", "plan_price_hold", "company_budget",
   "store_not_connected", "store_needs_reconnect", "order_access_denied", "order_reply_address",
+  "agents_stopped", "not_stopped", "not_held", "hold_changed", "outcome_unknown",
 ]);
 const PLAN_LIMIT_RESOURCES = new Set([
   "seats", "bookableResources", "managedConnections", "automationTokens", "sitePublishesPerDay", "modelAgents", "emailsPerMonth",

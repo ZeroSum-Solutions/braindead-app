@@ -174,7 +174,7 @@ const kindAction = <P extends { agentKind: TemplatedKind }>(
 });
 const startKindRunHandler = kindAction((tx, t) => resolveRun(tx, t, loadRun, "The run ID is already in use"),
   startKindRunCommandSchema, async ({ tx, binding, now }, p) => {
-    const controls = await loadControls(tx, binding.tenantId, false, p.agentKind);
+    const controls = await loadControls(tx, binding.tenantId, true, p.agentKind); // Under the stop's lock (G-28).
     const stop = gate(controls, await readGlobalKilled(tx, false), now)
       ?? ((await queuedToday(tx, binding.tenantId, p.agentKind, now)) >= templatedSettings(controls, p.agentKind).maxSendsPerDay
         ? "daily_cap" : null);

@@ -98,7 +98,7 @@ const dispatch = createDispatcher({
   ...automationHandlers, ...siteHandlers, ...agents.agentHandlers, ...templateHandlers, ...templatedKindHandlers,
   ...browserHandlers, ...businessHandlers, ...enrichmentHandlers, ...outreachHandlers, ...transcriptionHandlers,
   ...img.imageHandlers, ...documentIntakeHandlers, ...setup.setupHandlers,
-  ...agents.agentTaskHandlers,
+  ...agents.agentTaskHandlers, ...agents.agentStopHandlers,
 });
 const permMap = (entries: ReadonlyArray<readonly [C.Permission, readonly string[]]>) =>
   Object.fromEntries(entries.flatMap(([p, list]) => list.map((a) => [a, p] as const))) as Record<string, C.Permission>;
@@ -123,7 +123,7 @@ export const ACTION_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object
     ["outreach", [C.OUTREACH_CAMPAIGN_CREATE_ACTION, C.OUTREACH_PROSPECTS_IMPORT_ACTION, C.OUTREACH_CAMPAIGN_ACTIVATE_ACTION,
       C.OUTREACH_CAMPAIGN_PAUSE_ACTION, C.OUTREACH_PROSPECT_STOP_ACTION]],
   ]),
-  ...agents.AGENT_MEMBER_PERMISSIONS, ...BROWSER_MEMBER_PERMISSIONS,
+  ...agents.AGENT_MEMBER_PERMISSIONS, ...BROWSER_MEMBER_PERMISSIONS, ...agents.AGENT_STOP_PERMISSIONS,
 });
 export const ALSO_REQUIRED_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object.freeze({
   "booking.contact.link": "customers", "booking.contact.unlink": "customers",
@@ -336,6 +336,7 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
   const ownRequests = (a: mem.MemberAccess) => C.roleCan(a.role, "approve") ? null : actorId;
   const sends = createSendRebind({ tenantId, run, runApproved, read });
   const agentAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.followUpStatusOutputSchema);
+  const decideSend = (a: string) => ct(a, "agent_send", "messageId", "message ID", C.decideHeldSendRequestSchema, C.heldSendOutputSchema);
   const kindAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.agentKindStatusOutputSchema, true);
   return {
     principal: { tenantId, actorId } as Principal,
@@ -608,6 +609,10 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       const id = parseId(approvalId, "approval ID");
       return readAt(null, async (tx, now, a) => mustFind(await rAppr.getApproval(tx, tenantId, id, now, ownRequests(a)), "Not found"));
     },
+    getAgentStop: () => read("inbox.drafts", (tx) => agents.agentStopStatus(tx, tenantId)),
+    stopAgents: ck(C.TENANT_STOP_ACTION, C.stopAgentsRequestSchema, C.agentStopOutputSchema),
+    resumeAgents: ck(C.TENANT_RESUME_ACTION, C.resumeAgentsRequestSchema, C.agentStopOutputSchema),
+    releaseHeldSend: decideSend(C.SEND_RELEASE_ACTION), discardHeldSend: decideSend(C.SEND_DISCARD_ACTION),
     getFollowUpStatus: () => readAt("inbox.drafts", (tx, now) => agents.followUpStatus(tx, tenantId, now)),
     updateFollowUpSettings: agentAct("agent.settings.update", C.updateFollowUpSettingsRequestSchema),
     killFollowUp: agentAct("agent.kill", C.killFollowUpRequestSchema),

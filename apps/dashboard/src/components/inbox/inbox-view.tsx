@@ -204,6 +204,7 @@ function ReplyBubble({ reply, zone, addressLocked = false, agentId = null, viewe
     reply.approvedAt && <>Approved by {actorName(reply.approvedBy, agentId, viewerId)}, <When at={reply.approvedAt} zone={zone} /></>,
     reply.settledAt && <>{reply.status === "failed" ? "Delivery failed" : "Delivered"} <When at={reply.settledAt} zone={zone} /></>,
     reply.deliveryReason === "destination_changed" && "Not sent: the customer's address changed after approval.",
+    reply.deliveryReason === "agents_stopped" && "Not sent: your team stopped the agents before it went out.",
     // connections.md C-33: an order reply is never drafted again for another address.
     reply.deliveryReason === "destination_changed" && addressLocked && LOOK_UP_AGAIN,
   ].filter(Boolean);
