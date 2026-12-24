@@ -10,7 +10,7 @@ import { firstBookableDay } from "../src/components/calendar/booking-dialog";
 import { bookingOutcomeMessage, canMarkOutcome, outcomeLabel, outcomeToast } from "../src/components/calendar/booking-outcome";
 import { BookingPageCard } from "../src/components/calendar/booking-page-card";
 import { CalendarView, openingView, WeekView } from "../src/components/calendar/calendar-view";
-import { ApiError, demoError, type BookingPageSummary, type BookingView } from "../src/lib/api";
+import { ApiError, CALENDAR_UNAVAILABLE, defaultMessage, demoError, type BookingPageSummary, type BookingView } from "../src/lib/api";
 import { pageFieldFromIssuePath, readBookingPageForm, toBookingPageForm } from "../src/lib/booking-page-form";
 import {
   busyTimesChanged, CANCELLED_MESSAGE, CONFIRM_EXPIRED_MESSAGE, confirmErrorNotice, connectErrorMessage, CONNECTED_MESSAGE,
@@ -19,7 +19,7 @@ import {
 import { bookingTitle } from "../src/lib/resources";
 import { addDays, startOfZonedDay } from "../src/lib/time";
 import { calConnFixture, has, lacks, lacksRe, matches, renderClean, renderData, studioResource, uuid } from "./dashboard-kit";
-import { keys } from "./helpers/render";
+import { failQuery, keys } from "./helpers/render";
 
 const search = vi.hoisted(() => ({ params: new URLSearchParams() }));
 vi.mock("next/navigation", () => ({
@@ -113,6 +113,48 @@ describe("calendar UI, sync, and booking helpers (U2, V-3..V-10, B-29..B-43, BC-
       expiresAt: "2026-10-21T16:00:00.000Z" });
     const waitRow = /<li[^>]*aria-labelledby="gcal-[^"]*000000000001-name"[\s\S]*?<\/li>/.exec(wait)?.[0] ?? "";
     has(waitRow, "Waiting for confirmation"); lacksRe(waitRow, />Connect</);
+  });
+
+  it("says in the Week view that open times could not load, and still shows the bookings", () => {
+    const slotsKey = keys.slots({ ...range("2026-10-19", 7), zone: ZONE });
+    const slot = { startsAt: "2026-10-22T20:00:00.000Z", endsAt: "2026-10-22T21:00:00.000Z", localStart: "2026-10-22T20:00:00" };
+    const week = (breakSlots: (c: QueryClient) => void, today = "2026-10-21") => {
+      const html = renderClean(h(WeekView, { resource: studio, weekStart: "2026-10-19", today, onOpenDay: () => undefined }),
+        { fill: (c) => { seedDay("2026-10-19", 7, [bk(0)], [slot])(c); breakSlots(c); } });
+      return { html, days: [...html.matchAll(/data-day-status="([^"]+)"/g)].map((m) => m[1]) };
+    };
+    const fail = (error: ApiError) => (c: QueryClient) => failQuery(c, slotsKey, error), server = demoError("Internal");
+    const booked = ["No bookings", "No bookings", "1 booked", "No bookings", "No bookings", "No bookings", "No bookings"];
+
+    const failed = week(fail(server));
+    matches(failed.html, /role="alert"/, />Try again<\/button>/);
+    has(failed.html, `Open times could not load. ${server.message}`);
+    expect(failed.days).toEqual(booked);
+
+    has(week(fail(demoError("RateLimited"))).html, `Open times could not load. ${defaultMessage("rate_limited")}`);
+    const day = cal((c) => { seedDay("2026-10-21", 1, [bk(0)])(c); failQuery(c, keys.slots({ ...range("2026-10-21"), zone: ZONE }), server); });
+    has(day, `<p>${server.message}</p>`);
+
+    const notTheirs = week(fail(demoError("Forbidden")));
+    has(notTheirs.html, CALENDAR_UNAVAILABLE); lacks(notTheirs.html, "Try again");
+
+    // A failed refresh keeps the last answer, which may be out of date by now.
+    const refresh = week((c) => { c.getQueryCache().find({ queryKey: slotsKey })!.setState({ status: "error", error: server }); });
+    has(refresh.html, "Open times could not load."); expect(refresh.days).toEqual(booked);
+
+    const loading = (tries: number) => week((c) => c.getQueryCache().find({ queryKey: slotsKey })!.setState(
+      { data: undefined, dataUpdatedAt: 0, status: "pending", fetchStatus: "fetching", errorUpdateCount: tries }));
+    for (const html of [loading(0).html, loading(1).html]) lacks(html, 'role="alert"');
+    lacks(loading(0).html, "Loading open times"); has(loading(1).html, "Loading open times");
+
+    onlineManager.setOnline(false);
+    const offline = week((c) => c.removeQueries({ queryKey: slotsKey }));
+    has(offline.html, defaultMessage("network")); expect(offline.days).toEqual(booked);
+    onlineManager.setOnline(true);
+
+    // A past week has no open times to show, and a working one no error.
+    for (const quiet of [week(fail(server), "2026-10-26"), week(() => undefined)]) lacks(quiet.html, 'role="alert"');
+    expect(week(fail(server), "2026-10-25").html).toContain('role="alert"');
   });
 
   it("checks calendar sync, cancel/outcome/title copy, and booking page form", () => {
