@@ -10,6 +10,7 @@ import { createDemoAlerts, type DemoAlertControls } from "./alerts";
 import { createDemoApprovals } from "./approvals";
 import { createDemoAgents, type DemoActor, type DemoAgentControls, type DemoRole } from "./agents";
 import { createDemoBilling } from "./billing";
+import { createDemoBriefing } from "./briefing";
 import { createDemoBrowser, type DemoBrowserControls } from "./browser";
 import { createDemoCalendar, type DemoCalendarControls } from "./calendar";
 import { createDemoEnrichment } from "./enrichment";
@@ -271,6 +272,9 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     },
     seedWording, resources, bookingPages, addPipeline: (p) => { pipelines = [...pipelines, p]; },
   });
+  const briefing = createDemoBriefing({
+    ...ctx, bookings, contacts, replies, threads: allThreads, approvalCount: () => approvals.countApprovals(),
+  });
   const managedConnections = createDemoManagedConnections(ctx);
   const billing = createDemoBilling({
     clock, wait, actor: () => actor,
@@ -299,7 +303,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
 
   return {
     ...agents, ...templates, ...browser, ...stages, ...enrichment, ...approvals, ...calendar, ...setup, ...managedConnections, ...billing,
-    ...exporting, ...createDemoAlerts(ctx),
+    ...exporting, ...briefing, ...createDemoAlerts(ctx),
     getBusiness: async () => {
       await wait();
       return { ...S.clone(profile), ...(factsHidden ? { hours: null, factsUnavailable: true as const } : {}) };

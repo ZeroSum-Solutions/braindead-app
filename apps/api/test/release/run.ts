@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { testAdminUrl } from "@zs/db/testing";
 import { Pool } from "pg";
 import { RELEASE_CASES, REMOVE_GUARD } from "./cases.js";
-import { buildRecord, recordProblems, reportSchema, type Report } from "./record.js";
+import { caseVerdicts, criticalFailures, recordProblems, runSchema, type ReleaseRecord, type Run } from "./record.js";
+import { REPORT } from "./reporter.js";
 
 const API = fileURLToPath(new URL("../../", import.meta.url)), ROOT = resolve(API, "../.."), RECORD = join(ROOT, "release-record/agent-path.json");
 const AT_ONCE = 3;
@@ -20,33 +21,34 @@ const answer = (problems: string[], commit: string) => {
   process.exitCode = problems.length ? 1 : 0;
 };
 
-/** One run of the suite; without a report when vitest could not start. */
-async function runSuite(dir: string, guard?: { id: string; caseId: string }): Promise<Report | undefined> {
+/** One run of the suite. A run that leaves no report counts as cut short. */
+async function runSuite(dir: string, guard?: { id: string; caseId: string }): Promise<Run> {
   const out = join(dir, `${guard?.id ?? "suite"}.json`), { [REMOVE_GUARD]: _, ...env } = process.env;
-  const args = ["exec", "vitest", "run", "--config", "vitest.release.config.ts", "--reporter=json", `--outputFile=${out}`, ...(guard ? ["-t", `^${guard.caseId}: `] : ["--reporter=default"])];
-  const code = await new Promise<number | null>((done, fail) => spawn("pnpm", args, { cwd: API, stdio: guard ? "ignore" : "inherit", env: guard ? { ...env, [REMOVE_GUARD]: guard.id } : env })
-    .on("error", fail).on("close", done));
-  try {
-    const report = reportSchema.parse(JSON.parse(readFileSync(out, "utf8")));
-    return { ...report, success: report.success && code === 0 }; // An error outside every test shows only in the exit code.
-  } catch { return undefined; }
+  const args = ["exec", "vitest", "run", "--config", "vitest.release.config.ts", "--reporter=./test/release/reporter.ts", ...(guard ? ["-t", `^${guard.caseId}: `] : ["--reporter=default"])];
+  const exitCode = await new Promise<number | null>((done, fail) => spawn("pnpm", args, { cwd: API, stdio: guard ? "ignore" : "inherit",
+    env: { ...env, [REPORT]: out, ...(guard ? { [REMOVE_GUARD]: guard.id } : {}) } }).on("error", fail).on("close", done));
+  try { return runSchema.parse({ ...JSON.parse(readFileSync(out, "utf8")), exitCode }); } catch { return { exitCode, interrupted: true, strayErrors: 0, tests: [] }; }
 }
 async function check(): Promise<void> {
+  rmSync(RECORD, { force: true }); // A run that ends early leaves no record, not the one before it.
   const startedAt = new Date().toISOString(), before = checkout(), { commit } = before;
   const pool = new Pool({ connectionString: testAdminUrl().href, max: 1 });
   const postgres = await pool.query<{ server_version: string }>("SHOW server_version").then((r) => r.rows[0]!.server_version).finally(() => pool.end());
-  const dir = mkdtempSync(join(tmpdir(), "release-checks-")), withoutGuard = new Map<string, Report>();
+  const dir = mkdtempSync(join(tmpdir(), "release-checks-")), withoutGuard: Record<string, Run> = {};
   try {
-    const suite = await runSuite(dir), queue = RELEASE_CASES.flatMap((c) => c.guards.map((g) => ({ id: g.id, caseId: c.id })));
+    const baseline = await runSuite(dir), queue = RELEASE_CASES.flatMap((c) => c.guards.map((g) => ({ id: g.id, caseId: c.id })));
     await Promise.all(Array.from({ length: AT_ONCE }, async () => {
-      for (let g = queue.shift(); g; g = queue.shift()) { const report = await runSuite(dir, g); if (report) withoutGuard.set(g.id, report); }
+      for (let g = queue.shift(); g; g = queue.shift()) {
+        const run = await runSuite(dir, g); withoutGuard[g.id] = { ...run, tests: run.tests.filter((t) => t.outcome !== "skipped") };
+      }
     }));
     const after = checkout(), cleanTree = before.clean && after.clean && after.commit === commit; // Nothing changed under the checks.
-    const record = buildRecord({ commit, cleanTree, startedAt, finishedAt: new Date().toISOString(), node: process.version, postgres }, RELEASE_CASES, suite, withoutGuard);
+    const record: ReleaseRecord = { suite: "agent-path", format: 2, commit, cleanTree, startedAt, finishedAt: new Date().toISOString(), node: process.version, postgres,
+      criticalFailures: criticalFailures({ baseline, withoutGuard }, RELEASE_CASES), baseline, withoutGuard };
     mkdirSync(dirname(RECORD), { recursive: true }); writeFileSync(RECORD, `${JSON.stringify(record, null, 2)}\n`);
-    for (const c of record.cases) {
-      console.log(`${c.passed ? "pass" : "FAIL"} ${c.id}: ${c.tests.length} tests`);
-      for (const g of c.guards) console.log(`     ${g.failsWithoutIt.length ? "proven" : "NOT PROVEN"} ${g.id}: ${g.what}`);
+    for (const v of caseVerdicts(record, RELEASE_CASES)) {
+      console.log(`${v.baseline.length ? "FAIL" : "pass"} ${v.id}`);
+      for (const { guard, problems } of v.guards) console.log(`     ${problems.length ? "NOT PROVEN" : "proven"} ${guard.id}: ${guard.what}`);
     }
     console.log(`Record: ${RECORD}`); answer(recordProblems(record, commit, RELEASE_CASES), commit);
   } finally { rmSync(dir, { recursive: true, force: true }); }
