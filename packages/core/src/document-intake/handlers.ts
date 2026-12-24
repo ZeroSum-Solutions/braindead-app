@@ -12,7 +12,7 @@ import type { ActionHandler } from "../actions/dispatch.js";
 import {
   assertActorJob, assertJobId, insertUnique, isUniqueErr, leaseLost, many, one, targetResolver,
 } from "../automation/worker-loop.js";
-import { getBusinessProfile } from "../business/handlers.js";
+import { getBusinessProfile } from "../business/profile.js";
 import { clockInstant, parseOrFail } from "../crm/rows.js";
 import { derivedId } from "../edge/ids.js";
 import { buildDiff, countOps, diffDigest, mapResult, resultDigest, type LiveItem } from "./mapping.js";
