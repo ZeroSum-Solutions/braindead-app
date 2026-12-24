@@ -4,7 +4,7 @@ import { createTestDatabase } from "@zs/db/testing";
 import { browserConfig, createBrowserSession, createMemoryArtifactStore, createRequestPolicy, FAKE_MODEL_PRICES } from "../src/index.js";
 import { ATTEST, expectAll, openBase, rejection, uid } from "./edge-helpers.js";
 
-const config = browserConfig({ stepPrice: 10, modelPrices: FAKE_MODEL_PRICES, stepModelReserveMicros: 100, allowLoopback: false });
+const config = browserConfig({ stepPrice: 10, modelPrices: FAKE_MODEL_PRICES, stepMaxRequestBytes: 32_000, stepMaxOutputTokens: 300, allowLoopback: false });
 const artifacts = createMemoryArtifactStore();
 let base: ReturnType<typeof openBase>;
 

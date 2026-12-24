@@ -1,0 +1,31 @@
+import { useCallback, useMemo } from "react";
+import { useSearchParams } from "next/navigation";
+
+const stepUrl = (template: string | null) => `/setup${template ? `?template=${encodeURIComponent(template)}` : ""}`;
+
+// Leaving takes a moment. A second call meanwhile must not leave the step after it too.
+let leaving = false;
+
+/**
+ * The open template lives in the address, so the phone's own Back goes one step back and not off the page.
+ * The browser's history call is used and not the router, because it needs no network and never remounts the page.
+ */
+export function useSetupSteps() {
+  const template = useSearchParams().get("template");
+  const open = useCallback((id: string) => {
+    const { pathname, search } = window.location;
+    // A double tap must not add the step twice, or the next Back would seem to do nothing.
+    if (pathname + search !== stepUrl(id)) window.history.pushState({ setupStep: true }, "", stepUrl(id));
+  }, []);
+  /** Back to the step before. A page opened straight at a step has none in its history, so the address changes in place. */
+  const back = useCallback((to: string | null) => {
+    const { pathname, search } = window.location;
+    // The phone's Back got there first, or the owner is on another page by now.
+    if (leaving || pathname !== "/setup" || pathname + search === stepUrl(to)) return;
+    if (!(window.history.state as { setupStep?: boolean } | null)?.setupStep) { window.history.replaceState(null, "", stepUrl(to)); return; }
+    leaving = true;
+    window.addEventListener("popstate", () => { leaving = false; }, { once: true });
+    window.history.back();
+  }, []);
+  return useMemo(() => ({ template, open, back }), [template, open, back]);
+}

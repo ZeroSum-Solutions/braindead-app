@@ -44,7 +44,7 @@ export function createBrowserSession(deps: EdgeDependencies, principal: Principa
     send(action, s, out, body, key, type, targetId);
 
   return {
-    getStatus: (): Promise<BrowserStatus> => read("inbox.drafts", (tx) => browserStatus(tx, tenantId, new Date(readClock(deps.clock)))),
+    getStatus: (): Promise<BrowserStatus> => read("inbox.drafts", (tx) => browserStatus(tx, tenantId, new Date(readClock(deps.clock)), options.config.stepModelReserveMicros)),
     updateSettings: cfg(BROWSER_SETTINGS_ACTION, updateBrowserSettingsRequestSchema, browserStatusOutputSchema, "browser_settings"),
     kill: cfg(BROWSER_KILL_ACTION, killBrowserRequestSchema, browserStatusOutputSchema, "browser_settings"),
     resume: cfg(BROWSER_RESUME_ACTION, resumeBrowserRequestSchema, browserStatusOutputSchema, "browser_settings"),

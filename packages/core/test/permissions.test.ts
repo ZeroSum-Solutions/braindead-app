@@ -1,14 +1,14 @@
 // M2a owner/staff permission matrix enforced in core under zs_runtime.
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ORDER_REPLY_DRAFT_ACTION, ROLE_PERMISSIONS, TenantDenied, roleCan, type Permission } from "@zs/contracts";
+import { ORDER_REPLY_DRAFT_ACTION, ROLE_PERMISSIONS, TASK_ACTIONS, TenantDenied, roleCan, type Permission } from "@zs/contracts";
 import { ACTION_PERMISSIONS, PAYLOAD_PERMISSION_ACTIONS, type Session } from "../src/edge/session.js";
 import { PUBLIC_REQUEST_ACTION } from "../src/intake/public-request.js";
 import { templateHandlers } from "../src/templates/handlers.js";
 import { templatedKindHandlers } from "../src/templates/send.js";
 import { createPublicSession } from "../src/edge/public-session.js";
 import {
-  AGENT_ACTIONS, agentHandlers, approvalHandlers, bookingCancelHandlers, bookingContactHandlers, bookingHandlers,
+  AGENT_ACTIONS, agentHandlers, agentTaskHandlers, approvalHandlers, bookingCancelHandlers, bookingContactHandlers, bookingHandlers,
   bookingOutcomeHandlers, bookingSelfServiceHandlers, browserHandlers, businessHandlers, calendarHandlers, connectionHandlers,
   createFakeImageWorkflowPort, createImageWorker, createMemorySiteStore, crmHandlers, dealDetailsHandlers, documentIntakeHandlers,
   enrichmentHandlers, generateSealKeyPair, imageHandlers, inboxHandlers, intakeHandlers, memberHandlers, outreachHandlers,
@@ -261,7 +261,7 @@ afterAll(async () => { await env?.close(); });
 
 describe("permission map and session matrix", () => {
   it("matches every registered action and role definition", () => {
-    const excluded = new Set([PUBLIC_REQUEST_ACTION, ...PAYLOAD_PERMISSION_ACTIONS, ...AGENT_ACTIONS,
+    const excluded = new Set([PUBLIC_REQUEST_ACTION, ...PAYLOAD_PERMISSION_ACTIONS, ...AGENT_ACTIONS, ...TASK_ACTIONS,
       "media.variant.stage", "media.variant.fail", "catalog.intake.result", "catalog.intake.fail",
       "outreach.mailbox.connect", "outreach.mailbox.disconnect", ...Object.keys(bookingSelfServiceHandlers)]);
     const registered = Object.keys({
@@ -269,11 +269,11 @@ describe("permission map and session matrix", () => {
       ...crmHandlers, ...dealDetailsHandlers, ...stageHandlers, ...inboxHandlers, ...intakeHandlers, ...memberHandlers, ...approvalHandlers,
       ...sourceHandlers, ...topUpHandlers, ...planHandlers, ...calendarHandlers, ...connectionHandlers, ...siteHandlers, ...agentHandlers,
       ...templateHandlers, ...templatedKindHandlers, ...browserHandlers, ...businessHandlers, ...imageHandlers, ...enrichmentHandlers,
-      ...outreachHandlers, ...documentIntakeHandlers, ...setupHandlers,
+      ...outreachHandlers, ...documentIntakeHandlers, ...setupHandlers, ...agentTaskHandlers,
     }).filter((a) => !excluded.has(a)).sort();
     expect([...PAYLOAD_PERMISSION_ACTIONS].sort()).toEqual(["approval.request", "approval.revoke", "source.observe"]);
     expect(Object.keys(ACTION_PERMISSIONS).sort()).toEqual(registered);
-    for (const a of [PUBLIC_REQUEST_ACTION, ...Object.keys(bookingSelfServiceHandlers), ...AGENT_ACTIONS])
+    for (const a of [PUBLIC_REQUEST_ACTION, ...Object.keys(bookingSelfServiceHandlers), ...AGENT_ACTIONS, ...TASK_ACTIONS])
       expect(Object.keys(ACTION_PERMISSIONS)).not.toContain(a);
     expect({ ...ACTION_PERMISSIONS }).toEqual(EXPECTED);
     expect(ROLE_PERMISSIONS.staff).toEqual(["calendar", "customers", "inbox.drafts"]);

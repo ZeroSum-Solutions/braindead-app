@@ -1,6 +1,8 @@
 // BT-1, BT-6, BT-11, BT-13: profile path, artifact key/store, and browser runner port (`execute` disabled).
 import { isAbsolute, join } from "node:path";
-import { Conflict, uuidSchema, ValidationFailed, type BrowserClaim, type BrowserEventInput, type BrowserStopReason } from "@zs/contracts";
+import {
+  Conflict, uuidSchema, ValidationFailed, type BrowserAdmission, type BrowserClaim, type BrowserEventInput, type BrowserStopReason,
+} from "@zs/contracts";
 
 export function profilePath(browserRoot: string, tenantId: string, targetId: string): string {
   if (!isAbsolute(browserRoot)) throw new ValidationFailed("BROWSER_ROOT must be an absolute path");
@@ -12,7 +14,7 @@ export const artifactKey = (tenantId: string, runId: string, artifactId: string,
   `tenants/${tenantId}/browser-runs/${runId}/${artifactId}.${ext}`;
 
 export interface BrowserHooks {
-  beforeStep(): Promise<BrowserStopReason | null>;
+  beforeStep(): Promise<BrowserAdmission>;
   recordStep(input: BrowserEventInput): Promise<{ readonly seq: number; readonly stop: BrowserStopReason | null }>;
   saveArtifact(input: { readonly kind: "invoice_pdf" | "screenshot"; readonly name: string; readonly bytes: Uint8Array }):
     Promise<{ readonly id: string; readonly duplicate: boolean }>;

@@ -73,16 +73,19 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const nowIso = () => clock.now().toISOString();
   const wait = async () => { await delay(); if (offline) throw S.networkError(); if (expired) throw demoError("Unauthorized"); };
 
+  const waitToWrite = async () => {
+    await wait();
+    if (delayNext > 0) { const ms = delayNext; delayNext = 0; await new Promise((r) => setTimeout(r, ms)); }
+  };
+  const answer = <R>(result: R): R => {
+    if (loseNext) { offline = loseNext.goOffline; loseNext = null; throw S.networkError(); }
+    return S.clone(result);
+  };
   async function idempotent<R>(operation: string, payload: unknown, opts: T.WriteOptions, run: () => R): Promise<R> {
     const key = opts?.idempotencyKey;
     if (!key) throw new TypeError(`${operation} needs an Idempotency-Key from the caller`);
-    await wait();
-    if (delayNext > 0) { const ms = delayNext; delayNext = 0; await new Promise((r) => setTimeout(r, ms)); }
+    await waitToWrite();
     const log = (outcome: DemoWrite["outcome"]) => writes.push({ operation, idempotencyKey: key, payload: S.clone(payload), outcome });
-    const answer = (result: R): R => {
-      if (loseNext) { offline = loseNext.goOffline; loseNext = null; throw S.networkError(); }
-      return S.clone(result);
-    };
     const fp = S.canonicalFingerprint(actor.userId, operation, payload), prev = replays.get(key);
     if (prev) {
       if (prev.fingerprint !== fp) { log("rejected"); throw S.conflict("idempotency_key_reused"); }
@@ -92,7 +95,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     try { result = run(); } catch (err) { log("rejected"); throw err; }
     log("applied"); replays.set(key, { fingerprint: fp, result: S.clone(result) }); return answer(result);
   }
-  const ctx: S.DemoCtx = { now: () => clock.now(), newId, wait, idempotent, parse: S.parseWith, actor: () => actor };
+  const ctx: S.DemoCtx = { now: () => clock.now(), newId, wait, waitToWrite, answer, idempotent, parse: S.parseWith, actor: () => actor };
 
   // Business profile state (formerly demo/business.ts).
   let profile: C.BusinessProfile = {
@@ -224,9 +227,14 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     return threads.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || key(a).localeCompare(key(b)));
   }
 
-  const agents = createDemoAgents({ ...ctx, contacts, intakeItems, replies, seed: seed.followUp });
-  const { seedWording, ...templates } = createDemoTemplates({ ...ctx, globalKilled: () => agents.globalAgentKill() });
-  const browser = createDemoBrowser(ctx);
+  const { companyBudget, ...agents } = createDemoAgents({
+    ...ctx, contacts, intakeItems, replies, seed: seed.followUp, suggestionSpend: (now) => suggestionSpend(now),
+    browserSpend: (now) => browserSpend(now),
+  });
+  const { seedWording, suggestionSpend, ...templates } = createDemoTemplates({
+    ...ctx, globalKilled: () => agents.globalAgentKill(), companyBudget,
+  });
+  const { browserSpend, ...browser } = createDemoBrowser({ ...ctx, companyBudget });
   const stages = createDemoStages({ ...ctx, deals, pipelines: () => pipelines, setPipelines: (next) => { pipelines = next; } });
   const enrichment = createDemoEnrichment({
     ...ctx, hasContact: (id) => contacts.has(id),
@@ -241,16 +249,20 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const managedConnections = createDemoManagedConnections(ctx);
   const billing = createDemoBilling({
     clock, wait, actor: () => actor,
-    switches: async () => {
+    switches: async (offer) => {
       const [followUp, reminder, review] = await Promise.all([
         agents.getFollowUpStatus(), templates.getAgentKindStatus("appointment_reminder"), templates.getAgentKindStatus("review_request"),
       ]);
       const of = (s: { blockedBy: C.FollowUpStopReason | null }, approved: boolean) =>
         C.planFeatureSwitch({ readOnly: false, running: true, approved, equipped: true, blockedBy: C.planFeatureBlock(s.blockedBy) });
+      // As the server does (PL-26, PL-27): the daily draft cap is no reason, and an offer decides the company budget again.
+      const company = companyBudget(clock.now()), budget = offer ? C.companyDailyBudgetMicros(offer.plan) : company.capMicros;
+      const own = followUp.blockedBy === "daily_cap" || followUp.blockedBy === "company_budget" ? null : followUp.blockedBy;
+      const blockedBy = own ?? (company.spentMicros >= budget ? "company_budget" : null);
       return {
         appointment_reminder: of(reminder, templates.hasUsableApproval("appointment_reminder")),
         review_request: of(review, templates.hasUsableApproval("review_request")),
-        inquiry_followup: of(followUp, true), missed_call_textback: "disabled",
+        inquiry_followup: of({ blockedBy }, true), missed_call_textback: "disabled",
       };
     },
   });

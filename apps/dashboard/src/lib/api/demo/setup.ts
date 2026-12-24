@@ -14,7 +14,8 @@ interface SetupCtx extends S.DemoCtx {
     kind: C.TemplatedKind, draft: { channel: C.DeliveryChannel; subject: string | null; body: string; timingHours: number },
   ): string | null;
 }
-const PREVIEWS = C.INDUSTRY_TEMPLATE_IDS.map((id) => C.industryTemplatePreview(C.INDUSTRY_TEMPLATES[id]));
+// IT-6: `general` stays out until this dashboard asks for it.
+const PREVIEWS = C.INDUSTRY_TEMPLATE_IDS.filter((id) => id !== C.GENERAL_TEMPLATE_ID).map((id) => C.industryTemplatePreview(C.INDUSTRY_TEMPLATES[id]));
 const pageKey = (id: string) => `zsb1_${id.replace(/-/g, "").padEnd(64, "0")}`;
 const invalidZone = () => errorFromBody(422, demoErrorBody("ValidationFailed", { reason: "invalid_time_zone" }));
 
@@ -85,16 +86,17 @@ export function createDemoSetup(ctx: SetupCtx) {
       return { applied: appliedView(), timeZone: ctx.profileTimeZone(), templates: S.clone(PREVIEWS) };
     },
     async applyTemplate(input: { templateId: string; timeZone: string }) {
-      await ctx.wait();
+      await ctx.waitToWrite();
       const req = ctx.parse(C.applyTemplateRequestSchema, input); S.requireOwner(ctx.actor);
-      if (!C.isIndustryTemplateId(req.templateId)) throw S.notFound();
+      // `general` is refused here until the screen that asks for its facts exists.
+      if (!C.isIndustryTemplateId(req.templateId) || req.templateId === C.GENERAL_TEMPLATE_ID) throw S.notFound();
       if (!zoneKnown(req.timeZone)) throw invalidZone();
       if (stored) {
         if (stored.result.templateId !== req.templateId) throw S.conflict("template_already_applied");
-        return { ...S.clone(stored), replayed: true } satisfies C.ApplyTemplateResponse;
+        return ctx.answer({ ...stored, replayed: true }) satisfies C.ApplyTemplateResponse;
       }
       stored = create(C.INDUSTRY_TEMPLATES[req.templateId], req.timeZone);
-      return { ...S.clone(stored), replayed: false };
+      return ctx.answer({ ...stored, replayed: false });
     },
     setBookingPagePublished: (pageId: string, published: boolean, opts: WriteOptions) => pageOp(
       "booking.page.set_published", pageId, { published }, C.setBookingPagePublishedRequestSchema, opts, (page, req) => {

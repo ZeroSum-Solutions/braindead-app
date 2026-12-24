@@ -7,7 +7,7 @@ import { bookingTimeZoneSchema } from "./booking.js";
 import { companyFactsPromptSchema } from "./company-facts.js";
 import { replyBodySchema, replySubjectSchema } from "./inbox.js";
 
-/** M6 agents (agents.md G-1..G-21). */
+/** M6 agents (agents.md G-1..G-22). */
 export const followUpSkipReasonSchema = z.enum([
   "no_email", "suppressed", "consent_denied", "contact_cap", "answered", "superseded", "model_error", "model_invalid",
   "global_killed", "disabled", "tenant_killed", "quiet_hours", "daily_cap",
@@ -15,7 +15,7 @@ export const followUpSkipReasonSchema = z.enum([
 export type FollowUpSkipReason = z.infer<typeof followUpSkipReasonSchema>;
 export const followUpSwitchReasonSchema = z.enum(["global_killed", "disabled", "tenant_killed", "quiet_hours", "daily_cap"]);
 export type FollowUpSwitchReason = z.infer<typeof followUpSwitchReasonSchema>;
-export const followUpStopReasonSchema = z.enum([...followUpSwitchReasonSchema.options, "cost_cap", "stalled"]);
+export const followUpStopReasonSchema = z.enum([...followUpSwitchReasonSchema.options, "cost_cap", "stalled", "company_budget"]);
 export type FollowUpStopReason = z.infer<typeof followUpStopReasonSchema>;
 export const isStopReason = (reason: FollowUpSkipReason): reason is FollowUpSwitchReason =>
   (followUpSwitchReasonSchema.options as readonly string[]).includes(reason);
@@ -42,6 +42,9 @@ export const maxCostMicrosPerDaySchema = intRange(0, 100_000_000);
 export const DEFAULT_MAX_COST_MICROS_PER_DAY = 1_000_000;
 const minuteOfDay = intRange(0, 1439);
 const agentZoneSchema = bookingTimeZoneSchema.refine((z) => z.length <= 100, "Time zone is too long");
+/** G-22: what all agents of the company spent on model calls in the last 24 hours, against its one budget. */
+export const companyBudgetSchema = obj({ spentMicros: nonnegInt, capMicros: nonnegInt, warning: z.boolean() });
+export type CompanyBudget = z.infer<typeof companyBudgetSchema>;
 const costFields = { costSpentMicros: nonnegInt, costCapMicros: maxCostMicrosPerDaySchema, costWarning: z.boolean() };
 
 export const followUpSettingsSchema = obj({
@@ -65,6 +68,7 @@ const statusBase = {
   revision: nonnegInt, updatedAt: instantSchema.nullable(),
   killed: obj({ at: instantSchema, by: idSchema, note: z.string().nullable() }).nullable(),
   globalKilled: z.boolean(), blockedBy: followUpStopReasonSchema.nullable(), ...costFields,
+  companyBudget: companyBudgetSchema.optional(),
 };
 export const followUpStatusSchema = obj({ settings: followUpSettingsSchema, canDraft: z.boolean(), ...statusBase });
 export type FollowUpStatus = z.infer<typeof followUpStatusSchema>;

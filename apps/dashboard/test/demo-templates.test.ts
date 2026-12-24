@@ -74,6 +74,34 @@ describe("demo adapter: message templates & kind settings", () => {
     expect(agentKindStatusSchema.parse(await rApi.getAgentKindStatus(REM)).settings.enabled).toBe(false);
   });
 
+  it("shares one company budget between follow-ups and suggestions (G-22)", async () => {
+    const api = adapter(), cap = 1_000_000, ask = () => api.suggestTemplate(REM, { channel: "email" }, key());
+    const figures = async () => [(await api.getFollowUpStatus()).companyBudget, (await api.getAgentKindStatus(REV)).companyBudget];
+    const before = (await api.getFollowUpStatus()).companyBudget!.spentMicros;
+    await ask();
+    const after = { spentMicros: before + 87, capMicros: cap, warning: false };
+    expect(await figures()).toEqual([after, after]);
+    const drafting = adapter(); await drafting.startFollowUpRun(key());
+    expect((await drafting.getAgentKindStatus(REV)).companyBudget!.spentMicros).toBe(before + 87);
+    api.setOtherAgentSpend(cap - before - 87 - 86);
+    const refused = await failure(ask());
+    expect(refused).toMatchObject({ kind: "conflict", reason: "company_budget",
+      message: "Your agents and website tasks together reached the company's daily limit. Try again later." });
+    expect((await api.getFollowUpStatus()).blockedBy).toBeNull();
+    const run = await api.startFollowUpRun(key());
+    expect(run).toMatchObject({ status: "stopped", stopReason: "company_budget", drafted: 0 });
+    api.setOtherAgentSpend(cap);
+    expect(await api.getFollowUpStatus()).toMatchObject({ canDraft: false, blockedBy: "company_budget", companyBudget: { warning: true } });
+    const { settings, revision } = await api.getAgentKindStatus(REM);
+    const reminders = await api.updateAgentKindSettings(REM, { ...settings, enabled: true, maxCostMicrosPerDay: 87, expectedRevision: revision }, key());
+    expect(reminders).toMatchObject({ canRun: true, blockedBy: null });
+    // The kind's own limit gives the reason when both refuse.
+    for (const spent of [cap, 0]) {
+      api.setOtherAgentSpend(spent); await expectFail(ask(), { kind: "conflict", reason: "cost_cap",
+        message: "This agent's daily limit for the writing service is used up or set to zero." });
+    }
+  });
+
   it("toggles kind settings with revision checks, requires https reviewUrl, blocks staff, and runs/kills", async () => {
     const api = adapter(), status = agentKindStatusSchema.parse(await api.getAgentKindStatus(REV));
     const rInput = await settingsOf(api, REV), reviewUrl = "https://g.page/r/halden/review";

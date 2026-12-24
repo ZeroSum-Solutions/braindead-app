@@ -1,7 +1,7 @@
 // PL-26/PL-27: feature facts from runtime sources (agentKindStatus, standing approvals, voice_numbers, heartbeats).
 import {
-  PLAN_FEATURE_KINDS, planFeatureBlock, planFeatureRunners, planFeatureSwitch, planModelCapMicros,
-  type PlanFeatureBlock, type PlanFeatureKind, type PlanFeatureSwitch, type PlanLimits, type PlanRunner, type TemplatedKind,
+  PLAN_FEATURE_KINDS, companyDailyBudgetMicros, planFeatureBlock, planFeatureRunners, planFeatureSwitch, planModelCapMicros,
+  type PlanCatalogEntry, type PlanFeatureBlock, type PlanFeatureKind, type PlanFeatureSwitch, type PlanRunner, type TemplatedKind,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { agentKindStatus } from "../agents/controls.js";
@@ -12,7 +12,8 @@ import { has, one } from "./shared.js";
 export interface PlanFeatureFacts {
   readonly running: boolean; readonly blockedBy: PlanFeatureBlock | null;
   readonly approved: boolean; readonly equipped: boolean;
-  readonly budget?: { readonly spentMicros: number; readonly ownCapMicros: number };
+  /** What an offer needs to decide the model budget again. Set only when nothing but a budget could block the kind. */
+  readonly budget?: { readonly spentMicros: number; readonly ownCapMicros: number; readonly companySpentMicros: number };
 }
 export interface PlanFeatureDeploy { readonly voiceWebhook: boolean }
 const AGENT_FEATURES = [
@@ -33,8 +34,9 @@ export async function planFeatureFacts(
     const status = await agentKindStatus(tx, tenantId, kind, now);
     const blockedBy = planFeatureBlock(status.blockedBy);
     if (kind === "inquiry_followup") {
-      const budget = status.blockedBy === "cost_cap"
-        ? { spentMicros: status.costSpentMicros, ownCapMicros: status.settings.maxCostMicrosPerDay } : undefined;
+      const budget = blockedBy !== null && blockedBy !== "cost_cap" && blockedBy !== "company_budget" ? undefined
+        : { spentMicros: status.costSpentMicros, ownCapMicros: status.settings.maxCostMicrosPerDay,
+          companySpentMicros: status.companyBudget.spentMicros };
       facts[kind] = { running: live(kind, null), blockedBy, approved: true, equipped: true, ...(budget ? { budget } : {}) };
       continue;
     }
@@ -54,9 +56,11 @@ export async function planFeatureFacts(
 }
 
 export const planFeatureSwitches = (
-  facts: Readonly<Record<PlanFeatureKind, PlanFeatureFacts>>, readOnly: boolean, offer?: PlanLimits,
+  facts: Readonly<Record<PlanFeatureKind, PlanFeatureFacts>>, readOnly: boolean, offer?: Pick<PlanCatalogEntry, "plan" | "limits">,
 ): Record<PlanFeatureKind, PlanFeatureSwitch> => Object.fromEntries(PLAN_FEATURE_KINDS.map((kind) => {
   const { budget, ...fact } = facts[kind];
-  const room = offer && budget && budget.spentMicros < Math.min(budget.ownCapMicros, planModelCapMicros(offer));
-  return [kind, planFeatureSwitch({ readOnly, ...fact, ...(room ? { blockedBy: null } : {}) })];
+  if (!offer || !budget) return [kind, planFeatureSwitch({ readOnly, ...fact })];
+  const room = budget.spentMicros < Math.min(budget.ownCapMicros, planModelCapMicros(offer.limits))
+    && budget.companySpentMicros < companyDailyBudgetMicros(offer.plan);
+  return [kind, planFeatureSwitch({ readOnly, ...fact, blockedBy: room ? null : "cost_cap" })];
 })) as Record<PlanFeatureKind, PlanFeatureSwitch>;

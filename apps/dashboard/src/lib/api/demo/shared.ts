@@ -1,4 +1,6 @@
-import { uuidSchema, type ApprovalRecord, type BookingPageSummary, type FollowUpRun, type ReplyRecord } from "@zs/contracts";
+import {
+  companyDailyBudgetMicros, uuidSchema, type ApprovalRecord, type BookingPageSummary, type CompanyBudget, type FollowUpRun, type ReplyRecord,
+} from "@zs/contracts";
 import type { z } from "zod";
 import { zonedParts } from "../../time";
 import { ApiError, defaultMessage, demoError, demoValidationError } from "../errors";
@@ -16,6 +18,10 @@ export interface DemoActor { role: DemoRole; userId: string }
 interface KillMark { at: string; by: string; note: string | null }
 export interface DemoCtx {
   now(): Date; newId(): string; wait(): Promise<void>; actor(): DemoActor;
+  /** `wait`, plus the time that `delayNextWrite` asked for. */
+  waitToWrite(): Promise<void>;
+  /** The answer to a write that went through, unless `loseNextResponse` asked to lose it. */
+  answer<T>(result: T): T;
   idempotent<T>(op: string, payload: unknown, options: WriteOptions, run: () => T): Promise<T>;
   parse<T extends z.ZodType>(schema: T, value: unknown): z.output<T>;
 }
@@ -99,6 +105,11 @@ export function inQuietHours(s: { quietStartMinute: number; quietEndMinute: numb
   const { minute } = zonedParts(now, s.timeZone);
   return start < end ? minute >= start && minute < end : minute >= start || minute < end;
 }
+/** agents.md G-22 on the demo's Studio trial: one budget for follow-up drafts, wording suggestions and website tasks. */
+export const demoCompanyBudget = (spentMicros: number): CompanyBudget => {
+  const capMicros = companyDailyBudgetMicros("studio");
+  return { spentMicros, capMicros, warning: spentMicros * 5 >= capMicros * 4 };
+};
 export const firstBlock = <R extends string>(checks: [boolean, R][]): R | null => checks.find(([hit]) => hit)?.[1] ?? null;
 export const sha256Hex = async (data: BufferSource) =>
   [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((b) => b.toString(16).padStart(2, "0")).join("");
