@@ -360,7 +360,7 @@ every action type, whatever client renders it, so what a card needs comes from t
   whose outcome is not known (a timeout, a crash) is never sent again: at most one alert, and Home's count still shows
   what waits. Only when the push service answered that it did not take the message is it tried again, up to 3 times in all.
 - What arrived together goes in one message, and a device gets at most one message in 5 minutes. What arrives within
-  those 5 minutes waits for the next message.
+  those 5 minutes waits for the next message. Turning alerts off and on again makes a new device, so its 5 minutes start over.
 - The message holds a count and, when it is about one approval, that approval's ID. It holds nothing else: no
   customer, address, message text, summary or company name. The phone shows fixed words, so none of these can reach a
   lock screen. It is also encrypted to the device, so the push service cannot read it.
@@ -372,7 +372,8 @@ every action type, whatever client renders it, so what a card needs comes from t
 - Tapping an alert about one approval opens that approval's card, and one about several opens the queue. A signed-out
   owner signs in first and then lands there. An approval that no longer waits, or that the signed-in member cannot see,
   says so.
-- Signing out turns alerts off on that phone.
+- Signing out turns alerts off on that phone. When a session only ended they stay on, because an alert leads back through
+  sign-in. A phone that still takes another member's alerts says so, and whoever is signed in can turn them off there.
 
 ## Source record
 
