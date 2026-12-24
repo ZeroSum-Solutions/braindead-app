@@ -21,12 +21,17 @@ export const DETAILS_NOT_SAVED = "This business was set up with another template
   "Your details were not saved. You can enter them in Settings.";
 export const CHANGED_MEANWHILE = "Nothing was set up, because the business details were saved again meanwhile. Open Setup and check them.";
 
-/** A lost answer is asked for once more. That is safe: the server repeats the answer of a setup that went through (IT-4). */
-export async function applyAndAsk(api: Pick<ZsApi, "applyTemplate">, input: ApplyTemplateRequest): Promise<ApplyTemplateResponse> {
+/**
+ * A lost answer is asked for once more. That is safe: the server repeats the answer of a setup that went through (IT-4).
+ * `checkCompany` runs first, because the owner can have signed in to another company meanwhile.
+ */
+export async function applyAndAsk(
+  api: Pick<ZsApi, "applyTemplate">, input: ApplyTemplateRequest, checkCompany: () => Promise<void>,
+): Promise<ApplyTemplateResponse> {
   let lost: unknown;
   try { return await api.applyTemplate(input); } catch (e) { if (isDefinitive(e)) throw e; lost = e; }
   await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS));
-  try { return { ...(await api.applyTemplate(input)), replayed: false }; } catch (e) {
+  try { await checkCompany(); return { ...(await api.applyTemplate(input)), replayed: false }; } catch (e) {
     // Only a conflict tells what became of the first try. After any other refusal it can still have gone through.
     throw isApiError(e, "conflict") || isApiError(e, "unauthorized") ? e : lost;
   }
@@ -45,14 +50,19 @@ const templateOf = (input: unknown) => (input as ApplyTemplateRequest | undefine
  * The phone's Back or another page can close the screen before the answer comes. Then a toast tells the owner how it ended.
  */
 export function useApplyTemplate({ id, label }: Pick<IndustryTemplatePreview, "id" | "label">, onEnd?: (end: SetupEnd) => Promise<void>) {
-  const [api, router, qc, { keys }, toast, { setBusinessName }] =
+  const [api, router, qc, { keys }, toast, { setBusinessName, checkCompany }] =
     [useApi(), useRouter(), useQueryClient(), useKeys(), useToast(), useSession()];
-  const open = useRef(false);
+  const [open, sent] = [useRef(false), useRef(false)];
   useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
   const signedOut = () => !qc.getMutationCache().find({ mutationKey: APPLY }); // Signing out empties the cache.
   const apply = useMutation({
     mutationKey: APPLY,
-    mutationFn: (input: ApplyTemplateRequest) => applyAndAsk(api, input),
+    mutationFn: async (input: ApplyTemplateRequest) => {
+      sent.current = false;
+      await checkCompany();
+      sent.current = true;
+      return applyAndAsk(api, input, checkCompany);
+    },
     // Without a signal it fails instead of waiting for one, so the owner reads why and can try again.
     networkMode: "always",
     onSuccess: (res, input) => {
@@ -71,7 +81,7 @@ export function useApplyTemplate({ id, label }: Pick<IndustryTemplatePreview, "i
         if (!open.current && !signedOut()) toast(CHANGED_MEANWHILE, "danger");
         return;
       }
-      const lost = !isDefinitive(e), reason = isApiError(e, "conflict") ? e.reason : undefined;
+      const lost = sent.current && !isDefinitive(e), reason = isApiError(e, "conflict") ? e.reason : undefined;
       if (lost) void onEnd?.("unsure");
       else if (reason === "template_already_applied" || reason === "setup_facts_differ") void onEnd?.("done");
       // The setup that won replaces this screen, so the reason goes in a toast.

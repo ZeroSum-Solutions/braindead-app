@@ -10,7 +10,7 @@ import { ConnectionsView } from "../src/components/account/connections-view";
 import {
   createDealWithValue, dealValueFor, NewDealButton, NO_OPEN_STAGE_REASON, NO_PIPELINE_REASON, PIPELINES_NOT_LOADED, SETUP_NOT_LOADED,
 } from "../src/components/customers/new-deal-dialog";
-import { GeneralSetup } from "../src/components/setup/general-setup";
+import { DETAILS_NOT_READ, GeneralSetup } from "../src/components/setup/general-setup";
 import { SetupLine } from "../src/components/home/setup-line";
 import {
   ApplyTemplate, CALENDAR_CLASH_ADVICE, CHOOSE_DESCRIPTION, HOURS_YOU_GIVE, OWNER_ONLY_TOGGLE, SENDING_OFF, SetupView, STAFF_SETUP_DESCRIPTION,
@@ -96,6 +96,9 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
     expect(form((c) => c.setQueryData(keys.business, business))).not.toContain('type="time"');
     has(form((c) => c.setQueryData(keys.business, { ...business, timeZone: "EST5EDT" })), '<option value="" selected="">Choose a time zone</option>');
     has(form((c) => failQuery(c, keys.business, err())), "Something went wrong on our side", "All templates");
+    const unread = form((c) => c.setQueryData(keys.business, { ...business, factsUnavailable: true }));
+    has(unread, DETAILS_NOT_READ, "All templates");
+    expect(unread).not.toContain("Check the result");
   });
 
   it("asks once more after a lost answer, and stays unsure unless the second answer tells what became of it", async () => {
@@ -104,9 +107,11 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
       const [lost, status] = [new ApiError("network", "Gone."), (kind: "forbidden" | "conflict" | "unauthorized", code: number) => new ApiError(kind, kind, code)];
       const [no, taken, out] = [status("forbidden", 403), status("conflict", 409), status("unauthorized", 401)];
       const done = { actionId: PAGE, replayed: true, result: {} } as never;
-      const run = async (...answers: unknown[]) => {
+      const other = new ApiError("forbidden", "Another company.", 403), same = async () => undefined;
+      const run = async (...answers: unknown[]) => runAs(same, ...answers);
+      const runAs = async (check: () => Promise<void>, ...answers: unknown[]) => {
         const applyTemplate = vi.fn(async () => { const next = answers.shift(); if (next instanceof Error) throw next; return next as never; });
-        const end = applyAndAsk({ applyTemplate }, { templateId: "jewelry", timeZone: "UTC" }).catch((e: unknown) => e);
+        const end = applyAndAsk({ applyTemplate }, { templateId: "jewelry", timeZone: "UTC" }, check).catch((e: unknown) => e);
         await vi.runAllTimersAsync();
         return [await end, applyTemplate.mock.calls.length];
       };
@@ -117,6 +122,8 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
         const [got, calls] = await run(lost, second);
         expect([(got as ApiError).kind, calls]).toEqual([end!.kind, 2]);
       }
+      // Signed in to another company by then: the second ask is not sent, and the first may have gone through.
+      expect(await runAs(async () => { throw other; }, lost, done)).toEqual([lost, 1]);
     } finally { vi.useRealTimers(); }
   });
 

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { DEMO_TENANT_ID } from "../src/lib/api/demo/seed";
 import {
   actAs, btn, clickBtn, clickLnk, dlg, expectAlert, expectGone, expectHidden, expectInvalid, expectNoOverflow, expectStatus, expectTexts,
   expectTids, expectValues, fillLabels, h1, lnk, mainNav, navTo, openAccountItem, openAccountMenu, openPage, shot, sw, tid,
@@ -112,6 +113,7 @@ test("a business outside the four industries gives its details once and is set u
   await expectTids(page, { "preview-stages": "In conversation" }, true);
   await expect(page.getByText("The page starts off line. You take it live from Setup.")).toBeVisible();
   await expect(page.getByText(/^These replace what Settings holds\./)).toBeVisible();
+  await expect(page.getByText("If a booking page is live already, customers see the new business name there at once.")).toBeVisible();
   await expectNoOverflow(page);
   await shot(page, "setup-details-confirm", info.project.name);
 
@@ -199,18 +201,31 @@ test("without a signal the owner reads why at once, and an old reason does not c
   await context.setOffline(true);
   await page.evaluate(() => { window.__zsDemo!.setOffline(true); });
   await clickBtn(page, "Set up my business");
-  await expect(page.getByRole("main").getByRole("alert").first()).toContainText("You look offline");
+  await expectAlert(page.getByRole("main"), "You look offline", true); // The request never left, so nothing is in doubt.
   await context.setOffline(false);
   await page.evaluate(() => { window.__zsDemo!.setOffline(false); });
   await page.goBack();
   await expect(h1(page, "About your business")).toBeVisible();
   await clickBtn(page, "Check the result");
   await expect(h1(page, "Check and confirm")).toBeVisible();
-  await expect(tid(page, "details-unsure")).toBeVisible();
-  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(1);
+  await expectGone(page.getByRole("main").getByRole("alert"));
   await clickBtn(page, "Change the details");
   await expect(h1(page, "About your business")).toBeVisible();
-  await expect(page.getByRole("main").getByRole("alert")).toHaveCount(1);
+  await expectGone(page.getByRole("main").getByRole("alert"));
+});
+
+test("a tab that is left open does not save into the company of another tab", async ({ page }) => {
+  await openDetails(page);
+  await fillDetails(page);
+  await clickBtn(page, "Check the result");
+  await page.evaluate(() => { window.__zsDemo!.signInElsewhere("another-company"); });
+  await clickBtn(page, "Set up my business");
+  await expectAlert(page.getByRole("main"), "You are signed in to another company now, in another tab. Nothing was sent.", true);
+  await expect(h1(page, "Check and confirm")).toBeVisible();
+  // Signed in to this company again, the same form goes through.
+  await page.evaluate((id) => { window.__zsDemo!.signInElsewhere(id); }, DEMO_TENANT_ID);
+  await clickBtn(page, "Set up my business");
+  await expectStatus(page, "Set up with General business.");
 });
 
 test("pressing again after a lost answer ends with the new name and the new calendar", async ({ page }) => {
@@ -235,8 +250,8 @@ test("pressing again after a lost answer ends with the new name and the new cale
   await expect(h1(page, "Check and confirm")).toBeFocused();
   await expect(h1(page, "Check and confirm")).toBeInViewport({ ratio: 1 });
   await expect(unsure).toBeVisible();
-  await clickBtn(page, "Set up my business");
-  await expect(btn(page, "Set up my business")).toHaveAttribute("aria-busy", "true");
+  await clickBtn(page, "Set up my business"); // Still without a signal. That says nothing about the first try.
+  await expect(btn(page, "Set up my business")).toHaveAttribute("aria-busy", "false");
   await expect(unsure).toBeVisible();
   // The press follows at once, before a read in the background finds the new setup.
   await btn(page, "Set up my business").evaluate((button: HTMLElement) => { window.__zsDemo!.setOffline(false); button.click(); });

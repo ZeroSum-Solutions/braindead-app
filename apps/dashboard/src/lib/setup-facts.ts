@@ -4,6 +4,7 @@ import {
   type ApplyTemplateRequest, type BusinessProfile, type SetupFacts, type Weekday,
 } from "@zs/contracts";
 import { zoneName } from "./agents";
+import type { BusinessProfileView } from "./api/types";
 import {
   hoursInput, parseServices, serverFieldMessage, toBusinessForm, WEEKDAY_NAMES, type BusinessForm,
 } from "./business-profile";
@@ -17,6 +18,11 @@ export type SetupErrors = Partial<Record<SetupField, string>>;
 export type GeneralRequest = ApplyTemplateRequest & { facts: SetupFacts };
 export type SetupFormRead = { ok: true; request: GeneralRequest } | { ok: false; errors: SetupErrors; days: readonly Weekday[] };
 
+/**
+ * The saved details, or nothing when this dashboard cannot read all of them. The form would show the missing ones as
+ * blank, and confirming would replace what the owner never saw (business-profile.md BP-10).
+ */
+export const readable = (profile: BusinessProfileView | undefined) => (profile?.factsUnavailable ? undefined : profile);
 /** A browser can report a zone that the server refuses, like EST5EDT. */
 const zoneTaken = (zone: string) => bookingTimeZoneSchema.safeParse(zone).success;
 export function toSetupForm(profile: BusinessProfile, browserZone: string): SetupForm {

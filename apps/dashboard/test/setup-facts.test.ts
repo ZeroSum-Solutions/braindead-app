@@ -2,7 +2,7 @@
 import { applyTemplateRequestSchema, WEEKDAYS, type BusinessProfile } from "@zs/contracts";
 import { describe, expect, it } from "vitest";
 import type { DayHours } from "../src/lib/business-profile";
-import { readSetupForm, savedInstead, toSetupForm, type SetupForm } from "../src/lib/setup-facts";
+import { readable, readSetupForm, savedInstead, toSetupForm, type SetupForm } from "../src/lib/setup-facts";
 
 const profile: BusinessProfile = { displayName: "Rowe Studio", legalName: null, phoneE164: null, timeZone: null, currency: "USD",
   postalAddress: null, description: null, services: [], hours: null, tone: "Warm.", policies: [], factMarks: {}, revision: 1,
@@ -33,6 +33,10 @@ describe("general setup form", () => {
       hours: { mon: { open: "09:00", close: "17:00" }, tue: { open: "10:30", close: "24:00" }, wed: { open: "00:00", close: "24:00" },
         thu: null, fri: null, sat: null, sun: null } } } });
     expect(applyTemplateRequestSchema.safeParse(read.ok && read.request).success).toBe(true);
+  });
+
+  it("does not start from details that could not all be read (BP-10)", () => {
+    expect([readable(profile), readable({ ...profile, factsUnavailable: true }), readable(undefined)]).toEqual([profile, undefined, undefined]);
   });
 
   it("takes services from a spreadsheet, with a tab in the line", () => {

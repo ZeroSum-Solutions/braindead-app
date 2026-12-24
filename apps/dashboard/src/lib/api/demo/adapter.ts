@@ -25,6 +25,9 @@ export interface DemoAdapterOptions { clock?: DemoClock; newId?: () => string; l
 export interface DemoControls extends
   DemoAgentControls, DemoTemplateControls, DemoBrowserControls, DemoCalendarControls, DemoManagedConnectionsControls, DemoSetupControls {
   editBusinessElsewhere(changes?: C.BusinessProfileChanges): C.BusinessProfile;
+  /** Another tab signs in to this company. `readSession` is what a tab reads to notice it. */
+  signInElsewhere(tenantId: string): void;
+  readSession(): Promise<{ status: "signed_in"; tenantId: string; userId: string; role: DemoRole }>;
   actAs(role: DemoRole): void; currentActor(): DemoActor; onActorChange(listener: () => void): () => void;
   bookAsSomeoneElse(resourceId: string, startsAt: string): C.BookingRecord;
   editDealElsewhere(dealId: string, details?: Partial<Pick<C.DealSummary, "value" | "leadSource">>): C.DealRecord;
@@ -69,6 +72,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   let pipelines = S.clone(options.pipelines ?? [DEMO_PIPELINE]);
   const resources = S.clone(DEMO_RESOURCES), bookingPages = [S.clone(DEMO_BOOKING_PAGE)];
   let actor: DemoActor = { role: "owner", userId: DEMO_OWNER.userId };
+  let signedInTo = DEMO_TENANT_ID;
   const actorListeners = new Set<() => void>();
   const nowIso = () => clock.now().toISOString();
   const wait = async () => { await delay(); if (offline) throw S.networkError(); if (expired) throw demoError("Unauthorized"); };
@@ -543,6 +547,8 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     setOpenHours(weekday, hours) { for (const r of resources) if (hours) r.hours[weekday] = [...hours]; else delete r.hours[weekday]; },
     actAs(role) { actor = { role, userId: (role === "owner" ? DEMO_OWNER : DEMO_STAFF).userId }; for (const l of actorListeners) l(); },
     currentActor: () => ({ ...actor }),
+    signInElsewhere(id) { signedInTo = id; },
+    readSession: async () => { await wait(); return { status: "signed_in", tenantId: signedInTo, ...actor }; },
     onActorChange(l) { actorListeners.add(l); return () => { actorListeners.delete(l); }; },
   };
 }

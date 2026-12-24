@@ -18,7 +18,7 @@ import type { BusinessProfileView } from "@/lib/api/types";
 import type { DayHours } from "@/lib/business-profile";
 import { browserZone, useBusinessProfile, useKeys } from "@/lib/queries";
 import {
-  readSetupForm, savedInstead, SETUP_FIELDS, toSetupForm, type GeneralRequest, type SetupField, type SetupForm, type SetupFormRead,
+  readable, readSetupForm, savedInstead, SETUP_FIELDS, toSetupForm, type GeneralRequest, type SetupField, type SetupForm, type SetupFormRead,
 } from "@/lib/setup-facts";
 import { useSetupSteps } from "./setup-steps";
 import { hoursNodes, PreviewCard, TemplatePreview } from "./template-preview";
@@ -34,6 +34,8 @@ const NEWS = {
 } as const;
 type News = keyof typeof NEWS;
 const LEAD = "This is what your business gets. Check it, then press the button at the end.";
+export const DETAILS_NOT_READ = "Your saved business details can't all be shown until the server is updated. " +
+  "Setup waits for that, so that it does not replace something you have not seen.";
 const HINTS: Record<SetupField, string> = {
   displayName: "Customers see this name.",
   description: "One or two sentences, like We tune and repair pianos at home.",
@@ -76,19 +78,21 @@ export function GeneralSetup({ template, draft, onDraft, onBack }: {
   template: IndustryTemplatePreview; draft: SetupDraft | null; onDraft: SetDraft; onBack: () => void;
 }) {
   const [profile, api, qc, { keys }] = [useBusinessProfile(), useApi(), useQueryClient(), useKeys()];
-  const untouched = useMemo<SetupDraft | null>(() => (profile.data ? { base: profile.data, form: toSetupForm(profile.data, browserZone()),
-    times: { open: "", close: "" }, news: null, checked: null } : null), [profile.data]);
+  const saved = readable(profile.data);
+  const untouched = useMemo<SetupDraft | null>(() => (saved ? { base: saved, form: toSetupForm(saved, browserZone()),
+    times: { open: "", close: "" }, news: null, checked: null } : null), [saved]);
   const shown = draft ?? untouched;
   /** Asks the server itself: `profile.refetch` gives the old details back when the page closes, and waits for a signal. */
   const reload = async () => {
-    try { return await api.getBusiness(); } catch { return undefined; } finally { void qc.invalidateQueries({ queryKey: keys.business }); }
+    try { return readable(await api.getBusiness()); } catch { return undefined; } finally { void qc.invalidateQueries({ queryKey: keys.business }); }
   };
   if (shown) return <DetailsFlow template={template} draft={shown} onDraft={onDraft} reload={reload} onBack={onBack} />;
   return (
     <>
       <BackButton label="All templates" onClick={onBack} />
       <PageHeader title={template.label} />
-      {profile.isError ? <ErrorNote error={profile.error} retry={() => void profile.refetch()} />
+      {profile.data ? <ErrorNote error={null} message={DETAILS_NOT_READ} retry={() => void profile.refetch()} />
+        : profile.isError ? <ErrorNote error={profile.error} retry={() => void profile.refetch()} />
         : <LoadingRows rows={4} label="Loading business details" />}
     </>
   );
@@ -151,6 +155,9 @@ function DetailsFlow({ template, draft, onDraft, reload, onBack }: {
           <p className="mt-3 text-xs text-meta">
             These replace what Settings holds. If you change your opening hours in Settings later, the bookable hours stay as they are here.
           </p>
+          {facts.displayName === base.displayName ? null : (
+            <p className="mt-2 text-xs text-meta">If a booking page is live already, customers see the new business name there at once.</p>
+          )}
         </PreviewCard>} />
       <div className="mt-4 space-y-4">
         <div ref={notice} className="space-y-3 empty:hidden">{failed}{news ? <NewsNote news={news} /> : null}</div>

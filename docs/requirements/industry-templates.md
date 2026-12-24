@@ -1,8 +1,8 @@
 # Industry templates
 
-Status: contract, revision 5 (2026-12-24, ZSB-26). Revision 5 adds the `general` template and the facts an
+Status: contract, revision 6 (2026-12-24, ZSB-26). Revision 5 adds the `general` template and the facts an
 owner confirms with it (IT-12), under the plan `docs/plans/2026-12-23-cloud-run.md`; Go live
-(IT-13) is still owed. Approved by delegation: the owner asked for an autonomous
+(IT-13) is still owed. Revision 6 applies the outside review of the phone screen (IT-7). Approved by delegation: the owner asked for an autonomous
 overnight build "suitable for all of the 4 starting industries" (2026-11-07) after naming them on
 2026-11-06; the owner confirms or revises this file on review. Code follows this file; a change to a
 numbered rule needs a new revision first. Revision 2 applies the spec review by GPT-6.1 Sol and
@@ -189,9 +189,15 @@ data), and any vertical integration beyond the connections catalog (`connections
   when there are none (the Settings form always starts blank, BP-16). A second
   step shows the result to confirm: the facts as they will be saved, the bookable hours, the pipeline,
   the appointment type, the booking page and that it starts off line, and the reminder. It says that the
-  facts replace what Settings holds. Going back keeps what was typed. After `stale_revision` the screen
+  facts replace what Settings holds and, when the name changes, that a booking page that is live already
+  shows the new name at once. Going back keeps what was typed. After `stale_revision` the screen
   loads the profile again, keeps what the owner typed, shows the newly saved value under each field where
   the two differ, and waits for a new confirm (the Settings form drops the draft instead, BP-7).
+  While the dashboard cannot read every saved fact (`factsUnavailable`), the form does not open, so it
+  replaces nothing the owner has not seen. Before each apply of any template, and before it asks again after
+  a lost answer, the dashboard checks that the company on screen is still the one signed in: another tab can
+  have signed in to another company. After a lost answer the screen says that it does not know whether the
+  business was set up, until an answer comes.
 
 - **IT-8 Recommended connections.** After apply, the connections screen lists the template's
   recommended connections first, in template order, with a "Recommended for <label>" line. A
@@ -346,6 +352,9 @@ data), and any vertical integration beyond the connections catalog (`connections
 - Browser coverage is the demo Playwright run per template; the live path is covered at API level.
 
 ## Changes
+
+Revision 6 (outside review of the phone screen): no form on facts that could not be read, a check of the
+signed-in company before each apply, and a sentence about a live booking page (IT-7).
 
 Revision 5 (ZSB-26): the `general` template (IT-2); facts confirmed and applied in the same action, a replay
 with different facts refused, bookable hours from the confirmed hours (IT-12); the id check in SQL widened

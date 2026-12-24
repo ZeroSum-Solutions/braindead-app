@@ -1,11 +1,25 @@
 import { describe, expect, it } from "vitest";
 import { sessionForRequest } from "../src/lib/server/session";
+import { assertSameCompany, OTHER_COMPANY, type Session } from "../src/lib/session";
 import { PILOT_COOKIE } from "../src/lib/server/supabase";
 import { createLiveHarness, forwardedClaims, LIVE_BUSINESS, ORIGIN, setCookies, signInThroughLink } from "./helpers/live";
 
 const req = (cookie?: string) => new Request(`${ORIGIN}/api/session`, { headers: cookie ? { Cookie: cookie } : {} });
 const signedIn = async () => { const h = createLiveHarness(); return { h, jar: await signInThroughLink(h) }; };
 const getJson = async (res: Response) => [res.status, await res.json()] as const;
+
+describe("the company of a tab", () => {
+  it("stops a write unless the same company is still signed in", async () => {
+    const check = (now: Session) => assertSameCompany("a", async () => now)
+      .then(() => "ok", (e: { kind: string; status: number | null; message: string }) => [e.kind, e.status, e.message]);
+    const member = { status: "signed_in", userId: "u", role: "owner" } as const;
+    expect(await check({ ...member, tenantId: "a" })).toBe("ok");
+    expect(await check({ ...member, tenantId: "b" })).toEqual(["forbidden", 403, OTHER_COMPANY]);
+    expect(await check({ status: "signed_out", reason: "expired" })).toMatchObject(["unauthorized", 401, expect.any(String)]);
+    expect(await check({ status: "signed_out", reason: "no_access" })).toMatchObject(["forbidden", 403, expect.any(String)]);
+    expect(await check({ status: "unavailable" })).toMatchObject(["network", null, expect.any(String)]);
+  });
+});
 
 describe("GET /api/session", () => { it("forwards /v1/me?include=profile and handles older/newer API shapes", async () => {
     const { h, jar } = await signedIn(); const live = h.api;

@@ -4,8 +4,9 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { roleCan, type Permission } from "@zs/contracts";
 import { z } from "zod";
-import { isApiError } from "./api";
+import { ApiError, isApiError } from "./api";
 import type { DemoControls } from "./api/demo/adapter";
+import { defaultMessage } from "./api/errors";
 import { DEMO_BUSINESS, DEMO_OWNER, DEMO_STAFF, DEMO_TENANT_ID } from "./api/demo/seed";
 import { useApiRuntime } from "./api/react";
 
@@ -22,6 +23,8 @@ interface SessionValue {
   signOut(reason: "expired" | "signed_out"): void;
   retry(): void;
   setBusinessName(name: string): void;
+  /** Throws unless the company that this tab shows is still the one signed in. */
+  checkCompany(): Promise<void>;
 }
 const SessionContext = createContext<SessionValue | null>(null);
 const SessionBody = z.object({
@@ -65,6 +68,21 @@ async function fetchSession(): Promise<Session> {
     if (r.status === 503) return { status: "unavailable", misconfigured: (await readErrorCode(r)) === "misconfigured" };
     return r.ok ? sessionFromBody(await r.json()) : { status: "unavailable" };
   } catch { return { status: "unavailable" }; }
+}
+
+export const OTHER_COMPANY = "You are signed in to another company now, in another tab. Nothing was sent. " +
+  "Sign in to this company again there, or reload this page.";
+/**
+ * Every tab uses the same sign-in. After a sign-in to another company in a second tab, this tab still shows the first
+ * company, and what it sends would go to the second.
+ */
+export async function assertSameCompany(tenantId: string, read: () => Promise<Session> = fetchSession): Promise<void> {
+  const now = await read();
+  if (now.status === "signed_in" && now.tenantId === tenantId) return;
+  if (now.status === "signed_in") throw new ApiError("forbidden", OTHER_COMPANY, 403);
+  if (now.status !== "signed_out") throw new ApiError("network", defaultMessage("network"));
+  throw now.reason === "no_access" ? new ApiError("forbidden", defaultMessage("forbidden"), 403)
+    : new ApiError("unauthorized", defaultMessage("unauthorized"), 401);
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
@@ -113,7 +131,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const shown = useMemo<Session>(() =>
     session.status === "signed_in" && renamed?.tenantId === session.tenantId ? { ...session, businessName: renamed.name } : session,
   [session, renamed]);
-  const value = useMemo(() => ({ session: shown, signOut, retry, setBusinessName }), [shown, signOut, retry, setBusinessName]);
+  const tenantId = session.status === "signed_in" ? session.tenantId : null;
+  const checkCompany = useCallback(async () => {
+    if (tenantId !== null) await assertSameCompany(tenantId, mode === "demo" && demo ? demo.readSession : fetchSession);
+  }, [tenantId, mode, demo]);
+  const value = useMemo(() => ({ session: shown, signOut, retry, setBusinessName, checkCompany }),
+    [shown, signOut, retry, setBusinessName, checkCompany]);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 
