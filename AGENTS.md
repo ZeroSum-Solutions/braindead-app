@@ -54,7 +54,8 @@ Layout (pnpm workspaces are `packages/*` and `apps/*`):
   research live there as work items and Pages; code lives here.
 - Put the work item key (`ZSB-<n>`) in the branch name or the PR title. The `plane-link`
   workflow then adds the PR to the work item, moves it to In Progress when the PR opens and to
-  Done when it merges. It is best effort and never fails a PR.
+  Done when it merges. It is best effort and never fails a PR. If the PR completes only part of the
+  item, write the key in the PR body instead: that links it and leaves its state alone.
 - The tracker address and API key are secrets of the `plane` environment (`PLANE_URL`,
   `PLANE_API_KEY`), which only `main` may use. Never write them in this public repo, and keep
   the workflow on `pull_request_target` with no checkout.
