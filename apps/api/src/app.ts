@@ -37,6 +37,7 @@ import { resendWebhookRoutes, type ResendWebhookConfig } from "./public/resend-w
 import { publicRoutes, RateLimited, type PublicIntakeConfig } from "./public/routes.js";
 import { shopifyEmbeddedRoutes } from "./public/shopify-embedded.js";
 import { SIGN_IN_LIMIT_PREFIX, signInLimitRoutes, type SignInLimitConfig } from "./public/sign-in-limit.js";
+import { SIGN_UP_PREFIX, signUpRoutes, type SignUpApiConfig } from "./public/sign-up.js";
 import { stripeWebhookRoutes, type StripeWebhookConfig } from "./public/stripe-webhook.js";
 import { twilioWebhookRoutes, type TwilioWebhookConfig } from "./public/twilio-webhook.js";
 import { unsubscribeRoutes, type UnsubscribeConfig } from "./public/unsubscribe.js";
@@ -60,6 +61,7 @@ export interface AppDependencies {
   readonly documentIntake?: DocumentIntakeConfig & DocumentIntakeApiConfig; readonly outreach?: OutreachAccessInput;
   /** approvals.md A-18: the public half of the key pair that signs alerts. Absent, no phone can turn them on. */
   readonly alerts?: { readonly publicKey: string };
+  readonly signUp?: SignUpApiConfig;
   readonly onError?: (error: unknown) => void; readonly ready?: () => Promise<boolean>;
 }
 export interface AppEnv { Variables: { session: Session; signal: AbortSignal; deadline: number } }
@@ -143,6 +145,7 @@ export function createApp(deps: AppDependencies) {
   if (publicIntake) { const r = publicRoutes(edge, publicIntake, requestEdge); app.route("/public/v1", r.api); app.route("/", r.site); }
   if (deps.unsubscribe) app.route("/public/v1", unsubscribeRoutes(edge, deps.unsubscribe, requestEdge));
   if (deps.signInLimit) app.route(SIGN_IN_LIMIT_PREFIX, signInLimitRoutes(edge, deps.signInLimit));
+  if (deps.signUp) app.route(SIGN_UP_PREFIX, signUpRoutes(edge, { limiter: limiter(), ...deps.signUp }));
   if (deps.resendWebhook) app.route("/", resendWebhookRoutes(edge, deps.resendWebhook, requestEdge));
   if (deps.resendInboundWebhook) app.route("/", resendInboundWebhookRoutes(edge, deps.resendInboundWebhook, requestEdge));
   if (deps.stripeWebhook) app.route("/", stripeWebhookRoutes(edge, deps.stripeWebhook, requestEdge));
@@ -240,6 +243,7 @@ export { allowAllBots, type BotCheck, type PublicIntakeConfig } from "./public/r
 export type {
   UnsubscribeConfig, SignInLimitConfig, ResendWebhookConfig, ResendInboundWebhookConfig, StripeWebhookConfig,
   GoogleCalendarConfig, ConnectionsApiConfig, TwilioWebhookConfig, TranscriptionApiConfig, DocumentIntakeApiConfig,
+  SignUpApiConfig,
 };
 export { createMemoryRateLimiter, DEFAULT_RATE_LIMITS, type RateLimiter, type RateLimits } from "./public/limiter.js";
 export { createPostgresRateLimiter } from "./public/postgres-limiter.js";

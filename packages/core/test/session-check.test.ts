@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { AuthUnavailable, createSupabaseSessionCheck, mapError, parseSessionCheckEnv, type SessionCheckInput } from "../src/index.js";
+import {
+  AuthUnavailable, createSupabaseSessionCheck, mapError, parseSessionCheckEnv, readLiveUser, type SessionCheckInput,
+} from "../src/index.js";
 
 const URL = "https://abcdefghijklmnopqrst.supabase.co", ACTOR = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
 const T0 = Date.parse("2026-10-19T08:00:00.000Z");
@@ -70,5 +72,31 @@ describe("Supabase session check & config", () => {
     expect(parseSessionCheckEnv({ SESSION_CHECK: "supabase", SUPABASE_URL: "http://127.0.0.1:54321",
       SUPABASE_ANON_KEY: "k", SESSION_CACHE_SECONDS: "0" }))
       .toEqual({ method: "supabase", supabaseUrl: "http://127.0.0.1:54321", anonKey: "k", cacheSeconds: 0 });
+    expect(() => createSupabaseSessionCheck({ supabaseUrl: "nope", anonKey: "k", clock: { now: () => new Date(T0) } })).toThrow(/Invalid URL/);
+  });
+
+  it("reads the live user, and takes an odd value in a field as the one that gives nothing", async () => {
+    const read = (answer: Response) => readLiveUser({ supabaseUrl: URL, anonKey: "anon", clock: { now: () => new Date(T0) },
+      fetch: async () => answer }, "h.p.s");
+    const whole = { email: "owner@example.com", email_confirmed_at: "2026-10-19T07:00:00Z", is_anonymous: false, app_metadata: { tenant_id: "t" } };
+    expect(await read(usr(whole))).toEqual({ id: ACTOR, ...whole });
+    const odd = usr({ email: 5, email_confirmed_at: 1, is_anonymous: "false", app_metadata: ["t"] });
+    expect(await read(odd.clone())).toEqual({ id: ACTOR, email: null, email_confirmed_at: null, is_anonymous: true, app_metadata: null });
+    expect(await mk([odd]).check.isLive(inp())).toBe(true);
+    expect(await read(ref(403, "session_not_found"))).toBeNull();
+  });
+
+  it("sends the token nowhere else, and ends with its caller or after its own time limit", async () => {
+    const seen: RequestInit[] = [];
+    const hang = ((_url: string, init: RequestInit) => { seen.push(init); return new Promise((_, reject) => {
+      init.signal!.addEventListener("abort", () => reject(init.signal!.reason)); }); }) as never;
+    const read = (timeoutMs: number, signal?: AbortSignal) =>
+      readLiveUser({ supabaseUrl: URL, anonKey: "anon", clock: { now: () => new Date(T0) }, fetch: hang, timeoutMs }, "h.p.s", signal);
+    await expect(read(20)).rejects.toBeInstanceOf(AuthUnavailable);
+    await expect(read(20, new AbortController().signal)).rejects.toBeInstanceOf(AuthUnavailable);
+    const caller = new AbortController(), waiting = read(60_000, caller.signal);
+    caller.abort();
+    await expect(waiting).rejects.toBeInstanceOf(AuthUnavailable);
+    expect(seen.map((init) => init.redirect)).toEqual(["error", "error", "error"]);
   });
 });

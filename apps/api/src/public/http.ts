@@ -1,5 +1,5 @@
 // Shared HTTP helpers for anonymous public and webhook routes (API-safe; no worker-only imports).
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { apiErrorBody, verifyResendWebhook, type EdgeDependencies, type ResendWebhookSecrets } from "@zs/core";
@@ -26,6 +26,16 @@ export const limitBody = (maxSize: number, headers?: Readonly<Record<string, str
   bodyLimit({ maxSize, onError: (c) => c.json(apiErrorBody("ValidationFailed", "Request body is too large"), 413, headers) });
 export const bearerOf = (c: Context<AppEnv>): string | null =>
   /^Bearer (\S+)$/.exec(c.req.header("Authorization") ?? "")?.[1] ?? null;
+/** Constant-time check of a shared bearer secret, which may be in rotation. */
+export function sharedBearer(secrets: { readonly current: string; readonly previous?: string }) {
+  const accepted = [secrets.current, ...(secrets.previous === undefined ? [] : [secrets.previous])].map(sha256Digest);
+  return (c: Context<AppEnv>): boolean => {
+    const token = bearerOf(c);
+    if (token === null) return false;
+    const given = sha256Digest(token);
+    return accepted.map((secret) => timingSafeEqual(given, secret)).some(Boolean);
+  };
+}
 
 export async function admitLimit(limiter: RateLimiter, edge: EdgeDependencies, c: Context<AppEnv>, charges: readonly Charge[]) {
   const taken = await limiter.take(charges, { signal: c.var.signal, remainingMs: () => c.var.deadline - edge.clock.now().getTime() });

@@ -37,11 +37,13 @@ export {
   DEFAULT_CLOCK_SKEW_SECONDS, DEFAULT_MAX_TOKEN_LIFETIME_SECONDS, JWT_VERIFIERS, PLACEHOLDER_JWT_SECRET,
   createHs256Verifier, createJwksVerifier, createVerifierFromConfig, formatEnvIssues, jwtEnvSchema, jwtSecretSchema,
   parseJwtEnv, secureUrlProblem, type JwtConfig, type JwtVerifierMethod, type SupabaseTokenOptions, type TokenVerifier, type VerifiedToken,
+  type IdentityVerifier,
 } from "./auth.js";
 export {
   AuthUnavailable, DEFAULT_SESSION_CACHE_SECONDS, MAX_SESSION_CACHE_SECONDS, SESSION_CHECKS,
   createLocalStubSessionCheck, createSessionCheckFromConfig, createSupabaseSessionCheck, parseSessionCheckEnv,
   sessionCheckEnvSchema, type SessionCheck, type SessionCheckConfig, type SessionCheckInput, type SupabaseSessionCheckOptions,
+  readLiveUser, type LiveUser,
 } from "./session-check.js";
 export { derivedId } from "./ids.js";
 export { DatabaseUnavailable } from "@zs/db";
