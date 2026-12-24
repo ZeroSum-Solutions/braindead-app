@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { DEMO_TENANT_ID } from "../src/lib/api/demo/seed";
+import { DEMO_BUSINESS, DEMO_TENANT_ID } from "../src/lib/api/demo/seed";
 import {
   actAs, btn, clickBtn, clickLnk, dlg, expectAlert, expectGone, expectHidden, expectInvalid, expectNoOverflow, expectStatus, expectTexts,
   expectTids, expectValues, fillLabels, h1, lnk, mainNav, navTo, openAccountItem, openAccountMenu, openPage, shot, sw, tid,
@@ -153,6 +153,12 @@ test("the details screen names what is missing and keeps what was typed", async 
   await page.getByLabel("Monday closes").fill("18:30");
   await clickBtn(page, "Check the result");
   await expect(h1(page, "Check and confirm")).toBeVisible();
+  // The same name as before changes nothing on a booking page.
+  await clickBtn(page, "Change the details");
+  await page.getByLabel("Business name").fill(DEMO_BUSINESS);
+  await clickBtn(page, "Check the result");
+  await expect(page.getByText(/^These replace what Settings holds\./)).toBeVisible();
+  await expectGone(page.getByText(/^If a booking page is live already/));
 });
 
 test("the phone's own Back goes one step back and keeps what was typed (IT-7)", async ({ page }) => {
@@ -214,18 +220,68 @@ test("without a signal the owner reads why at once, and an old reason does not c
   await expectGone(page.getByRole("main").getByRole("alert"));
 });
 
-test("a tab that is left open does not save into the company of another tab", async ({ page }) => {
+const ELSEWHERE = "You signed in to another company in another tab. Setup can't go on in this tab until you reload the page.Reload the page";
+const signInTo = (page: Page, tenantId: string) => page.evaluate((id) => { window.__zsDemo!.signInElsewhere(id); }, tenantId);
+/** The setup that was written, or the one asked for here when there was none. */
+const writtenOr = (page: Page, id: "crafts") => page.evaluate((t) => window.__zsDemo!.applyTemplateElsewhere(t).templateId, id);
+for (const [id, press] of [["general", "Set up my business"], ["fitness", "Set up with this template"]] as const) {
+  test(`a tab that is left open does not save ${id} into the company of another tab`, async ({ page }) => {
+    await openDetails(page);
+    if (id === "general") { await fillDetails(page); await clickBtn(page, "Check the result"); } else {
+      await clickBtn(page, "All templates");
+      await clickBtn(tid(page, `template-${id}`), "See the full preview");
+    }
+    await signInTo(page, "another-company");
+    await clickBtn(page, press);
+    await expectAlert(page.getByRole("main"), ELSEWHERE);
+    // Signed in to this company again, the tab can still hold what it read from the other one.
+    await signInTo(page, DEMO_TENANT_ID);
+    await clickBtn(page, press);
+    await expect(btn(page, press)).toHaveAttribute("aria-busy", "false");
+    await expectAlert(page.getByRole("main"), ELSEWHERE);
+    expect(await writtenOr(page, "crafts")).toBe("crafts");
+    await Promise.all([page.waitForEvent("load"), clickBtn(page, "Reload the page")]);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await expectGone(page.getByRole("main").getByRole("alert"));
+  });
+}
+
+test("a sign-in to another company after a lost answer keeps the doubt, and reads nothing from there", async ({ page }) => {
   await openDetails(page);
   await fillDetails(page);
   await clickBtn(page, "Check the result");
-  await page.evaluate(() => { window.__zsDemo!.signInElsewhere("another-company"); });
+  await page.evaluate(() => { window.__zsDemo!.loseNextResponse({ signInTo: "another-company" }); });
   await clickBtn(page, "Set up my business");
-  await expectAlert(page.getByRole("main"), "You are signed in to another company now, in another tab. Nothing was sent.", true);
+  await expect(tid(page, "details-unsure")).toBeVisible();
+  await expect(page.getByRole("main").getByRole("alert").first()).toHaveText(ELSEWHERE);
+  // A read of the setup would replace this step.
+  await page.waitForTimeout(500);
   await expect(h1(page, "Check and confirm")).toBeVisible();
-  // Signed in to this company again, the same form goes through.
-  await page.evaluate((id) => { window.__zsDemo!.signInElsewhere(id); }, DEMO_TENANT_ID);
+  expect(await writtenOr(page, "crafts")).toBe("general");
+});
+
+test("saved details that cannot all be read are never replaced (BP-10)", async ({ page }) => {
+  await openPage(page, "/setup", "Setup");
+  await page.evaluate(() => { window.__zsDemo!.hideFacts(); });
+  await clickBtn(tid(page, "template-general"), "Enter your details");
+  await expectAlert(page.getByRole("main"), "This page can't show all of your saved business details, and setup would replace them.", true);
+  await expectGone(btn(page, "Check the result"), page.getByLabel("Business name"));
+
+  // They can also change into that while the form is open.
+  await openDetails(page);
+  await fillDetails(page);
+  await clickBtn(page, "Check the result");
+  await page.evaluate(() => { window.__zsDemo!.editBusinessElsewhere({ description: "We sell pianos." }); window.__zsDemo!.hideFacts(); });
   await clickBtn(page, "Set up my business");
-  await expectStatus(page, "Set up with General business.");
+  await expect(tid(page, "details-hidden")).toContainText("this page can't show all of them. Nothing is set up yet.");
+  await expectGone(btn(page, "Set up my business"));
+  await clickBtn(page, "Change the details");
+  await expectValues(page, DETAILS);
+  await expectGone(page.getByText(/^Saved now:/));
+  await clickBtn(page, "Check the result");
+  await expect(h1(page, "Check and confirm")).toBeFocused();
+  await expect(tid(page, "details-hidden")).toBeVisible();
+  await expectGone(btn(page, "Set up my business"));
 });
 
 test("pressing again after a lost answer ends with the new name and the new calendar", async ({ page }) => {
@@ -238,7 +294,8 @@ test("pressing again after a lost answer ends with the new name and the new cale
   await clickBtn(page, "Set up my business");
   // Wherever the owner goes from here, the doubt stays until an answer comes.
   const unsure = tid(page, "details-unsure");
-  await expect(unsure).toHaveText("We don't know if your business was set up, because the connection dropped. Confirm again to find out.");
+  await expect(unsure).toHaveText("We don't know if your business was set up, because the connection dropped. " +
+    "Confirm again or reload the page to find out.");
   await expect.poll(() => clearOfTabBar(page, unsure)).toBe(true);
   await clickBtn(page, "Change the details");
   await expect(h1(page, "About your business")).toBeFocused();

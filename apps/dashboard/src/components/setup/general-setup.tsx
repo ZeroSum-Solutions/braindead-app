@@ -20,6 +20,7 @@ import { browserZone, useBusinessProfile, useKeys } from "@/lib/queries";
 import {
   readable, readSetupForm, savedInstead, SETUP_FIELDS, toSetupForm, type GeneralRequest, type SetupField, type SetupForm, type SetupFormRead,
 } from "@/lib/setup-facts";
+import { isOtherCompany } from "@/lib/session";
 import { useSetupSteps } from "./setup-steps";
 import { hoursNodes, PreviewCard, TemplatePreview } from "./template-preview";
 import { useApplyTemplate } from "./use-apply-template";
@@ -29,13 +30,16 @@ const NEWS = {
   changed: "The business details were saved again since you started. Nothing is set up yet, and what you typed is kept. " +
     "Where the saved value is different, it is shown under the field. Check them, then confirm again.",
   unread: "The business details were saved again since you started, and we couldn't load them. Nothing is set up yet. Try again.",
-  unsure: "We don't know if your business was set up, because the connection dropped. Confirm again to find out.",
+  hidden: "The business details were saved again since you started, and this page can't show all of them. Nothing is set up yet. " +
+    "Reload the page to start again from the saved details.",
+  unsure: "We don't know if your business was set up, because the connection dropped. Confirm again or reload the page to find out.",
   done: "This business is set up. Reload the page to see it.",
 } as const;
 type News = keyof typeof NEWS;
 const LEAD = "This is what your business gets. Check it, then press the button at the end.";
-export const DETAILS_NOT_READ = "Your saved business details can't all be shown until the server is updated. " +
-  "Setup waits for that, so that it does not replace something you have not seen.";
+/** What this setup must not replace: details the owner has not seen (business-profile.md BP-10). */
+export const DETAILS_NOT_READ = "This page can't show all of your saved business details, and setup would replace them. " +
+  "Reload the page. If that does not help, the app needs an update first.";
 const HINTS: Record<SetupField, string> = {
   displayName: "Customers see this name.",
   description: "One or two sentences, like We tune and repair pianos at home.",
@@ -84,14 +88,14 @@ export function GeneralSetup({ template, draft, onDraft, onBack }: {
   const shown = draft ?? untouched;
   /** Asks the server itself: `profile.refetch` gives the old details back when the page closes, and waits for a signal. */
   const reload = async () => {
-    try { return readable(await api.getBusiness()); } catch { return undefined; } finally { void qc.invalidateQueries({ queryKey: keys.business }); }
+    try { return await api.getBusiness(); } catch { return undefined; } finally { void qc.invalidateQueries({ queryKey: keys.business }); }
   };
   if (shown) return <DetailsFlow template={template} draft={shown} onDraft={onDraft} reload={reload} onBack={onBack} />;
   return (
     <>
       <BackButton label="All templates" onClick={onBack} />
       <PageHeader title={template.label} />
-      {profile.data ? <ErrorNote error={null} message={DETAILS_NOT_READ} retry={() => void profile.refetch()} />
+      {profile.data ? <ErrorNote error={null} message={DETAILS_NOT_READ} reload />
         : profile.isError ? <ErrorNote error={profile.error} retry={() => void profile.refetch()} />
         : <LoadingRows rows={4} label="Loading business details" />}
     </>
@@ -110,9 +114,9 @@ function DetailsFlow({ template, draft, onDraft, reload, onBack }: {
   const [heading, notice] = [useRef<HTMLHeadingElement>(null), useRef<HTMLDivElement>(null)];
   const { back } = steps;
   const apply = useApplyTemplate(template, async (end) => {
-    const latest = end === "stale" ? await reload() : undefined;
+    const read = end === "stale" ? await reload() : undefined, latest = readable(read);
     onDraft((now) => now && (latest ? { ...now, base: latest, news: "changed", checked: null } // Signing out empties it.
-      : { ...now, news: end === "stale" ? "unread" : end }));
+      : { ...now, news: end !== "stale" ? end : read ? "hidden" : "unread" }));
   });
   // Home opens after a setup that went through. Until then the button stays busy.
   const leaving = apply.data?.replayed === false, busy = apply.isPending || leaving, news = busy ? null : draft.news;
@@ -121,7 +125,7 @@ function DetailsFlow({ template, draft, onDraft, reload, onBack }: {
   // Nothing to confirm: the details changed elsewhere, the page was reloaded, or Forward came after an edit.
   const nothing = steps.confirming && checked === null;
   useEffect(() => { if (nothing) back(template.id); }, [nothing, back, template.id]);
-  const failed = apply.isError && !isSettingsChanged(apply.error) ? <ErrorNote error={apply.error} /> : null;
+  const failed = apply.isError && !isSettingsChanged(apply.error) ? <ErrorNote error={apply.error} reload={isOtherCompany(apply.error)} /> : null;
   useEffect(() => heading.current?.focus(), [confirming]);
   // Only when it appears: with an older notice, the confirm step opens at its heading.
   const told = !busy && (news !== null || failed !== null);
@@ -161,7 +165,7 @@ function DetailsFlow({ template, draft, onDraft, reload, onBack }: {
         </PreviewCard>} />
       <div className="mt-4 space-y-4">
         <div ref={notice} className="space-y-3 empty:hidden">{failed}{news ? <NewsNote news={news} /> : null}</div>
-        {news === "done" ? null
+        {news === "done" || news === "hidden" ? null
           : <ActionButton busy={busy} label="Set up my business" busyLabel="Set up my business" onClick={() => apply.mutate(checked)} />}
       </div>
     </>

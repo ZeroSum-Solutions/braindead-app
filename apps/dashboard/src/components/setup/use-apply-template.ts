@@ -8,7 +8,7 @@ import { isApiError, isSettingsChanged, type ZsApi } from "@/lib/api";
 import { useApi } from "@/lib/api/react";
 import { isDefinitive } from "@/lib/intent-key";
 import { useKeys } from "@/lib/queries";
-import { useSession } from "@/lib/session";
+import { isOtherCompany, useSession } from "@/lib/session";
 
 type Keys = ReturnType<typeof useKeys>["keys"];
 /** Everything one apply adds or changes. */
@@ -23,7 +23,7 @@ export const CHANGED_MEANWHILE = "Nothing was set up, because the business detai
 
 /**
  * A lost answer is asked for once more. That is safe: the server repeats the answer of a setup that went through (IT-4).
- * `checkCompany` runs first, because the owner can have signed in to another company meanwhile.
+ * `checkCompany` runs first, because the owner can have signed in to another company meanwhile. Then nothing more is sent.
  */
 export async function applyAndAsk(
   api: Pick<ZsApi, "applyTemplate">, input: ApplyTemplateRequest, checkCompany: () => Promise<void>,
@@ -33,7 +33,7 @@ export async function applyAndAsk(
   await new Promise((resolve) => setTimeout(resolve, ASK_AGAIN_MS));
   try { await checkCompany(); return { ...(await api.applyTemplate(input)), replayed: false }; } catch (e) {
     // Only a conflict tells what became of the first try. After any other refusal it can still have gone through.
-    throw isApiError(e, "conflict") || isApiError(e, "unauthorized") ? e : lost;
+    throw isApiError(e, "conflict") || isApiError(e, "unauthorized") || isOtherCompany(e) ? e : lost;
   }
 }
 
@@ -81,14 +81,16 @@ export function useApplyTemplate({ id, label }: Pick<IndustryTemplatePreview, "i
         if (!open.current && !signedOut()) toast(CHANGED_MEANWHILE, "danger");
         return;
       }
-      const lost = sent.current && !isDefinitive(e), reason = isApiError(e, "conflict") ? e.reason : undefined;
+      const elsewhere = isOtherCompany(e), lost = sent.current && (elsewhere || !isDefinitive(e));
+      const reason = isApiError(e, "conflict") ? e.reason : undefined;
       if (lost) void onEnd?.("unsure");
       else if (reason === "template_already_applied" || reason === "setup_facts_differ") void onEnd?.("done");
       // The setup that won replaces this screen, so the reason goes in a toast.
       if (reason === "template_already_applied") toast(input.facts ? DETAILS_NOT_SAVED : e.message, "info");
       else if (reason === "setup_facts_differ") toast(e.message, "info");
-      else if (!open.current) toast(lost ? NOT_SURE : e.message, "danger");
-      // After a lost answer the setup may have gone through, so every page reads it again.
+      else if (!open.current) toast(!lost ? e.message : elsewhere ? `${NOT_SURE} ${e.message}` : NOT_SURE, "danger");
+      // After a lost answer the setup may have gone through, so every page reads it again. Not from another company.
+      if (elsewhere) return;
       if (lost) void invalidateAll(qc, setupKeys(keys));
       else if (isApiError(e, "conflict")) void qc.invalidateQueries({ queryKey: keys.setup });
     },

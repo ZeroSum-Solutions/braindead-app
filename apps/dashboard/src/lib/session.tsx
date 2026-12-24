@@ -8,6 +8,7 @@ import { ApiError, isApiError } from "./api";
 import type { DemoControls } from "./api/demo/adapter";
 import { defaultMessage } from "./api/errors";
 import { DEMO_BUSINESS, DEMO_OWNER, DEMO_STAFF, DEMO_TENANT_ID } from "./api/demo/seed";
+import type { ApiRuntime } from "./api/index";
 import { useApiRuntime } from "./api/react";
 
 export type SignedOutReason = "expired" | "signed_out" | "no_access";
@@ -16,14 +17,17 @@ export type Session =
   | { status: "signed_in"; tenantId: string; userId: string; role: "owner" | "staff"; businessName?: string; email?: string }
   | { status: "signed_out"; reason: SignedOutReason }
   | { status: "signing_out"; failed: boolean }
-  | { status: "unavailable"; misconfigured?: boolean };
+  | { status: "unavailable"; misconfigured?: boolean; offline?: boolean };
 
 interface SessionValue {
   session: Session;
   signOut(reason: "expired" | "signed_out"): void;
   retry(): void;
   setBusinessName(name: string): void;
-  /** Throws unless the company that this tab shows is still the one signed in. */
+  /**
+   * Throws unless the company that this tab shows is still the one signed in. After another company was seen, it throws
+   * until the page is reloaded, because this tab can have read that company's details meanwhile.
+   */
   checkCompany(): Promise<void>;
 }
 const SessionContext = createContext<SessionValue | null>(null);
@@ -67,20 +71,28 @@ async function fetchSession(): Promise<Session> {
     if (r.status === 403) return { status: "signed_out", reason: "no_access" };
     if (r.status === 503) return { status: "unavailable", misconfigured: (await readErrorCode(r)) === "misconfigured" };
     return r.ok ? sessionFromBody(await r.json()) : { status: "unavailable" };
-  } catch { return { status: "unavailable" }; }
+  } catch { return { status: "unavailable", offline: true }; }
 }
 
-export const OTHER_COMPANY = "You are signed in to another company now, in another tab. Nothing was sent. " +
-  "Sign in to this company again there, or reload this page.";
+const OTHER_COMPANY = "other_company";
+export const isOtherCompany = (e: unknown) => isApiError(e, "forbidden") && e.code === OTHER_COMPANY;
+const otherCompany = () => new ApiError("forbidden",
+  "You signed in to another company in another tab. Setup can't go on in this tab until you reload the page.", 403, OTHER_COMPANY);
+/** Reads who is signed in now, from the server. */
+export const sessionReader = ({ mode, demo }: Pick<ApiRuntime, "mode" | "demo">): (() => Promise<Session>) =>
+  (mode === "demo" && demo ? demo.readSession : fetchSession);
 /**
  * Every tab uses the same sign-in. After a sign-in to another company in a second tab, this tab still shows the first
  * company, and what it sends would go to the second.
  */
-export async function assertSameCompany(tenantId: string, read: () => Promise<Session> = fetchSession): Promise<void> {
+export async function assertSameCompany(tenantId: string, read: () => Promise<Session>): Promise<void> {
   const now = await read();
   if (now.status === "signed_in" && now.tenantId === tenantId) return;
-  if (now.status === "signed_in") throw new ApiError("forbidden", OTHER_COMPANY, 403);
-  if (now.status !== "signed_out") throw new ApiError("network", defaultMessage("network"));
+  if (now.status === "signed_in") throw otherCompany();
+  if (now.status !== "signed_out") {
+    const kind = now.status === "unavailable" && now.offline ? "network" : "server";
+    throw new ApiError(kind, defaultMessage(kind));
+  }
   throw now.reason === "no_access" ? new ApiError("forbidden", defaultMessage("forbidden"), 403)
     : new ApiError("unauthorized", defaultMessage("unauthorized"), 401);
 }
@@ -131,9 +143,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const shown = useMemo<Session>(() =>
     session.status === "signed_in" && renamed?.tenantId === session.tenantId ? { ...session, businessName: renamed.name } : session,
   [session, renamed]);
-  const tenantId = session.status === "signed_in" ? session.tenantId : null;
+  const tenantId = session.status === "signed_in" ? session.tenantId : null, left = useRef<string | null>(null);
   const checkCompany = useCallback(async () => {
-    if (tenantId !== null) await assertSameCompany(tenantId, mode === "demo" && demo ? demo.readSession : fetchSession);
+    if (tenantId === null) return;
+    if (left.current === tenantId) throw otherCompany();
+    try { await assertSameCompany(tenantId, sessionReader({ mode, demo })); } catch (e) {
+      if (isOtherCompany(e)) left.current = tenantId;
+      throw e;
+    }
   }, [tenantId, mode, demo]);
   const value = useMemo(() => ({ session: shown, signOut, retry, setBusinessName, checkCompany }),
     [shown, signOut, retry, setBusinessName, checkCompany]);
