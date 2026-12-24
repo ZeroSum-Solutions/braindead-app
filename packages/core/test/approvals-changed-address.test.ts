@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSession, directDispatch, memberAuthorize } from "../src/index.js";
 import { orderReplyApprovalId } from "../src/edge/ids.js";
 import { mkCmd } from "./edge-helpers.js";
-import { beforeQuery, createTestEnv, type TestEnv } from "./kit.js";
+import { createTestEnv, type TestEnv } from "./kit.js";
 
 let env: TestEnv, owner: string, staff: string, n = 0;
 const uid = randomUUID, s = (actor = owner, db = env.database.db) => createSession({ ...env.deps(), db }, { tenantId: env.a, actorId: actor });
@@ -34,7 +34,15 @@ const during = (when: "run" | "move", approvalId: string, step: () => Promise<un
   } } as typeof db);
 };
 /** An owner's session where `step` runs just before its first statement that holds `sql`. */
-const before = (sql: string, step: () => Promise<unknown>) => s(owner, beforeQuery(env, sql, step));
+const before = (sql: string, step: () => Promise<unknown>) => {
+  const db = env.database.db; let done = false;
+  return s(owner, { ...db, tenant: ((t, work, o) => db.tenant(t, (tx) => work(new Proxy(tx, {
+    get: (target, p) => p !== "query" ? Reflect.get(target, p) : async (...q: Parameters<typeof tx.query>) => {
+      if (!done && String(q[0]).includes(sql)) { done = true; await step(); }
+      return target.query(...q);
+    },
+  })), o)) as typeof db.tenant } as typeof db);
+};
 const approveOnly = (approvalId: string) => directDispatch(env.deps(), env.a, owner, memberAuthorize(env.a, owner))(
   mkCmd(env.a, "approval.approve", "approval", approvalId, { approvalId }));
 const rebind = (replyId: string, approvalId: string) => directDispatch(env.deps(), env.a, owner, memberAuthorize(env.a, owner))(

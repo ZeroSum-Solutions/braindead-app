@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createFakeProvider, createSession, createUnsubscribeSession, settleReplyDelivery, type FakeProvider } from "../src/index.js";
-import { afterFirstTenantTx, beforeQuery, createTestEnv, makeDeliveryWorker, SYNTH_UNSUB_SECRET, type TestEnv } from "./kit.js";
+import { afterFirstTenantTx, createTestEnv, makeDeliveryWorker, makeGate, SYNTH_UNSUB_SECRET, type TestEnv } from "./kit.js";
 
 const START = Date.parse("2026-10-20T09:00:00.000Z");
 let env: TestEnv, owner: string, staff: string, provider: FakeProvider;
@@ -241,23 +241,23 @@ describe("Inbox reply through the delivery worker", () => {
   });
 
   it.each([
-    ["the open request", "AND expires_at > $4"],
-    ["the last request", "AND target_id=$3\n  ORDER BY requested_at DESC"],
-    ["the request of this key", "AND NOT EXISTS (SELECT 1 FROM actions y"],
-    ["nothing more", "pg_advisory_xact_lock"],
-  ])("sees what a call with the same key asked for just before it reads %s (A-16)", async (_l, sql) => {
-    const c = await open(), to = `both-${c.email}`, k = randomUUID();
-    let second: ReturnType<typeof apErr> | undefined, commit = () => {};
-    const go = new Promise<void>((resolve) => { commit = resolve; });
-    // The first call reads the old address and is held. The second one starts at the new address and is held at `sql`,
-    // until the first one has asked for the new address and refused it.
-    const first: ReturnType<typeof apErr> = apErr(c.id, {}, k, afterFirstTenantTx(env, async () => {
+    ["the open request", /AND expires_at > \$4/],
+    ["the last request", /target_id=\$3\s+ORDER BY requested_at DESC/],
+    ["the request of this key", /NOT EXISTS \(SELECT 1 FROM actions y/],
+    ["nothing more", /pg_advisory_xact_lock/],
+  ])("sees what a call with the same key asked for just before it reads %s (A-16)", async (_l, at) => {
+    const c = await open(), to = `both-${c.email}`, k = randomUUID(), gate = makeGate(env, at);
+    let second: ReturnType<typeof apErr> | undefined;
+    // The first call has read the old address when it changes. The second one starts at the new address and waits at the
+    // gate, until the first one has asked for the new address and refused it.
+    const first = await apErr(c.id, {}, k, afterFirstTenantTx(env, async () => {
       await setE(c.contactId, to);
-      second = apErr(c.id, {}, k, beforeQuery(env, sql, async () => { commit(); await first; }));
-      await go;
+      second = apErr(c.id, {}, k, gate.db);
+      await gate.reached;
     }));
+    gate.open();
     const moved = { code: "Conflict", details: { reason: "destination_changed", destination: to } };
-    expect(await first).toMatchObject(moved);
+    expect(first).toMatchObject(moved);
     expect(await second).toMatchObject(moved);
     expect((await reply(c.id)).status).toBe("draft");
   });
