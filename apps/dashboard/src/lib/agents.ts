@@ -28,7 +28,7 @@ export const RUN_STATUS: Record<FollowUpRun["status"], { label: string; tone: "a
 };
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
-export const minuteLabel = (m: number) => `${Math.floor(m / 60) % 12 || 12}:${pad2(m % 60)} ${m < 720 ? "AM" : "PM"}`;
+export const minuteLabel = (m: number) => `${Math.floor(m / 60) % 12 || 12}:${pad2(m % 60)} ${m % 1440 < 720 ? "AM" : "PM"}`;
 export const minuteToTime = (m: number) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
 export function timeToMinute(value: string): number {
   const match = /^(\d{2}):(\d{2})$/.exec(value);
@@ -38,6 +38,8 @@ export function timeToMinute(value: string): number {
 }
 
 const zoneNames = new Map<string, string>();
+/** A zone's name can change over the years. In 1970 Kyiv had Moscow time. */
+const ZONE_NAMES_AS_OF = Date.UTC(2026, 0, 1);
 export function zoneName(zone: string): string {
   if (zone === "UTC") return "UTC";
   if (zoneNames.has(zone)) return zoneNames.get(zone)!;
@@ -45,7 +47,7 @@ export function zoneName(zone: string): string {
   let generic: string | undefined;
   try {
     generic = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longGeneric" })
-      .formatToParts(0).find((part) => part.type === "timeZoneName")?.value;
+      .formatToParts(ZONE_NAMES_AS_OF).find((part) => part.type === "timeZoneName")?.value;
   } catch { generic = undefined; }
   const name = generic && generic !== city ? `${generic} (${city})` : city;
   zoneNames.set(zone, name);

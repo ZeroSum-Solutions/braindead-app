@@ -19,6 +19,12 @@ const COPY: Record<SignedOutReason, { title: string; body: string; action: strin
     body: "You are signed in, but not as a member of this business. Ask an owner to invite this email, or sign in with another one.",
     action: "Sign in with another email",
   },
+  other_company: {
+    title: "Another company is signed in",
+    body: "You signed in to another company in another tab, so this tab stopped. Reload it to go on with the company that is signed in now. " +
+      "If you had started a setup here, sign in to that company again and open Setup to see if it went through.",
+    action: "Reload the page",
+  },
 };
 
 const GateScreen = ({ id, testId, title, children }: { id: string; testId: string; title: string; children: ReactNode }) => (
@@ -43,7 +49,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   }
   if (session.status === "signing_out") return <SigningOut failed={session.failed} />;
   const copy = COPY[session.reason];
-  const href = mode === "live" ? `/sign-in${pathname && pathname !== "/" ? `?next=${encodeURIComponent(pathname)}` : ""}` : "/";
+  const href = session.reason === "other_company" ? pathname : mode === "live" ? `/sign-in${pathname && pathname !== "/" ? `?next=${encodeURIComponent(pathname)}` : ""}` : "/";
   return (
     <GateScreen id="signed-out-title" testId="signed-out" title={copy.title}>
       <p className="mt-2 text-sm text-muted">{copy.body}</p>
