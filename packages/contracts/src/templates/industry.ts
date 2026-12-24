@@ -1,13 +1,19 @@
 import { z } from "zod";
-import { actionOutSchema, idSchema, instantSchema, int, obj, posInt, unique, ValidationFailed } from "../primitives.js";
+import { actionOutSchema, idSchema, instantSchema, int, obj, posInt, revInt, unique, ValidationFailed } from "../primitives.js";
 import { bookingResourceSchema, bookingTimeZoneSchema, weeklyAvailabilityRuleSchema, type WeeklyAvailabilityRule } from "../booking.js";
+import {
+  businessDescriptionSchema, businessDisplayNameSchema, businessHoursSchema, businessServicesSchema, openingTimesSchema, WEEKDAYS,
+  type BusinessHours,
+} from "../business.js";
 import { parseTemplateDraft, templatedKindSchema, type TemplatedKind } from "../templates.js";
 import { deliveryChannelSchema } from "../delivery.js";
 
-/** Industry templates (industry-templates.md IT-1..IT-11). */
-export const INDUSTRY_TEMPLATE_IDS = ["jewelry", "crafts", "agency", "fitness"] as const;
+/** Industry templates (industry-templates.md IT-1..IT-12). */
+export const INDUSTRY_TEMPLATE_IDS = ["jewelry", "crafts", "agency", "fitness", "general"] as const;
 export const industryTemplateIdSchema = z.enum(INDUSTRY_TEMPLATE_IDS);
 export type IndustryTemplateId = z.infer<typeof industryTemplateIdSchema>;
+/** IT-12: the one template applied together with the facts the owner confirms. */
+export const GENERAL_TEMPLATE_ID = "general" satisfies IndustryTemplateId;
 export const isIndustryTemplateId = (v: unknown): v is IndustryTemplateId =>
   typeof v === "string" && (INDUSTRY_TEMPLATE_IDS as readonly string[]).includes(v);
 export const RECOMMENDABLE_CONNECTIONS = ["shopify", "google_calendar"] as const;
@@ -110,6 +116,12 @@ const INDUSTRY_SPECS = [
     "New clients", ["Lead", "Intro booked", "Intro done", "Offer made"], "Signed up", "Lost",
     "Free intro session", [6, 20], [8, 14], 30, 15, 2, "Book a free intro",
     "At the gym. Wear training clothes. We confirm the details by email.", DISC_FULL, "intro session", ["google_calendar"], true],
+  // IT-2: these weekly hours are a placeholder; apply stores the hours the owner confirms.
+  ["general", "General business",
+    "For any other business that takes appointments: from the first inquiry to a won customer, during the hours you give.",
+    "Customers", ["New inquiry", "In conversation", "Offer made"], "Won", "Lost",
+    "Appointment", [9, 17], undefined, 30, 0, 12, "Book an appointment",
+    "We confirm the details by email.", DISC_APPT, "appointment", ["google_calendar"], false],
 ] as const;
 export const INDUSTRY_TEMPLATES: Readonly<Record<IndustryTemplateId, IndustryTemplate>> = deepFreeze(
   Object.fromEntries(INDUSTRY_SPECS.map(([
@@ -159,8 +171,50 @@ export const setupReadSchema = obj({
   applied: appliedSetupSchema.nullable(), timeZone: z.string().nullable(), templates: z.array(industryTemplatePreviewSchema),
 });
 export type SetupRead = z.infer<typeof setupReadSchema>;
-export const applyTemplateRequestSchema = obj({ templateId: z.string().min(1).max(64), timeZone: z.string().min(1).max(100) });
-export const applyTemplatePayloadSchema = obj({ templateId: industryTemplateIdSchema, timeZone: bookingTimeZoneSchema });
+const clockMinute = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+/** IT-12: the bookable week as a copy of the opening hours. A closed day has no rule; 24:00 is minute 1440. */
+export const weeklyFromHours = (hours: BusinessHours): WeeklyAvailabilityRule[] => WEEKDAYS.flatMap((day, i) => {
+  const times = hours[day];
+  return times ? [{ weekday: i + 1, windows: [{ startMinute: clockMinute(times.open), endMinute: clockMinute(times.close) }] }] : [];
+});
+/** IT-12: an open day holds an appointment that starts on the slot grid (booking.md B-8). */
+export const dayFitsAppointment = (times: { open: string; close: string }): boolean => {
+  const { slotStepMinutes: step, slotLengthMinutes: length } = INDUSTRY_TEMPLATES[GENERAL_TEMPLATE_ID].resource;
+  return Math.ceil(clockMinute(times.open) / step) * step + length <= clockMinute(times.close);
+};
+export const setupFactsSchema = obj({
+  expectedRevision: revInt(1), displayName: businessDisplayNameSchema, description: businessDescriptionSchema,
+  services: businessServicesSchema.refine((names) => names.length > 0, "Name at least one service"),
+  hours: businessHoursSchema.superRefine((hours, ctx) => {
+    // A day with wrong times already has its own issue.
+    for (const day of WEEKDAYS) if (openingTimesSchema.safeParse(hours[day]).success && !dayFitsAppointment(hours[day]!))
+      ctx.addIssue({ code: "custom", path: [day], message: "Expected enough time for one appointment, or a closed day" });
+  }),
+});
+export type SetupFacts = z.infer<typeof setupFactsSchema>;
+const factsWithGeneralOnly = (req: { templateId: string; facts?: SetupFacts | undefined }, ctx: z.RefinementCtx) => {
+  const general = req.templateId === GENERAL_TEMPLATE_ID;
+  if (general && !req.facts) ctx.addIssue({ code: "custom", path: ["facts"], message: "The general template needs the business facts" });
+  if (!general && req.facts && isIndustryTemplateId(req.templateId))
+    ctx.addIssue({ code: "custom", path: ["facts"], message: "Only the general template takes business facts" });
+};
+export const applyTemplateRequestSchema = obj({
+  templateId: z.string().min(1).max(64), timeZone: z.string().min(1).max(100), facts: setupFactsSchema.optional(),
+}).superRefine(factsWithGeneralOnly);
+export type ApplyTemplateRequest = z.infer<typeof applyTemplateRequestSchema>;
+export const applyTemplatePayloadSchema = obj({
+  templateId: industryTemplateIdSchema, timeZone: bookingTimeZoneSchema, facts: setupFactsSchema.optional(),
+}).superRefine(factsWithGeneralOnly);
+// Shape only: facts stored under older limits must stay readable. `expectedRevision` drops out, because the first apply raised it.
+const comparableFactsSchema = z.object({ timeZone: z.string(), facts: z.object({
+  displayName: z.string(), description: z.string(), services: z.array(z.string()),
+  hours: z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, z.object({ open: z.string(), close: z.string() }).nullable()]))),
+}) });
+/** IT-12: whether a replay repeats the zone and the facts that the first apply stored. */
+export function sameSetupFacts(req: Pick<ApplyTemplateRequest, "timeZone" | "facts">, stored: unknown): boolean {
+  const [a, b] = [comparableFactsSchema.safeParse(req), comparableFactsSchema.safeParse(stored)];
+  return a.success && b.success && JSON.stringify(a.data) === JSON.stringify(b.data);
+}
 export const templateAppliedSchema = obj({
   templateId: industryTemplateIdSchema, templateVersion: posInt, timeZone: z.string(), appliedAt: instantSchema,
   pipelineId: idSchema, stageIds: z.array(idSchema), resourceId: idSchema, bookingPageId: idSchema,

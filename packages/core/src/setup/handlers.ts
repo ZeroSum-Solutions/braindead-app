@@ -1,14 +1,15 @@
-// Industry templates (IT-4..IT-6, IT-11) and booking page edit (P-24).
+// Industry templates (IT-4..IT-6, IT-11, IT-12) and booking page edit (P-24).
 import {
   actionCommandSchema, applyTemplatePayloadSchema, BOOKING_PAGE_SET_PUBLISHED_ACTION, BOOKING_PAGE_UPDATE_ACTION,
-  Conflict, INDUSTRY_TEMPLATE_IDS, INDUSTRY_TEMPLATES, industryTemplatePreview, NotFound, parseTemplateDraft,
+  Conflict, GENERAL_TEMPLATE_ID, INDUSTRY_TEMPLATE_IDS, INDUSTRY_TEMPLATES, industryTemplatePreview, NotFound, parseTemplateDraft,
   TEMPLATE_APPLIED_EVENT, TEMPLATE_APPLY_ACTION, templateApplyKey, updateBookingPageCommandSchema, uuidSchema,
-  ValidationFailed, type AppliedSetup, type BookingPagePublished, type BookingPageUpdated, type IndustryTemplateId,
+  ValidationFailed, weeklyFromHours, type AppliedSetup, type BookingPagePublished, type BookingPageUpdated, type IndustryTemplateId,
   type JsonValue, type SetupRead, type Target, type TemplateApplied,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { z } from "zod";
 import type { ActionHandler } from "../actions/dispatch.js";
+import { expectRevision, lockProfile, saveProfile } from "../business/profile.js";
 import { qFirst, qHit } from "../common.js";
 import { clockInstant, parseOrFail, tenantVisible } from "../crm/rows.js";
 import { requireMember } from "../members/access.js";
@@ -33,14 +34,18 @@ export async function loadSetup(
     bookingPageTitle: r.page_title, bookingUrl: pageUrl(r.booking_page_id), published: r.published,
   } } : null;
 }
-export const storedApplyResult = async (tx: Transaction, tenantId: string, actionId: string): Promise<JsonValue | null> =>
-  (await qFirst<{ result: JsonValue }>(tx,
-    "SELECT result FROM actions WHERE tenant_id=$1 AND id=$2", [tenantId, actionId]))?.result ?? null;
-export async function readSetup(tx: Transaction, tenantId: string, pageUrl?: (pageId: string) => string | null): Promise<SetupRead> {
+export const storedApply = async (tx: Transaction, tenantId: string, actionId: string) =>
+  await qFirst<{ payload: JsonValue; result: JsonValue }>(tx,
+    "SELECT payload, result FROM actions WHERE tenant_id=$1 AND id=$2", [tenantId, actionId]) ?? { payload: null, result: null };
+/** IT-6: `general` is listed on request only, because older dashboards refuse an id they do not know. */
+export async function readSetup(
+  tx: Transaction, tenantId: string, pageUrl?: (pageId: string) => string | null, general = false,
+): Promise<SetupRead> {
   const [stored, profile] = [await loadSetup(tx, tenantId, pageUrl),
     await qFirst<{ time_zone: string | null }>(tx, "SELECT time_zone FROM business_profiles WHERE tenant_id=$1", [tenantId])];
   return { applied: stored?.setup ?? null, timeZone: profile?.time_zone ?? null,
-    templates: INDUSTRY_TEMPLATE_IDS.map((id) => industryTemplatePreview(INDUSTRY_TEMPLATES[id])) };
+    templates: INDUSTRY_TEMPLATE_IDS.filter((id) => general || id !== GENERAL_TEMPLATE_ID)
+      .map((id) => industryTemplatePreview(INDUSTRY_TEMPLATES[id])) };
 }
 
 const applySchema = actionCommandSchema.extend({ actionType: z.literal(TEMPLATE_APPLY_ACTION), payload: applyTemplatePayloadSchema });
@@ -74,19 +79,28 @@ export const applyTemplateHandler: ActionHandler = {
   },
   async handle({ tx, command, binding, now, generateId, actionId }) {
     const tid = binding.tenantId;
-    await requireMember(tx, tid, binding.actorId, "business");
-    const { payload } = parseOrFail(applySchema, command);
+    const { memberId } = await requireMember(tx, tid, binding.actorId, "business");
+    const { payload } = parseOrFail(applySchema, command), { facts, timeZone } = payload;
     if (!actionId) throw new ValidationFailed("The dispatcher did not offer an action ID");
     if (command.idempotencyKey !== templateApplyKey(payload.templateId))
       throw new ValidationFailed("A template apply uses the server's template key");
-    if (!(await zoneKnown(tx, payload.timeZone))) throw new ValidationFailed("Unknown time zone");
-    if (await loadSetup(tx, tid)) throw new Conflict("A template is already applied", { reason: "template_already_applied" });
+    // IT-12: lock, then read the setup row in a later statement, then compare the revision. So a request that
+    // waited for another apply hears about the setup, not about the revision that apply raised.
+    const cur = await lockProfile(tx, tid);
+    const pre = (await qFirst<{ zone: boolean; applied: boolean }>(tx,
+      `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_timezone_names WHERE name=$2) AS zone,
+              EXISTS (SELECT 1 FROM tenant_setups WHERE tenant_id=$1) AS applied`, [tid, timeZone]))!;
+    if (!pre.zone) throw new ValidationFailed("Unknown time zone");
+    if (pre.applied) throw new Conflict("A template is already applied", { reason: "template_already_applied" });
+    if (facts) expectRevision(cur, facts.expectedRevision);
     const [tpl, at] = [INDUSTRY_TEMPLATES[payload.templateId], clockInstant(now)];
     const id = { action: actionId(), pipeline: generateId(), resource: generateId(), page: generateId(),
       stages: tpl.pipeline.stages.map(() => generateId()) };
-    if (!(await qHit(tx, `UPDATE business_profiles SET time_zone=$2, revision=revision+1, updated_by=$3, updated_at=$4
-      WHERE tenant_id=$1 RETURNING tenant_id`, [tid, payload.timeZone, binding.actorId, at])))
-      throw new NotFound("The business profile is missing");
+    if (facts) {
+      const { expectedRevision: _, ...confirmed } = facts;
+      await saveProfile(tx, { tenantId: tid, actorId: binding.actorId, memberId, at, cur, changes: { ...confirmed, timeZone } });
+    } else await tx.query("UPDATE business_profiles SET time_zone=$2, revision=revision+1, updated_by=$3, updated_at=$4 WHERE tenant_id=$1",
+      [tid, timeZone, binding.actorId, at]);
     const stages = tpl.pipeline.stages.map((s, pos) => ({ id: id.stages[pos], name: s.name, position: pos, outcome: s.outcome }));
     await tx.query(
       `WITH p AS (INSERT INTO crm_pipelines (tenant_id,id,name) VALUES ($1,$2,$3) RETURNING tenant_id,id)
@@ -99,7 +113,7 @@ export const applyTemplateHandler: ActionHandler = {
       `INSERT INTO booking_resources (tenant_id,id,name,time_zone,weekly,overrides,slot_length_minutes,
          slot_step_minutes,buffer_before_minutes,buffer_after_minutes,minimum_notice_minutes,booking_horizon_minutes)
        VALUES ($1,$2,$3,$4,$5::jsonb,'[]'::jsonb,$6,$7,$8,$9,$10,$11)`,
-      [tid, id.resource, r.name, payload.timeZone, JSON.stringify(r.weekly), r.slotLengthMinutes,
+      [tid, id.resource, r.name, timeZone, JSON.stringify(facts ? weeklyFromHours(facts.hours) : r.weekly), r.slotLengthMinutes,
         r.slotStepMinutes, r.bufferBeforeMinutes, r.bufferAfterMinutes, r.minimumNoticeMinutes, r.bookingHorizonMinutes]);
     await tx.query(
       `WITH page AS (INSERT INTO booking_pages (tenant_id,id,title,description,published,disclosure_version,disclosure_text,created_at)
@@ -126,7 +140,7 @@ export const applyTemplateHandler: ActionHandler = {
          m.timing_hours,m.content_digest,$4,$3 FROM m JOIN t ON t.id=m.template_id RETURNING template_id`,
       [tid, JSON.stringify(messages), at, binding.actorId])).rows;
     const createdIds = new Set(created.map((row) => row.template_id));
-    const result: TemplateApplied = { templateId: tpl.id, templateVersion: tpl.version, timeZone: payload.timeZone, appliedAt: at,
+    const result: TemplateApplied = { templateId: tpl.id, templateVersion: tpl.version, timeZone, appliedAt: at,
       pipelineId: id.pipeline, stageIds: id.stages, resourceId: id.resource, bookingPageId: id.page,
       messageTemplateIds: messages.map((m) => m.template_id).filter((mid) => createdIds.has(mid)) };
     return { result: result as unknown as JsonValue,

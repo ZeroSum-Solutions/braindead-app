@@ -1,8 +1,8 @@
 # Industry templates
 
 Status: contract, revision 5 (2026-12-24, ZSB-26). Revision 5 adds the `general` template and the facts an
-owner confirms with it (IT-12), under the plan `docs/plans/2026-12-23-cloud-run.md`; until its code
-lands, the API and `/setup` follow revision 4. Approved by delegation: the owner asked for an autonomous
+owner confirms with it (IT-12), under the plan `docs/plans/2026-12-23-cloud-run.md`; until the
+phone screen lands, `/setup` follows revision 4. Approved by delegation: the owner asked for an autonomous
 overnight build "suitable for all of the 4 starting industries" (2026-11-07) after naming them on
 2026-11-06; the owner confirms or revises this file on review. Code follows this file; a change to a
 numbered rule needs a new revision first. Revision 2 applies the spec review by GPT-6.1 Sol and
@@ -244,9 +244,10 @@ data), and any vertical integration beyond the connections catalog (`connections
   (`facts.hours.mon`), after the owner check and before every other check of IT-4. An unknown template
   id stays 404.
   The one IT-4 transaction then also:
-  - locks the profile row and compares `expectedRevision` as BP-7 does: 409 `stale_revision` with
-    `currentRevision`, no writes and no stored key. The setup row is read first, so the loser of a race
-    with another template hears `template_already_applied`;
+  - locks the profile row, then reads the setup row in a later statement, then compares
+    `expectedRevision` as BP-7 does: 409 `stale_revision` with `currentRevision`, no writes and no stored
+    key. In this order, the loser of a race with another template hears `template_already_applied`. Every
+    template takes the lock first;
   - saves the name, description, services, hours and time zone in one update that raises the revision
     once, with BP-19's mark, in the acting owner's name, on each value that changed. The industry
     templates keep writing the zone without a mark. `business.profile.update` and this action share one

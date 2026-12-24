@@ -14,7 +14,8 @@ interface SetupCtx extends S.DemoCtx {
     kind: C.TemplatedKind, draft: { channel: C.DeliveryChannel; subject: string | null; body: string; timingHours: number },
   ): string | null;
 }
-const PREVIEWS = C.INDUSTRY_TEMPLATE_IDS.map((id) => C.industryTemplatePreview(C.INDUSTRY_TEMPLATES[id]));
+// IT-6: `general` stays out until this dashboard asks for it.
+const PREVIEWS = C.INDUSTRY_TEMPLATE_IDS.filter((id) => id !== C.GENERAL_TEMPLATE_ID).map((id) => C.industryTemplatePreview(C.INDUSTRY_TEMPLATES[id]));
 const pageKey = (id: string) => `zsb1_${id.replace(/-/g, "").padEnd(64, "0")}`;
 const invalidZone = () => errorFromBody(422, demoErrorBody("ValidationFailed", { reason: "invalid_time_zone" }));
 

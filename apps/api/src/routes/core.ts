@@ -98,7 +98,7 @@ export const CORE_V1_ROUTES = [
   ])],
   ["/v1", routes([["get", "/business", (c) => s(c).getBusiness()], ["put", "/business", async (c) => s(c).updateBusiness(await body(c), key(c))]])],
   ["/v1/setup", routes([
-    ["get", "/", (c) => s(c).getSetup()],
+    ["get", "/", (c) => s(c).getSetup({ general: c.req.query("general") === "1" })],
     ["post", "/booking-pages/:id/published", async (c) => s(c).setBookingPagePublished(pid(c), await body(c), key(c))],
   ], makeApp((a) => a.post("/apply", async (c) => {
     const applied = await s(c).applyTemplate(await body(c));
