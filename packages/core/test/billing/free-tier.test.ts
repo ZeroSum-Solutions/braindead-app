@@ -174,6 +174,7 @@ describe("who may get an AI draft after a sign-up (PL-28)", () => {
     const tid = await signUp(), until = p.b.plus(TESTER_GRANT.days * DAY);
     await p.b.h.service((tx) => setPlanGrant(tx, { tenantId: tid, plan: TESTER_GRANT.plan, until, note: "tester", by: "test", now: p.b.now() }));
     expect(await p.view(tid)).toMatchObject({ limits: PLAN_CATALOG.solo.limits, trialAvailable: true, grant: { plan: "solo" } });
+    await p.setAgent(tid, "inquiry_followup", { enabled: true, budget: 5_000_000 });
     p.b.adv(TESTER_GRANT.days * DAY - 1); await expectDrafts(tid, true);
     p.b.adv(1); await expectDrafts(tid, false);
     expect(await p.view(tid)).toMatchObject({ limits: FREE_PLAN_LIMITS, readOnly: false, trialAvailable: true });
