@@ -25,6 +25,30 @@ describe("connections contracts (C-1, C-4..C-6, C-10, C-12, C-14, C-16, C-18)", 
       { createdAfter: "2026-10-31T00:00:00.000Z", createdBefore: "2026-08-01T00:00:00.000Z" },
     ]);
   });
+  it("bounds the order lookup: number, reply address, tracking and answers (C-31, C-32)", () => {
+    const number = C.orderNumberSchema;
+    expect(["#1001", " # en-1001 ", "9".repeat(40)].map((v) => number.parse(v))).toEqual(["1001", "EN-1001", "9".repeat(40)]);
+    badAll(number, ["", "#", "##1", "10#01", "1001#", "-1", "1-", "1 2", "1*", "name:1", "ſ1", "9".repeat(41), 1001]);
+    const req = { tenantId: ID, orderNumber: "1001", replyEmail: "ada@example.com" };
+    expect(C.shopifyOrderLookupRequestSchema.parse({ ...req, replyEmail: " Ada@Example.com " }).replyEmail).toBe("ada@example.com");
+    chk(C.shopifyOrderLookupRequestSchema, [req], [{ ...req, verified: true }, { ...req, replyEmail: "x" }, { ...req, tenantId: "x" }]);
+    const link = (n: number) => `https://track.example.com/${"a".repeat(n - 26)}`;
+    chk(C.trackingUrlSchema, ["https://track.example.com/a?b=1", link(500)], [link(501), "http://track.example.com/", "https://u:p@track.example.com/",
+      "https://royalmail.com@track.example.com/", "https://a.myshopify.com/1", "https://A.MyShopify.com./1", "https://myshopify.com/1",
+      "https://track.example.com/a b", "javascript:alert(1)", "https:track.example.com/1", "https:\\\\track.example.com\\1",
+      "https://track.example.com/\"1", "https://track.example.com/<1>"]);
+    // Text that is no URL at all is refused, not thrown on.
+    badAll(C.trackingUrlSchema, ["", "N/A", "www.example.com/1", "https://", "https://a b", "https://x.example.com:99999/", 7, null]);
+    chk(C.trackingCarrierSchema, ["Royal Mail", "DHL Express", "x".repeat(60)], ["", "a\nb", "a\u202eb", "a\u2028b", "x".repeat(61)]);
+    chk(C.trackingNumberSchema, ["1Z 999-AA1", "9".repeat(60)], ["", "<b>", "1/2", "9".repeat(61)]);
+    const order = { name: "#1001", placedAt: "2026-11-01T10:00:00.000Z", cancelled: false, progress: "shipped", shipments: [], truncated: false };
+    const matched = { outcome: "matched", connectionId: ID, orderId: "1", order };
+    chk(C.shopifyOrderLookupResponseSchema, [matched, { outcome: "not_matched" }, { outcome: "off" }, { outcome: "permission_denied" }], [
+      { ...matched, buyerEmail: "ada@example.com" }, { ...matched, order: { ...order, email: "ada@example.com" } }, { ...matched, orderId: "x" },
+      { ...matched, order: { ...order, progress: "SHIPPED" } }, { outcome: "not_matched", reason: "other_buyer" }, { outcome: "wrong_buyer" },
+      { ...matched, order: { ...order, shipments: Array(11).fill({ status: "shipped", parcels: [] }) } },
+    ]);
+  });
   it("validates catalog names, tool errors, label normalization (4000 seeded runs), refusals, and additive tier", () => {
     const names = C.CONNECTION_TOOLKITS.flatMap((t) => t.tools.map((x) => x.name));
     expect(names).toEqual(["shopify_list_orders", "shopify_get_order"]);
