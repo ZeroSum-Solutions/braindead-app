@@ -31,9 +31,8 @@ Build state (checked against the code on 2026-11-22, ZSB-45; this note changes n
   hosted entry point queues or works a task yet, and the follow-up agent does not record its run as one.
 - Not built: G-21 and the receptionist (`voice-receptionist.md`). `document_intake` and
   `voice_receptionist` cannot be turned on (`Conflict` `kind_not_available`).
-- G-22 (2026-12-24): built for every `agent_model_calls` caller, with the stop reason, the status
-  figures, the Agents screen and the plan page (`plans.md` PL-26). Browser steps do not reserve
-  against the budget yet, and the status does not count them.
+- Built: G-22 (2026-12-24), for every `agent_model_calls` caller and for browser task steps, with
+  the stop reason, the status figures, the Agents screen and the plan page (`plans.md` PL-26).
 - Hosted: the workers project sets `FOLLOWUP_AGENT`, `AGENT_MODEL_PERSONAL_DATA=cerebras` and
   `CEREBRAS_API_KEY` for both preview and production. On 2026-11-22 a scheduled preview run for
   the demo tenant drafted a reply through Cerebras `gpt-oss-120b` and recorded its model call
@@ -283,7 +282,8 @@ Each kind's settings hold `maxCostMicrosPerDay` (0..100000000, default 1000000):
   the call records the reported usage; a call that fails or is aborted (G-17) with no reported
   usage keeps its worst case;
 - `agent_model_calls` rows are plain table writes in the caller's own transactions (no outbox
-  event). The call that first takes that 24-hour cost to 80% or more of the cap then commits the
+  event). The call that first takes that 24-hour cost to 80% or more of the cap, by its worst case
+  or by a bill above it once stored, then commits the
   direct action `agent.cost.warn` through the dispatcher, keyed
   `agent:<kind>:cost-warn:<localDate>`, whose one outbox event is `agent.cost_warning`; a
   template suggestion (G-19) that crosses the line commits it the same way. G-11's
@@ -404,10 +404,9 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
   rolls; it does not restart at midnight. Now is the injected clock, read after the locks below. The
   sum has no upper time bound, as in G-4.
 - What counts: every `agent_model_calls` row of the tenant, whatever its kind, lane, run or outcome,
-  and the model cost of browser task steps, settled and reserved. Browser steps join last, with a
-  revision of `browser-tasks.md` BT-9 that sets a step's upper bound, its place in the lock order
-  and its status field; until then they keep only their own caps and do not count here. A new caller
-  of a model, in or out of a run, reserves through the same function or it may not call:
+  and the model cost of browser task steps, settled and reserved. `browser-tasks.md` BT-9 sets a
+  step's upper bound and how it reserves, in its own admission but under the same first two locks and
+  against the same total. A new caller of a model, in or out of a run, reserves in one of these two ways or it may not call:
   `voice_receptionist` cannot be turned on (`Conflict` `kind_not_available`) until V-4, V-6 and V-12
   reserve every call and say what the caller hears when one is refused. Image jobs (`image-port.md`
   IM-7) are not agent model calls: each is held against the wallet before the vendor call, and they do

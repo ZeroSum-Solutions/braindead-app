@@ -2,7 +2,7 @@
 const viewerZone = process.env.TZ;
 process.env.TZ = "Asia/Tokyo";
 
-import { INDUSTRY_TEMPLATE_IDS, INDUSTRY_TEMPLATES, industryTemplatePreview, type SetupRead } from "@zs/contracts";
+import { GENERAL_TEMPLATE_ID, INDUSTRY_TEMPLATE_IDS, INDUSTRY_TEMPLATES, industryTemplatePreview, type SetupRead } from "@zs/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { createElement as h } from "react";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -27,7 +27,7 @@ afterAll(() => { if (viewerZone === undefined) delete process.env.TZ; else proce
 const [PAGE, RESOURCE, PIPELINE] = [
   "7c9e1b3d-5f7a-4b9c-8d1e-0000000000aa", "0b7e5c1a-9d2f-4a3b-8c6d-0000000000aa", "2a4c6e80-1b3d-4f5a-9c7e-0000000000aa", ];
 const err = () => new ApiError("server", "Something went wrong on our side. Try again.");
-const templates = INDUSTRY_TEMPLATE_IDS.map((id) => industryTemplatePreview(INDUSTRY_TEMPLATES[id]));
+const templates = INDUSTRY_TEMPLATE_IDS.filter((id) => id !== GENERAL_TEMPLATE_ID).map((id) => industryTemplatePreview(INDUSTRY_TEMPLATES[id]));
 const fresh: SetupRead = { applied: null, timeZone: null, templates };
 const applied = (templateId: (typeof INDUSTRY_TEMPLATE_IDS)[number], published = false, pipelineId = PIPELINE): SetupRead => ({
   applied: { templateId, templateVersion: 1, appliedAt: "2026-11-07T10:00:00.000Z", pipelineId, resourceId: RESOURCE,

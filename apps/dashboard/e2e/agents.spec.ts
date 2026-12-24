@@ -19,7 +19,7 @@ test("shows the agent's state, that drafts wait for approval, and its recent run
   await expectTids(card(page), {
     "followup-state": /^On(, waiting)?$/, "followup-blocked": QUIET_RE,
     "followup-cost": /^Writing service cost in the last 24 hours: \$\d+\.\d\d of \$1\.00\./,
-    "company-cost": /^All your agents together, last 24 hours: \$\d+\.\d\d of the company's daily limit of \$1\.00\.$/,
+    "company-cost": /^Your agents and website tasks together, last 24 hours: \$\d+\.\d\d of the company's daily limit of \$1\.00\.$/,
   });
   await expect(card(page)).toContainText("nobody has answered after 24 hours");
   await expect(tid(card(page), "approval-note"))
@@ -49,7 +49,7 @@ test("shows the agent's state, that drafts wait for approval, and its recent run
   await expect(page.getByRole("article").getByRole("heading", { level: 2, name: "Marguerite Okafor" })).toBeVisible();
 });
 
-test("shows what all agents spent together, and stops at the company's daily limit", async ({ page }) => {
+test("shows what agents and website tasks spent together, and stops at the company's daily limit", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2026-10-21T19:00:00.000Z")); // Outside quiet hours, which would be named first.
   await openAgents(page);
   const others = async (micros: number) => {
@@ -57,16 +57,26 @@ test("shows what all agents spent together, and stops at the company's daily lim
   };
   const reviews = region(page, /^Review requests$/), company = tid(card(page), "company-cost");
   await others(500_000);
-  await expect(company).toHaveText("All your agents together, last 24 hours: $0.50 of the company's daily limit of $1.00.");
+  await expect(company).toHaveText("Your agents and website tasks together, last 24 hours: $0.50 of the company's daily limit of $1.00.");
   await clickBtn(reviews, "Suggest wording");
-  await expect(company).toHaveText("All your agents together, last 24 hours: $0.51 of the company's daily limit of $1.00.");
+  await expect(company).toHaveText("Your agents and website tasks together, last 24 hours: $0.51 of the company's daily limit of $1.00.");
   await others(1_000_000);
   await expectTids(card(page), {
-    "followup-state": "On, waiting", "company-cost": /That is over 80% of the limit\.$/,
-    "followup-blocked": "Why it can't draft right now: All your agents together used the company's daily limit of $1.00 for the writing service. It drafts again as that cost drops.",
+    "followup-state": "On, waiting", "company-cost": /That is 80% of the limit or more\.$/,
+    "followup-blocked": "Why it can't draft right now: Your agents and website tasks together used the company's daily limit of $1.00. It drafts again as that cost drops.",
   });
   await clickBtn(reviews, "Suggest wording");
-  await expectAlert(reviews, "Your agents together reached the company's daily limit for the writing service. Try again later.");
+  await expectAlert(reviews, "Your agents and website tasks together reached the company's daily limit. Try again later.");
+  // What one card spends moves the other card too.
+  const tasks = region(page, "Website tasks"), limit = "Your agents and website tasks together used the company's daily limit. They run again as that cost drops.";
+  await expectTids(tasks, { "browser-state": "Limit reached", "browser-blocked": limit });
+  await others(1_000_000 - 2 * 87);
+  await expect(tid(tasks, "browser-state")).toHaveText("Ready");
+  await clickBtn(reviews, "Suggest wording");
+  await expect(tid(tasks, "browser-state")).toHaveText("Limit reached");
+  await others(1_000_000 - 2 * 87 - 20); // Room for two of the run's five steps.
+  await clickAndStatus(page, tasks, "Save invoices now", "Run started. Watch its steps below.");
+  await expect(tid(tasks, "browser-run-stop")).toHaveText("Stopped because your agents and website tasks together reached the company's daily limit.");
 });
 
 test("says support paused the agent, without naming other businesses", async ({ page }) => {

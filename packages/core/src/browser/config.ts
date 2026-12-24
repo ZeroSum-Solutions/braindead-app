@@ -1,20 +1,27 @@
 // Browser task configuration (injected, no process.env) and Vault/static credential resolvers (BT-8).
 import { ValidationFailed } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
-import type { ModelPrices } from "../agents/cost.js";
+import { PROVIDER_FRAMING_TOKENS, priceUsage, type ModelPrices } from "../agents/cost.js";
 import { asObj, qFirst, tryJson } from "../common.js";
 
 export interface BrowserConfig {
   readonly stepPrice: number; readonly currency: string; readonly leaseMs: number; readonly stallGraceMs: number;
-  readonly allowLoopback: boolean; readonly modelPrices: ModelPrices; readonly stepModelReserveMicros: number;
+  readonly allowLoopback: boolean; readonly modelPrices: ModelPrices;
+  /** BT-9: the largest model request of one step, and what it can cost at the dearest price (derived). */
+  readonly stepMaxRequestBytes: number; readonly stepMaxOutputTokens: number; readonly stepModelReserveMicros: number;
 }
 export function browserConfig(
-  input: Partial<BrowserConfig> & Pick<BrowserConfig, "stepPrice" | "modelPrices" | "stepModelReserveMicros">,
+  input: Partial<Omit<BrowserConfig, "stepModelReserveMicros">>
+    & Pick<BrowserConfig, "stepPrice" | "modelPrices" | "stepMaxRequestBytes" | "stepMaxOutputTokens">,
 ): BrowserConfig {
-  const cfg: BrowserConfig = { currency: "usd", leaseMs: 120_000, stallGraceMs: 300_000, allowLoopback: false, ...input };
+  const largest = { inputTokens: input.stepMaxRequestBytes + PROVIDER_FRAMING_TOKENS, outputTokens: input.stepMaxOutputTokens };
+  const cfg: BrowserConfig = { currency: "usd", leaseMs: 120_000, stallGraceMs: 300_000, allowLoopback: false, ...input,
+    stepModelReserveMicros: Math.max(...Object.keys(input.modelPrices).map((m) => priceUsage(input.modelPrices, m, largest))) };
   for (const [val, min, msg] of [
     [cfg.stepPrice, 1, "stepPrice must be a positive integer"],
-    [cfg.stepModelReserveMicros, 1, "stepModelReserveMicros must be a positive integer"],
+    [cfg.stepMaxRequestBytes, 1, "stepMaxRequestBytes must be a positive integer"],
+    [cfg.stepMaxOutputTokens, 1, "stepMaxOutputTokens must be a positive integer"],
+    [cfg.stepModelReserveMicros, 1, "modelPrices must price a step above zero"],
     [cfg.leaseMs, 1000, "leaseMs must be at least 1000"],
     [cfg.stallGraceMs, 0, "stallGraceMs must not be negative"],
   ] as const) if (!Number.isSafeInteger(val) || val < min) throw new ValidationFailed(msg);

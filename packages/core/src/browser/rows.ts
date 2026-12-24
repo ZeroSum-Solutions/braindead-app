@@ -6,6 +6,7 @@ import {
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { readGlobalKilled } from "../agents/controls.js";
+import { companyFigures } from "../agents/cost.js";
 import { DAY_MS, iso, qOne, qRows } from "../agents/shared.js";
 
 export interface RunRow {
@@ -67,18 +68,29 @@ export async function dayFigures(tx: Transaction, tenantId: string, now: Date) {
   return { runs: Number(r.runs), costMicros: Number(r.cost), reservedMicros: Number(r.reserved) };
 }
 
+export interface BlockFigures {
+  readonly runs: number; readonly costMicros: number; readonly reservedMicros: number;
+  /** What the next step would reserve: with less than that left, a run could not take one. */
+  readonly stepMicros: number;
+  readonly company: { readonly spentMicros: number; readonly capMicros: number };
+}
+export const blockFigures = async (tx: Transaction, tenantId: string, now: Date, stepMicros: number): Promise<BlockFigures> =>
+  ({ ...await dayFigures(tx, tenantId, now), stepMicros, company: await companyFigures(tx, tenantId, now) });
+/** The switches alone when no figures are given, else the browser's own caps and then the company budget (G-22). */
 export const browserBlockReason = (
-  settings: SettingsRow | null, globalKilled: boolean, figures: { runs: number; costMicros: number; reservedMicros: number },
+  settings: SettingsRow | null, globalKilled: boolean, figures?: BlockFigures,
 ): BrowserStatus["blockedBy"] => {
   const maxRuns = settings?.max_runs_per_day ?? DEFAULT_SETTINGS.maxRunsPerDay;
   const maxCost = Number(settings?.max_cost_micros_per_day ?? DEFAULT_SETTINGS.maxCostMicrosPerDay);
   return globalKilled ? "global_killed" : !settings?.enabled ? "disabled" : settings.killed_at ? "tenant_killed"
-    : figures.runs >= maxRuns ? "daily_cap" : figures.costMicros + figures.reservedMicros >= maxCost ? "cost_cap" : null;
+    : !figures ? null : figures.runs >= maxRuns ? "daily_cap"
+    : figures.costMicros + figures.reservedMicros + figures.stepMicros > maxCost ? "cost_cap"
+    : figures.company.spentMicros + figures.stepMicros > figures.company.capMicros ? "company_budget" : null;
 };
 
-export async function browserStatus(tx: Transaction, tenantId: string, now: Date): Promise<BrowserStatus> {
+export async function browserStatus(tx: Transaction, tenantId: string, now: Date, stepMicros: number): Promise<BrowserStatus> {
   const settings = await loadSettings(tx, tenantId, false), globalKilled = await readGlobalKilled(tx, false);
-  const figures = await dayFigures(tx, tenantId, now);
+  const figures = await blockFigures(tx, tenantId, now, stepMicros);
   const targets = (await qRows<TargetRow>(tx, `${TARGET_SELECT} WHERE t.tenant_id=$1 ORDER BY t.name, t.id`, [tenantId])).map(mapTarget);
   return {
     settings: { enabled: settings?.enabled ?? false, maxRunsPerDay: settings?.max_runs_per_day ?? DEFAULT_SETTINGS.maxRunsPerDay,

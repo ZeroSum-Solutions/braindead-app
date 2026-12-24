@@ -217,7 +217,7 @@ describe("agents & connections screens, copy, forms, and actor ID", () => {
       "It is quiet hours (9:00 PM to 8:00 AM, Eastern Time (New York)). It drafts again when they end.", "No quiet hours",
       ["12:00 AM", "12:59 AM", "12:00 PM", "11:59 PM"], ["$0.00", "$0.01", "$0.01", "$0.01", "$0.02", "$0.25", "$1.00", "$12.34"],
       { text: "Writing service cost in the last 24 hours: $0.00 of $1.00.", warning: false },
-      { text: "Writing service cost in the last 24 hours: $0.80 of $1.00. That is over 80% of the limit.", warning: true },
+      { text: "Writing service cost in the last 24 hours: $0.80 of $1.00. That is 80% of the limit or more.", warning: true },
       "The writing service cost $1.00 in the last 24 hours, its daily limit of $1.00. It drafts again as that cost drops.",
       "Nothing to follow up.", "Drafted 1 follow-up, skipped 2.", "Drafted 2 follow-ups, skipped 0.",
       "mara@haldenrowe.example", AGENT_AUTHOR, "a former team member", "a former team member", "a former team member",
@@ -246,16 +246,16 @@ describe("agents & connections screens, copy, forms, and actor ID", () => {
     const full = { canDraft: false, blockedBy: "company_budget" as const };
     expect([companyCostLine(fu()), companyCostLine(fu(budget(870))), companyCostLine(fu(budget(2_400_000, true))),
       bs(fu({ ...full, ...budget(3_000_000, true) })), bs(fu(full)), kindRunToast({ ...run, status: "stopped", stopReason: "company_budget" })]).toEqual([
-      null, { text: "All your agents together, last 24 hours: $0.01 of the company's daily limit of $3.00.", warning: false },
-      { text: "All your agents together, last 24 hours: $2.40 of the company's daily limit of $3.00. That is over 80% of the limit.", warning: true },
-      "All your agents together used the company's daily limit of $3.00 for the writing service. It drafts again as that cost drops.",
-      "All your agents together used the company's daily limit for the writing service. It drafts again as that cost drops.",
-      "It sent nothing: your agents together reached the company's daily limit for the writing service.",
+      null, { text: "Your agents and website tasks together, last 24 hours: $0.01 of the company's daily limit of $3.00.", warning: false },
+      { text: "Your agents and website tasks together, last 24 hours: $2.40 of the company's daily limit of $3.00. That is 80% of the limit or more.", warning: true },
+      "Your agents and website tasks together used the company's daily limit of $3.00. It drafts again as that cost drops.",
+      "Your agents and website tasks together used the company's daily limit. It drafts again as that cost drops.",
+      "It sent nothing: your agents and website tasks together reached the company's daily limit.",
     ]);
     const locked = fu({ canDraft: false, blockedBy: "cost_cap", companyBudget: { spentMicros: 0, capMicros: 0, warning: false } });
     expect([bs(locked), companyCostLine(locked)]).toEqual(["Your business is read-only until billing is fixed. Open Account, then Plan.", null]);
     const shown = renderAgents(fu(budget(2_400_000, true)));
-    expect([stripHtml(shown).includes("All your agents together, last 24 hours: $2.40 of the company's daily limit of $3.00."), renderAgents(fu()).includes("company-cost")])
+    expect([stripHtml(shown).includes("Your agents and website tasks together, last 24 hours: $2.40 of the company's daily limit of $3.00."), renderAgents(fu()).includes("company-cost")])
       .toEqual([true, false]);
     matches(bs(fu({ canDraft: false, blockedBy: "daily_cap" }))!, /^It drafted 10 follow-ups in the last 24 hours/);
     expect(!subj.ok && subj.errors.subject).toMatch(/^\{name\} is not a variable for review requests\./);

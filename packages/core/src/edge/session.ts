@@ -273,16 +273,19 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       tenantId, actorId, authz)(cmd);
     return { output: out, replayed: !minted.has(out.actionId) };
   };
-  const appliedAnswer = (templateId: string, tz: string) => read("business", async (tx): Promise<C.ApplyTemplateResponse | null> => {
-    if (!C.isIndustryTemplateId(templateId)) throw new C.NotFound("No such template");
-    if (!C.bookingTimeZoneSchema.safeParse(tz).success || !(await setup.zoneKnown(tx, tz)))
+  const appliedAnswer = (req: C.ApplyTemplateRequest) => read("business", async (tx): Promise<C.ApplyTemplateResponse | null> => {
+    if (!C.isIndustryTemplateId(req.templateId)) throw new C.NotFound("No such template");
+    if (!C.bookingTimeZoneSchema.safeParse(req.timeZone).success || !(await setup.zoneKnown(tx, req.timeZone)))
       throw new C.Refused(422, "invalid_time_zone", "Unknown time zone");
     const stored = await setup.loadSetup(tx, tenantId);
     if (!stored) return null;
-    if (stored.setup.templateId !== templateId)
+    if (stored.setup.templateId !== req.templateId)
       throw new C.Conflict("Another template is already applied", { reason: "template_already_applied" });
-    return parseInput(C.applyTemplateResponseSchema, {
-      actionId: stored.actionId, result: await setup.storedApplyResult(tx, tenantId, stored.actionId), replayed: true }, "result");
+    const { payload, result } = await setup.storedApply(tx, tenantId, stored.actionId);
+    // IT-12: only `general` binds its replay to what the owner confirmed.
+    if (req.facts && !C.sameSetupFacts(req, payload))
+      throw new C.Conflict("The business is set up with other facts", { reason: "setup_facts_differ" });
+    return parseInput(C.applyTemplateResponseSchema, { actionId: stored.actionId, result, replayed: true }, "result");
   });
   const stagedGrant = (token: unknown): cal.PendingGrant & { readonly grantId: string } => {
     const g = cal.verifyPendingGrant(mustFind(deps.calendar).stateSecrets, typeof token === "string" ? token : undefined, nowDate());
@@ -446,28 +449,28 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     },
     getBusiness: () => read(null, (tx) => getBusinessProfile(tx, tenantId)),
     updateBusiness: ck("business.profile.update", C.updateBusinessProfileRequestSchema, C.businessProfileOutputSchema),
-    getSetup: () => {
+    getSetup: (opts: { general?: boolean } = {}) => {
       const keys = deps.bookingKeys;
       const pageUrl = keys ? (id: string) =>
         bookingPageSnippets(keys.publicBaseUrl, intake.signBookingKey(keys.secret, { tenantId, pageId: id })).bookingUrl : undefined;
-      return read(null, (tx) => setup.readSetup(tx, tenantId, pageUrl));
+      return read(null, (tx) => setup.readSetup(tx, tenantId, pageUrl, opts.general));
     },
     async applyTemplate(body: unknown): Promise<C.ApplyTemplateResponse> {
       await read("business", async () => undefined); // Owner 403 precedes input/404/422.
-      const req = parseInput(C.applyTemplateRequestSchema, body), known = await appliedAnswer(req.templateId, req.timeZone);
+      const req = parseInput(C.applyTemplateRequestSchema, body), known = await appliedAnswer(req);
       if (known) return known;
       const templateId = req.templateId as Parameters<typeof C.templateApplyKey>[0];
       const { id: _id, ...rest } = keyedEnvelope(tenantId, C.templateApplyKey(templateId), "tenant_setup", tenantId);
       try {
         const { output, replayed } = await runTracked({
-          actionType: C.TEMPLATE_APPLY_ACTION, ...rest, payload: { templateId, timeZone: req.timeZone } });
+          actionType: C.TEMPLATE_APPLY_ACTION, ...rest, payload: toJson({ ...req, templateId }) });
         return parseInput(C.applyTemplateResponseSchema, { ...output, replayed }, "result");
       } catch (err) {
         const lost = err instanceof C.BindingMismatch || err instanceof C.IdempotencyConflict
           || (err instanceof C.Conflict && (err.details.constraint === "tenant_setups_pkey"
             || (err.details.reason === "plan_limit" && err.details.resource === "bookableResources")));
         if (!lost) throw err;
-        return (await appliedAnswer(req.templateId, req.timeZone)) ?? Promise.reject(err);
+        return (await appliedAnswer(req)) ?? Promise.reject(err);
       }
     },
     setBookingPagePublished: (pageId: unknown, body: unknown, key: unknown) => pageWrite(pageId, body, key,

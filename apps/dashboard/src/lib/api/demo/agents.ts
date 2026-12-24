@@ -20,6 +20,7 @@ interface AgentCtx extends S.DemoCtx {
   contacts: Map<string, C.ContactRecord>; intakeItems: Map<string, C.IntakeItemRecord>;
   replies: Map<string, C.ReplyRecord>; seed: DemoFollowUp;
   suggestionSpend(now: Date): number;
+  browserSpend(now: Date): number;
 }
 const MAX_CANDIDATES_PER_RUN = 5, COST_PER_DRAFT = 87, COST_CAP = 1_000_000;
 
@@ -31,7 +32,8 @@ export function createDemoAgents(ctx: AgentCtx) {
   const draftsSince = (fromMs: number, cid?: string) => decisions.filter((d) =>
     d.outcome === "drafted" && Date.parse(d.createdAt) > fromMs && (!cid || d.contactId === cid)).length;
   const costSpent = (now: Date) => draftsSince(now.getTime() - S.DAY_MS) * COST_PER_DRAFT;
-  const companyBudget = (now: Date) => S.demoCompanyBudget(costSpent(now) + ctx.suggestionSpend(now) + otherSpend);
+  const companyBudget = (now: Date) => S.demoCompanyBudget(
+    costSpent(now) + ctx.suggestionSpend(now) + ctx.browserSpend(now) + otherSpend);
   const blockedBy = (now: Date): C.FollowUpStopReason | null => {
     const { settings, killed, globalKilled } = gate.get();
     return S.firstBlock([

@@ -86,7 +86,7 @@ describe("demo adapter: message templates & kind settings", () => {
     api.setOtherAgentSpend(cap - before - 87 - 86);
     const refused = await failure(ask());
     expect(refused).toMatchObject({ kind: "conflict", reason: "company_budget",
-      message: "Your agents together reached the company's daily limit for the writing service. Try again later." });
+      message: "Your agents and website tasks together reached the company's daily limit. Try again later." });
     expect((await api.getFollowUpStatus()).blockedBy).toBeNull();
     const run = await api.startFollowUpRun(key());
     expect(run).toMatchObject({ status: "stopped", stopReason: "company_budget", drafted: 0 });

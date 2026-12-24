@@ -1,22 +1,23 @@
 // Demo first-run setup (industry-templates.md IT-4, IT-6, IT-10, IT-11, P-24).
-import { INDUSTRY_TEMPLATE_IDS, INDUSTRY_TEMPLATES, setupReadSchema } from "@zs/contracts";
+import { GENERAL_TEMPLATE_ID, INDUSTRY_TEMPLATE_IDS, INDUSTRY_TEMPLATES, setupReadSchema } from "@zs/contracts";
 import { describe, expect, it } from "vitest";
 import { DEMO_BOOKING_PAGE, DEMO_PIPELINE, DEMO_RESOURCES } from "../src/lib/api/demo/seed";
 import { expectFail, expectFails, FB, makeDemo, mkKeys, NF } from "./fixture-kit";
 
 const [NOW, MISSING] = [new Date("2026-11-07T10:00:00.000Z"), "7c9e1b3d-5f7a-4b9c-8d1e-000000000000"];
+const LISTED = INDUSTRY_TEMPLATE_IDS.filter((id) => id !== GENERAL_TEMPLATE_ID);
 const [adapter, key] = [() => makeDemo(NOW), mkKeys("setup")];
 
 describe("demo adapter: setup", () => {
   it("starts empty with four previews and hides internals", async () => {
     const api = adapter(), read = setupReadSchema.parse(await api.getSetup());
-    expect([read.applied, read.timeZone, read.templates.map((t) => t.id)]).toEqual([null, null, [...INDUSTRY_TEMPLATE_IDS]]);
+    expect([read.applied, read.timeZone, read.templates.map((t) => t.id)]).toEqual([null, null, LISTED]);
     expect(read.templates[0]!.resource.weekly.length).toBeGreaterThan(0);
     for (const n of ["seedWording", "confirmTimeZone", "profileTimeZone"]) expect((api as unknown as Record<string, unknown>)[n])
       .toBeUndefined();
   });
 
-  it.each(INDUSTRY_TEMPLATE_IDS)("applies %s beside seed records, offline, in confirmed zone", async (id) => {
+  it.each(LISTED)("applies %s beside seed records, offline, in confirmed zone", async (id) => {
     const api = adapter(), tpl = INDUSTRY_TEMPLATES[id], ans = await api.applyTemplate({ templateId: id, timeZone: "Europe/London" });
     const [pipelines, resources, pages] = await Promise.all([api.listPipelines(), api.listResources(), api.listBookingPages()]);
     expect([ans.replayed, ans.result, pipelines.map((p) => p.id), pipelines[1]!.stages.map((s) => [s.name, s.outcome]),
@@ -51,6 +52,11 @@ describe("demo adapter: setup", () => {
     er.actAs("staff");
     await expectFail(er.applyTemplate({ templateId: "nope", timeZone: "Mars/Olympus" }), { ...FB, status: 403 });
     er.actAs("owner");
+    // The demo has no screen for the facts yet, so it does not take them and then drop them.
+    const nine = { open: "09:00", close: "17:00" }, facts = { expectedRevision: 1, displayName: "Rowe Pianos", description: "We tune pianos.",
+      services: ["Tuning"], hours: { mon: nine, tue: null, wed: null, thu: null, fri: null, sat: null, sun: null } };
+    await expectFail(er.applyTemplate({ templateId: "general", timeZone: "UTC", facts } as { templateId: string; timeZone: string }), { ...NF, status: 404 });
+    expect((await er.getSetup()).applied).toBeNull();
     await expectFails([[er.applyTemplate({ templateId: "nope", timeZone: "Mars/Olympus" }), { ...NF, status: 404 }],
       [er.applyTemplate({ templateId: "jewelry", timeZone: "Mars/Olympus" }),
         { kind: "validation", status: 422, reason: "invalid_time_zone" }],

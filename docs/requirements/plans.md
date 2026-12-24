@@ -66,9 +66,9 @@ billing, and requiring a plan of a tenant that never had one (Known limits).
   site and one token per tenant); that is the one row above Solo's 0, and a tenant that moves to Solo keeps the token
   it holds (only a new one is refused). Model-assisted agents are
   off as on Solo. The 5-cent cap applies to each agent kind on its own, and since revision 11 the company budget
-  (agents.md G-22) holds all kinds of a free tenant to 5 cents in 24 hours together, about $1.50 a month: the template
-  suggestions are the only model calls left, for the reminder and the review-request kinds. 100 emails bound abuse of
-  our sending domain while covering a small practice's booking mail. The numbers
+  (agents.md G-22) holds all kinds and browser task steps of a free tenant to 5 cents in 24 hours together, about
+  $1.50 a month: the template suggestions are the only agent model calls left, for the reminder and the review-request
+  kinds. 100 emails bound abuse of our sending domain while covering a small practice's booking mail. The numbers
   are `FREE_PLAN_LIMITS` in `packages/contracts` and change with a later revision.
 
 ## Numbered rules
@@ -828,7 +828,8 @@ model budget (agents.md G-22) holds for a comped tenant too.
   without an operator.
 - Cold outreach (outreach.md) sends through the owner's own connected mailbox, not our sending domain, and is not
   counted in the email allowance. A lapsed free tenant is not read-only, so its outreach keeps sending.
-- Browser tasks keep their own model caps (browser-tasks.md); the plan cap clamps only the agent kinds.
+- Browser tasks keep their own model caps (browser-tasks.md); the plan cap clamps only the agent kinds. The company
+  budget holds for both (agents.md G-22).
 - Shopify hubs created before revision 9 stay comped until their next `createHub` (a reinstall marks them).
 - A templated run that stops on the email allowance finishes as `completed` without a stop reason: `agent_runs` has no
   `plan_limit` stop reason yet (follow-up ticket).

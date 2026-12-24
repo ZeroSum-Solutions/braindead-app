@@ -70,6 +70,7 @@ export async function saveProfile(tx: Transaction, save: {
   vals.push(JSON.stringify(nextMarks(cur, changes, mark)), save.actorId, at, save.tenantId);
   const n = vals.length;
   sets.push(`fact_marks=$${n - 3}::jsonb`, `updated_by=$${n - 2}`, `updated_at=$${n - 1}`, "revision=revision+1");
-  return toProfile((await qFirst<ProfileRow>(
-    tx, `UPDATE business_profiles SET ${sets.join(", ")} WHERE tenant_id=$${n} RETURNING ${COLS}`, vals))!);
+  const saved = await qFirst<ProfileRow>(tx, `UPDATE business_profiles SET ${sets.join(", ")} WHERE tenant_id=$${n} RETURNING ${COLS}`, vals);
+  if (!saved) throw new NotFound("The business profile is missing");
+  return toProfile(saved);
 }
