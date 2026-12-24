@@ -9,6 +9,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "release:checks": "tsx test/release/run.ts",
     "start": "tsx src/main.ts",
     "db:migrate": "tsx src/scripts/migrate.ts",
     "seed:demo": "tsx src/scripts/seed-demo.ts",

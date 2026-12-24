@@ -45,6 +45,40 @@ jobs:
       - run: pnpm --filter @zs/core test:booking
       - run: pnpm --filter @zs/core test:crm
 
+  # The agent path's release checks and the record that the promotion reads (docs/requirements/release-checks.md).
+  release-checks:
+    name: release checks (agent path)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ZS_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:55432/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm release:checks
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-record-${{ github.sha }}
+          path: release-record/agent-path.json
+          if-no-files-found: error
+          retention-days: 90
+
   # Fast job for the pilot Mac's browser runner (stdlib only: no browser, loopback test servers only, no secrets).
   # `pnpm -r test` never sees it because the pnpm workspace holds only packages/* and apps/*.
   # The redact module strips secrets from step logs, so a regression there must fail the PR.

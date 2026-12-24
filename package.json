@@ -5,6 +5,7 @@
   "scripts": {
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
+    "release:checks": "pnpm --filter @zs/api release:checks",
     "connections:check-catalog": "pnpm --filter @zs/api connections:check-catalog"
   },
   "devDependencies": {
