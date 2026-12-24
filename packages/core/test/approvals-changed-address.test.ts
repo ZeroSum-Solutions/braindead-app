@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSession, directDispatch, memberAuthorize } from "../src/index.js";
+import { orderReplyApprovalId } from "../src/edge/ids.js";
 import { mkCmd } from "./edge-helpers.js";
 import { createTestEnv, type TestEnv } from "./kit.js";
 
@@ -44,6 +45,8 @@ const before = (sql: string, step: () => Promise<unknown>) => {
 };
 const approveOnly = (approvalId: string) => directDispatch(env.deps(), env.a, owner, memberAuthorize(env.a, owner))(
   mkCmd(env.a, "approval.approve", "approval", approvalId, { approvalId }));
+const rebind = (replyId: string, approvalId: string) => directDispatch(env.deps(), env.a, owner, memberAuthorize(env.a, owner))(
+  mkCmd(env.a, "inbox.reply.rebind", "inbox_reply", replyId, { replyId, approvalId, nextApprovalId: uid() }));
 const pending = async (replyId: string, who = owner) => (await s(who).listApprovals({ status: "pending", limit: 100 })).items.filter((i) => i.target.id === replyId);
 const refused = (id: string, key: string = uid(), who = s()) => who.approveApproval(id, {}, key).then(
   () => { throw new Error("Expected a refusal"); }, (e: unknown) => e as Refusal);
@@ -196,9 +199,7 @@ describe("approving a send whose address changed (A-16)", () => {
     const d = await draft(), other = await draft();
     const discard = (await s(staff).requestApproval({ summary: "Discard it", action: { actionType: "inbox.reply.discard",
       target: { type: "inbox_reply", id: d.replyId }, payload: { replyId: d.replyId } } }, uid())).result.id;
-    const rebind = (approvalId: string) => directDispatch(env.deps(), env.a, owner, memberAuthorize(env.a, owner))(
-      mkCmd(env.a, "inbox.reply.rebind", "inbox_reply", d.replyId, { replyId: d.replyId, approvalId, nextApprovalId: uid() }));
-    for (const id of [other.approvalId, discard, uid()]) await expect(rebind(id)).rejects.toMatchObject({ code: "TenantDenied" });
+    for (const id of [other.approvalId, discard, uid()]) await expect(rebind(d.replyId, id)).rejects.toMatchObject({ code: "TenantDenied" });
     // A request for another action keeps its own refusal, and so does a send that was refused or withdrawn for something else.
     const revokes = during("run", discard, () => s().revokeApproval(discard, {}, uid()));
     expect((await refused(discard, uid(), revokes)).details.reason).toBe("approval_not_approved");
@@ -207,6 +208,24 @@ describe("approving a send whose address changed (A-16)", () => {
     expect((await props(d.replyId)).map((p) => p.status).sort()).toEqual(["approved", "revoked"]);
     const stop = during("run", other.approvalId, () => s().revokeApproval(other.approvalId, {}, uid()));
     expect((await refused(other.approvalId, uid(), stop)).details.reason).toBe("approval_not_approved");
+  });
+
+  it("never moves an order reply to another address (connections.md C-33), not even when the step is called by itself", async () => {
+    const d = await draft();
+    // What marks an order reply: its first proposal has this ID and names the address the order was placed from.
+    await env.rows(`INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
+      SELECT tenant_id,$3,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at FROM approvals
+      WHERE tenant_id=$1 AND id=$2`, [env.a, d.approvalId, orderReplyApprovalId(env.a, d.replyId)]);
+    for (const decided of [false, true]) {
+      if (decided) { await move(d.contactId, d.email); await approveOnly(d.approvalId); }
+      const as = await props(d.replyId);
+      for (const to of [address(), null]) {
+        await move(d.contactId, to);
+        for (const call of [() => rebind(d.replyId, d.approvalId), () => s().approveApproval(d.approvalId, {}, uid())])
+          await expect(call()).rejects.toMatchObject({ code: "Conflict", details: { reason: "order_reply_address" } });
+      }
+      expect([await props(d.replyId), await sent(d.replyId)]).toEqual([as, []]);
+    }
   });
 
   it("makes one new request when the owner approves twice at once, with one key or two", async () => {
