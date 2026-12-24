@@ -73,6 +73,7 @@ export const CORE_V1_ROUTES = [
       features: c.req.query("features") === "1", freeTier: c.req.query("free") === "1",
     })],
     ["post", "/billing/plan/checkout", async (c) => s(c).startPlanCheckout(await body(c), key(c), c.var.signal), 201],
+    ["post", "/billing/plan/tester-code", async (c) => s(c).redeemTesterCode(await body(c), key(c), c.var.signal), 201],
     ["post", "/billing/portal", (c) => s(c).openBillingPortal(c.var.signal)],
   ])],
   ["/v1/actions", routes([["get", "/", (c) => s(c).listActions(c.req.query())], ["get", "/:id", (c) => s(c).getAction(pid(c))]])],

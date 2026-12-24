@@ -34,7 +34,8 @@ const OUR_FNS = [
   "prune_automation_token_usage(timestamp with time zone,integer)", "rate_limit_receipt_take(timestamp with time zone,jsonb)",
   "rate_limit_refund(timestamp with time zone,uuid)", "rate_limit_take(timestamp with time zone,jsonb)",
   "record_action_and_event(uuid,uuid,uuid,text,jsonb,jsonb,jsonb,text,jsonb,timestamp with time zone,uuid,text,jsonb)",
-  "site_history_append_only()", "voice_textback_append_only()",
+  "redeem_tester_code(uuid,uuid,text,timestamp with time zone)", "site_history_append_only()", "tester_codes_guard()",
+  "voice_textback_append_only()",
 ];
 const expectedPath = (fn: string) => (SP_FNS.has(fn) ? "pg_catalog, public, pg_temp" : "pg_catalog, pg_temp");
 const unpinned = (list: FnRow[]) =>
@@ -60,7 +61,7 @@ it("pins search_path, resolves missing roles, owns functions safely, and catches
     expect(await assumable()).toEqual([
       expect.stringMatching(/^business_profiles_sync_name\(/), expect.stringMatching(/^connections_take_attempt\(/),
       expect.stringMatching(/^inbound_email_route\(/), expect.stringMatching(/^prune_automation_token_usage\(/),
-      expect.stringMatching(/^record_action_and_event\(/),
+      expect.stringMatching(/^record_action_and_event\(/), expect.stringMatching(/^redeem_tester_code\(/),
     ]);
   }, true);
 });
