@@ -33,7 +33,8 @@ export const STALE_SETTINGS_MESSAGE =
   "Someone else saved these settings while you were editing. The latest settings are loaded below. Check them and save again.";
 export const runCounts = (r: Pick<FollowUpRun, "drafted" | "skipped" | "considered">): string =>
   r.considered === 0 ? "Nothing to follow up." : `Drafted ${plural(r.drafted, "follow-up", "follow-ups")}, skipped ${r.skipped}.`;
-const runToast = (r: FollowUpRunDetail) => r.status === "stopped" && r.stopReason
+export const runToast = (r: Pick<FollowUpRunDetail, "status" | "stopReason" | "drafted" | "skipped" | "considered">) => r.status === "running"
+  ? "This run is not finished yet. It goes on by itself, and its drafts will wait in the Inbox." : r.status === "stopped" && r.stopReason
   ? (r.considered === 0 ? `The agent did not draft: ${STOP_REASONS[r.stopReason]}.`
     : `Stopped because ${STOP_REASONS[r.stopReason]}. ${runCounts(r)}`)
   : (r.considered === 0 ? "Run finished. No unanswered requests to follow up." : `Run finished. ${runCounts(r)}`);
@@ -74,7 +75,7 @@ function FollowUpControls({ status, runnable, onUnrunnable }: { status: FollowUp
   const run = useIntentMutation({
     fn: (_: void, req) => api.startFollowUpRun(req), intentOf: () => "run",
     onSettled: () => inv(keys.followUp, keys.followUpRuns, keys.inboxAll, keys.browser),
-    onSuccess: (d) => toast(runToast(d), d.status === "stopped" ? "info" : "success"),
+    onSuccess: (d) => toast(runToast(d), d.status === "completed" ? "success" : "info"),
     onError: (e) => { if (isApiError(e, "not_found")) { onUnrunnable(); focusState(); } },
   });
   const blocked = blockedSentence(status, { runnable }), cost = costLine(status), company = companyCostLine(status);

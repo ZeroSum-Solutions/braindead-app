@@ -88,7 +88,7 @@ describe("parseFollowUpEnv and GET /cron/followup", () => {
     expect([errOf({ ...T, PUBLIC_BASE_URL: "nope" }).includes(KEY_SECRET),
       errOf({ ...lane, CEREBRAS_API_KEY: CEREBRAS_KEY, CEREBRAS_MODEL: "gpt-unpriced" }).includes(CEREBRAS_KEY)]).toEqual([false, false]);
     const sum = { slot: "2026-10-20T12:00:00.000Z", globalKilled: false, due: 1, finished: 1,
-      drafted: 1, skipped: 0, stopped: 0, errors: 0, budgetSpent: false, stalled: 0 };
+      drafted: 1, skipped: 0, stopped: 0, errors: 0, budgetSpent: false, resumed: 0, stalled: 0 };
     const r = (run: ScheduledFollowUps["run"]): ScheduledFollowUps => ({ run });
     const g = (app: ReturnType<typeof followUpCronRoutes>, auth?: string) =>
       app.request("/cron/followup", auth ? { headers: { Authorization: auth } } : {});
@@ -113,7 +113,7 @@ describe("scheduled runs and templated wiring against Postgres (G-13, G-16, G-19
   let [model, agent]: [ReturnType<typeof createFakeFollowUpModel>, FollowUpAgent] = [] as never;
   const pages = new Map<string, { page: PageSetup; calendarId: string }>();
   const svc = <T>(w: (tx: Transaction) => Promise<T>) => asService(api.h.database.servicePool, w);
-  const sched = (o: { agent?: Pick<FollowUpAgent, "runScheduled" | "stallRun">; stallAfterMs?: number;
+  const sched = (o: { agent?: Pick<FollowUpAgent, "runScheduled" | "stallRun" | "takeStep">; stallAfterMs?: number;
     budgetMs?: number; perTenantMs?: number; report?: (e: ScheduledFollowUpReport) => void } = {}) =>
     createScheduledFollowUps({ service: svc, agent: o.agent ?? agent, clock: clk, slotMinutes: 60,
       budgetMs: o.budgetMs ?? 20_000, stallAfterMs: o.stallAfterMs ?? 900_000, perTenantMs: o.perTenantMs ?? 1_000,
@@ -151,7 +151,7 @@ describe("scheduled runs and templated wiring against Postgres (G-13, G-16, G-19
     await inq(h.a, "Mira Rowe"); await inq(h.b, "Tomas Halden"); await enable(h.a); now += 28 * HOUR;
     const sum = await sched().run();
     expect(sum).toEqual({ slot: "2026-10-20T12:00:00.000Z", globalKilled: false, due: 1, finished: 1, drafted: 1,
-      skipped: 0, stopped: 0, errors: 0, budgetSpent: false, stalled: 0, templated: {} });
+      skipped: 0, stopped: 0, errors: 0, budgetSpent: false, resumed: 0, stalled: 0, templated: {} });
     expect([(await runsOf(h.a))[0], await runsOf(h.b), model.prompts.map((p) => p.customerName),
       (await svc((tx) => tx.query("SELECT status, action_type FROM approvals WHERE tenant_id=$1", [h.a.tenantId]))).rows,
       (await svc((tx) => tx.query("SELECT 1 FROM outbox WHERE event_type='message.send_requested' AND tenant_id=ANY($1::uuid[])"
@@ -182,7 +182,7 @@ describe("scheduled runs and templated wiring against Postgres (G-13, G-16, G-19
     expect([await sched().run(), (await runsOf(h.b)).at(-1)]).toMatchObject([
       { due: 2, finished: 2, drafted: 1, stopped: 1, errors: 0 }, { status: "stopped", drafted: 1, stop_reason: "daily_cap" }]);
     now += HOUR; const order: string[] = [];
-    const rec: Pick<FollowUpAgent, "runScheduled" | "stallRun"> = { stallRun: (t, r) => agent.stallRun(t, r),
+    const rec: Pick<FollowUpAgent, "runScheduled" | "stallRun" | "takeStep"> = { stallRun: (t, r) => agent.stallRun(t, r), takeStep: (s) => agent.takeStep(s),
       runScheduled: async (t, s) => { order.push(t); const r = await agent.runScheduled(t, s); now += 1_000; return r; } };
     const room = () => sched({ agent: rec, budgetMs: 1_500, perTenantMs: 1_000 }).run();
     expect([await room(), await room()])
@@ -194,7 +194,7 @@ describe("scheduled runs and templated wiring against Postgres (G-13, G-16, G-19
     now += HOUR;
     expect(await sched({ budgetMs: 1_000, perTenantMs: 1_001 }).run()).toMatchObject({ due: 2, finished: 0, budgetSpent: true });
     now += HOUR; const reports: ScheduledFollowUpReport[] = []; let failFirst = true;
-    const flaky: Pick<FollowUpAgent, "runScheduled" | "stallRun"> = { stallRun: (t, r) => agent.stallRun(t, r),
+    const flaky: Pick<FollowUpAgent, "runScheduled" | "stallRun" | "takeStep"> = { stallRun: (t, r) => agent.stallRun(t, r), takeStep: (s) => agent.takeStep(s),
       runScheduled: async (t, s) => { if (failFirst) { failFirst = false; throw new Error("connection reset"); }
         return agent.runScheduled(t, s); } };
     const fs = await sched({ agent: flaky, report: (e) => reports.push(e) }).run();
@@ -204,11 +204,41 @@ describe("scheduled runs and templated wiring against Postgres (G-13, G-16, G-19
     await svc((tx) => tx.query("INSERT INTO agent_runs (tenant_id,id,agent,started_at,max_decisions)"
       + " VALUES ($1,$2,'inquiry_followup',$3,3),($4,$5,'inquiry_followup',$6,3)",
     [h.a.tenantId, stuck, new Date(now - 16 * 60_000), h.b.tenantId, fresh, new Date(now - 60_000)]));
+    // A run that a worker claimed after the sweep listed it is not counted.
+    expect((await sched({ agent: { ...agent, stallRun: async () => null }, stallAfterMs: 15 * 60_000 }).run()).stalled).toBe(0);
     expect((await sched({ stallAfterMs: 15 * 60_000 }).run()).stalled).toBe(1);
     const cl = (await svc((tx) => tx.query<{ id: string; status: string; stop_reason: string | null }>(
       "SELECT id,status,stop_reason FROM agent_runs WHERE id=ANY($1::uuid[])", [[stuck, fresh]]))).rows;
     expect([cl.find((r) => r.id === stuck), cl.find((r) => r.id === fresh), (await sched({ stallAfterMs: 15 * 60_000 }).run()).stalled])
       .toMatchObject([{ status: "stopped", stop_reason: "stalled" }, { status: "running", stop_reason: null }, 0]);
+  });
+  it("works the run of a dead worker again before it starts new ones, inside the budget (G-29)", async () => {
+    const { h } = api;
+    now += 48 * HOUR; await inq(h.a, "Lena Voss"); await enable(h.a, { quiet: [0, 0] });
+    await svc((tx) => tx.query("UPDATE agent_settings SET enabled=false WHERE tenant_id=$1", [h.b.tenantId]));
+    now += 25 * HOUR; let dead = false;
+    const db: typeof h.database.db = { ...h.database.db,
+      tenant: (t, fn, o) => (dead ? Promise.reject(new Error("worker died")) : h.database.db.tenant(t, fn, o)) };
+    const dying = createFollowUpAgent({ db, clock: clk, generateId: randomUUID }, { maxCandidatesPerRun: 3, // It dies with a model call out.
+      model: { ...model, request: (p) => { dead = true; return model.request(p); } } });
+    expect(await sched({ agent: dying }).run()).toMatchObject({ due: 1, finished: 0, errors: 1, resumed: 0 });
+    now += 2 * 60_000;
+    expect(await sched({ budgetMs: 1_000, perTenantMs: 1_001 }).run()).toMatchObject({ resumed: 0, finished: 0, budgetSpent: true });
+    const globalSwitch = (killed: boolean) => svc((tx) => setGlobalAgentSwitch(tx, { killed, now: clk.now() }));
+    await globalSwitch(true); expect(await sched().run()).toMatchObject({ resumed: 0, errors: 0, globalKilled: true }); await globalSwitch(false);
+    // Also when the timer comes later than the stall time: an open run is worked first, and only what is left is closed.
+    now += 30 * 60_000;
+    expect(await sched().run()).toMatchObject({ resumed: 1, stalled: 0, due: 0, finished: 0, skipped: 1, errors: 0 });
+    expect([(await runsOf(h.a)).at(-1), (await svc((tx) => tx.query("SELECT status,attempts FROM agent_tasks WHERE tenant_id=$1"
+      + " ORDER BY created_at DESC LIMIT 1", [h.a.tenantId]))).rows]).toMatchObject([{ status: "completed", drafted: 0 }, [{ status: "done", attempts: 2 }]]);
+    expect(await sched().run()).toMatchObject({ resumed: 0, due: 0, errors: 0 });
+    now += HOUR; expect(await sched().run()).toMatchObject({ resumed: 0, due: 1, drafted: 1 }); // The next run asks the model again.
+    // A step that fails is reported and counted, and the rest of the call goes on: here the slot's own run takes over.
+    now += 24 * HOUR; await inq(h.a, "Omar Reyes"); now += 25 * HOUR; dead = false;
+    expect(await sched({ agent: dying }).run()).toMatchObject({ due: 1, errors: 1 }); now += 2 * 60_000;
+    const reports: ScheduledFollowUpReport[] = [], broken = { ...agent, takeStep: async () => { throw new Error("connection reset"); } };
+    expect(await sched({ agent: broken, report: (e) => reports.push(e) }).run()).toMatchObject({ resumed: 0, errors: 1, due: 1, finished: 1 });
+    expect(reports).toMatchObject([{ tenantId: h.a.tenantId, error: new Error("connection reset") }]);
   });
   it("wires templated reminders with signed link, heartbeats (PL-26), startup validation, anti-starvation, off switch", async () => {
     const [t0, BASE] = [Date.parse("2026-11-02T08:00:00.000Z"), "https://book.example.test"];
@@ -263,7 +293,8 @@ describe("scheduled runs and templated wiring against Postgres (G-13, G-16, G-19
         + " DO UPDATE SET enabled=true,quiet_start_minute=0,quiet_end_minute=0,killed_at=NULL", [fx2.b.tenantId, new Date(t0)]));
       const ran: string[] = [];
       const rs = await createScheduledFollowUps({ service: s2,
-        agent: { runScheduled: async () => { throw new Error("unused"); }, stallRun: async () => { throw new Error("unused"); } },
+        agent: { runScheduled: async () => { throw new Error("unused"); }, stallRun: async () => { throw new Error("unused"); },
+          takeStep: async () => { throw new Error("unused"); } },
         templated: { runScheduled: async (k, t) => { ran.push(`${k}:${t}`);
           return { status: "completed", drafted: 0, skipped: 0, stopReason: null } as never; },
         stallRun: async () => { throw new Error("unused"); } },

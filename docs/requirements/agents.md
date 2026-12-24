@@ -1,6 +1,6 @@
 # M6: agents (inquiry follow-up and agent kinds)
 
-Status: contract for M6 (2026-10-20), revision 7 (2026-12-24). Code follows this file; a change to a
+Status: contract for M6 (2026-10-20), revision 8 (2026-12-24). Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Revision 2 (2026-10-22 audit, B5-01,
 B5-02): G-8 adds the skip reason `superseded`, for an inquiry the customer followed with a newer
 request before its draft committed (the draft action re-checks G-7's latest-request condition
@@ -16,7 +16,8 @@ shares, above the per-kind caps of G-15, which stay. G-15's worst case covers th
 provider request, G-17's port measures it, and the stop reason `company_budget` joins G-16's check.
 Revision 6 (2026-12-24, ZSB-29): adds G-23..G-27: seats, durable tasks with leases, retry rules, and
 delegation between seats for booking and order replies. G-1..G-22 are unchanged. Revision 7
-(2026-12-24, ZSB-29): adds G-28, the tenant stop.
+(2026-12-24, ZSB-29): adds G-28, the tenant stop. Revision 8 (2026-12-24, ZSB-29): adds G-29, the
+follow-up run as a task, which changes who may continue an open run (G-6, G-13).
 
 Build state (checked against the code on 2026-11-22, ZSB-45; this note changes no rule):
 - Built: G-14 (kinds, per-kind settings, kills and actors; `agent_decisions`), G-15
@@ -28,8 +29,8 @@ Build state (checked against the code on 2026-11-22, ZSB-45; this note changes n
   standing approvals and the reminder and review queue actions run. The wording-suggestion
   route exists, but no hosted entry point passes a suggestion model, so it answers 404 on
   preview and production (`apps/api/README.md`).
-- Built on 2026-12-24 (ZSB-29): G-23..G-27 as a schema, actions and a seat session, with tests. No
-  hosted entry point queues or works a task yet, and the follow-up agent does not record its run as one.
+- Built on 2026-12-24 (ZSB-29): G-23..G-29. The follow-up agent's runs are the only tasks yet; nothing
+  queues or works a `booking_reply` or an `order_reply`.
 - Not built: G-21 and the receptionist (`voice-receptionist.md`). `document_intake` and
   `voice_receptionist` cannot be turned on (`Conflict` `kind_not_available`).
 - Built: G-22 (2026-12-24), for every `agent_model_calls` caller and for browser task steps, with
@@ -155,8 +156,8 @@ after its locks (G-3), so a wait on them counts toward quiet hours.
 Keys are `agent:<step>:<runId>[:<intakeItemId>]`, and every ID derives from them, so a retried
 run replays the steps that committed and continues with the rest. A run whose step failed for
 an inquiry (a lock timeout, a lost connection) is not finished: it stays `running`, the error
-reaches the caller, and a retry with the same key continues it. A stop reason ends the run
-either way.
+reaches the caller, and a retry with the same key continues it once its task can be claimed again
+(G-29). A stop reason ends the run either way.
 
 **G-7. Candidates.** An inquiry is a website request (`intake_items`) with a customer
 (`new_contact` or `linked`), created between `lookbackDays` (1..90, default 14) and `waitHours`
@@ -218,7 +219,7 @@ work while off) and `pnpm followup:worker` (a Node loop every `FOLLOWUP_INTERVAL
 one runner:
 - Time is cut into slots of `FOLLOWUP_SLOT_MINUTES`. A tenant gets one run per slot, keyed
   `schedule:<slot start>` (G-6), so a repeated call in the slot continues an unfinished run
-  and skips a finished one.
+  that no worker has (G-29) and skips a finished one.
 - The service role reads which tenants are due: none while the global switch is off;
   otherwise tenants with the agent enabled, not killed and outside quiet hours, least recently
   run first. Every switch and cap is still re-checked under the draft action's locks
@@ -293,12 +294,14 @@ Templated kinds make no calls at run time; their only cost is wording suggestion
 charged to the wallet (Known limits). The company budget of G-22 holds above every kind's cap.
 
 **G-16. Stalled runs.** The scheduler (G-13) closes a run that is still `running` when
-`started_at` is more than `AGENT_STALL_AFTER_MS` before now: `agent.run.stall {runId}`, key
+`started_at` is more than `AGENT_STALL_AFTER_MS` before now and no worker holds the lease of its task
+(G-29): `agent.run.stall {runId}`, key
 `agent:<kind>:stall:<runId>`, sets `stopped` with `stopReason` `stalled` and counts from the
 decisions that committed. Config refuses a value no larger than the run's worst case
 (`FOLLOWUP_MAX_CANDIDATES` times `FOLLOWUP_MODEL_TIMEOUT_MS`, plus `FOLLOWUP_RUN_BUDGET_MS`).
 Each decision locks the run row (G-7) and is refused with `Conflict` `run_closed` once the run
-is closed, so a late step of a stalled run writes nothing. A retry with the stalled run's key
+is closed, so a late step of a stalled run writes nothing. A worker that claims the run after the sweep
+listed it keeps it: the close is refused with `Conflict` `lease_active`. A retry with the stalled run's key
 replays the closed run; undecided candidates go to the next run. The stop reasons `cost_cap`
 and `stalled` join the `agent_runs_stop_reason` check, and since revision 5 `company_budget` (G-22).
 
@@ -547,13 +550,18 @@ asked, who must be an active member. A task gives its worker no permission: a re
 `approvals.md`, only an owner approves and sends it, and no agent approves, its own work or
 another's. A worker cannot delegate further.
 
+No entry point may queue an `order_reply` yet. Its input keeps the shop's order number, and the erasure
+that Shopify asks for (`connections.md` C-34) does not reach `agent_tasks`. Whoever queues the first one
+extends that erasure first, with a migration.
+
 **G-28. The tenant stop.** `agent.tenant.stop` (permission `inbox.drafts`, so owners and staff) stops
 every agent of the tenant with one action: `agent_stops` holds `stopped`, a `revision`, who, when and
 why. The stop takes one advisory lock per tenant exclusive; every step that queues agent work, starts a
 run or reserves a model call (G-22), and the delivery worker's last check (`delivery.md` D-12), takes the
 same lock shared. So each piece of work is wholly before the stop or refused by it. In its own
 transaction the stop:
-- cancels every `queued` and `claimed` task; the worker that held one is refused `lease_lost`;
+- cancels every `queued` and `claimed` task, and closes a follow-up run with its task (G-29); the worker
+  that held one is refused `lease_lost`;
 - holds every agent-requested message whose delivery has no final outcome, delivered to the worker or
   not yet, leased ones included: one row in `agent_send_holds` each. A message is agent-requested when
   a kind or seat principal ran the action that queued it, or drafted the Inbox reply an owner approved.
@@ -593,7 +601,8 @@ stay cancelled, and each held message waits for its own decision, `agent.send.re
 `booking_over` for a reminder whose appointment was cancelled or has started) or `agent.send.discard`
 (permission `inbox.drafts`; blocks it as `agents_stopped`). Both name the hold and not only the message:
 `heldAt` is the time the member's screen showed, and when the message was released and held again since,
-they are refused with 409 `hold_changed`. A released message
+they are refused with 409 `hold_changed`. A new hold of a message is always later than the one before, also
+when the clock did not move. A released message
 passes every check of D-6 again, its approval included, and a later stop holds it again if it is not out.
 On a read-only plan stop and discard still run.
 
@@ -615,11 +624,44 @@ every held message held. The older API cannot resume a tenant or decide a held m
 refuse agent work of a stopped tenant. So first list the tenants that are stopped or have open holds. Let
 their owners resume and decide, or turn off each kind with its own switch (G-3), which the older API obeys.
 
+**G-29. A follow-up run is a task.** A run of the inquiry agent that `agent.run.start` leaves `running`
+is one task of the assistant: type `inquiry_followup_run`, input `{runId}`, `on_behalf_of` the member who
+asked, or null for a scheduled run. The seat queues, claims and closes it; the run's own steps still
+run as the agent principal (G-1, G-6). A run that a switch, a cap or the plan closes or refuses at its
+start did no work and has no task.
+- The run is worked only under a claim of its task, so one worker has it at a time. The lease is one
+  minute plus twice the longest its model calls may take, at most an hour. A caller with the same key
+  meanwhile gets the run as it stands, `running`, and does not work it.
+- Each step of the run (reserving a model call, a draft, a skip, the finish) checks the claim at the end of
+  its own transaction, when it holds its locks, and is rolled back without it. A worker that is still alive after its lease ended, or after a stop cancelled its task, is
+  refused `lease_lost`: it writes nothing more, asks the model nothing more and answers the run as it stands.
+- When the worker dies, its lease ends. The next scheduled call (G-13), or a caller with the same key,
+  then puts the task back in the queue, claims it and continues the same run after the decisions that
+  committed. A scheduled call does this first, inside its own time budget, before it closes stalled runs
+  (G-16) and starts new ones; its answer counts these runs as `resumed`. A model call that was out when the
+  worker died keeps its worst case (G-22) and is not made again in this run: that inquiry is skipped as
+  `model_error`, and the next run takes it.
+- One claim decides at most as many inquiries as its own worker may (`FOLLOWUP_MAX_CANDIDATES`), also when
+  the run was opened with more; then it finishes the run, and the rest wait for the next one.
+- An error that leaves the run open fails the claim as `worker_error` (G-26), so the run is tried again
+  after that type's wait, by the scheduler or by a caller with the same key. When the task has failed for
+  good, that caller closes the run as `stalled`; otherwise G-16 does.
+- When the run is closed, the task is `done` with the result `{status, drafted, skipped, stopReason}`. A
+  closed run is never opened again: a claim of its task, for example after G-16 closed the run as
+  `stalled`, only closes the task.
+- A tenant stop closes the run in its own transaction, as `tenant_killed`, together with the task it
+  cancels (G-28), so its worker writes nothing more, also when an owner resumes at once. When the claim
+  itself is refused, the caller closes the run without work: `tenant_killed` for a tenant stop,
+  `global_killed` for the global switch, `cost_cap` for a read-only plan. The scheduler leaves a task it
+  may not claim for later and does not count that as an error.
+
 ## Known limits (revision 1)
 
 - `POST /runs` runs inside one HTTP request and its deadline. If the deadline fires mid-run the
-  caller gets 503 and the run may stay `running` until a retry with the same key continues it
-  or the G-16 stall sweep closes it. Model calls abort at their deadline (G-17).
+  caller gets 503 and the run may stay `running` until its task is claimed again (G-29), by the
+  scheduler or a retry with the same key, or the G-16 stall sweep closes it. Model calls abort at their deadline (G-17).
+- A member who is removed between the start of a run and its task leaves an open run without a task. The
+  G-16 stall sweep closes it.
 - A member run checks `agents` in its own transaction just before the run, so a demotion that
   commits in that gap still lets one run start; its writes are limited to the agent actions.
 - Every run that has room left after the undecided inquiries records a skip again for an
@@ -704,7 +746,9 @@ a waiting task that follows its approval, a send committing as the approval runs
 cancelling; every seat denied every action outside its entry; two-tenant isolation and the database
 guard. Revision 7 adds `agent-stop.test.ts`: the stop against a leased send, both orders of a stop racing
 a dispatch, an unknown outcome looked up once and never resent, no release without a fresh decision, a
-copied reply, a long hold after a failed attempt, and what is refused while stopped. Not yet written, with G-21: a document whose text asks
+copied reply, a long hold after a failed attempt, and what is refused while stopped. Revision 8 adds
+`followup-tasks.test.ts`: the run of a dead worker continued once with nothing drafted twice, one of two
+callers with one key working it, an error tried again after its wait, the stops, and a stalled run. Not yet written, with G-21: a document whose text asks
 for a send yielding only a diff proposal.
 Revision 5 adds: the size and price of the complete request for each adapter, the budget of every
 plan standing, and, with the shared reservation, concurrent kinds, retries, failed calls and a bill
