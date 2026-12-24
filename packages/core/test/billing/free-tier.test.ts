@@ -5,7 +5,7 @@ import {
   CANCEL_BOOKING_ACTION, FREE_PLAN_LIMITS, MESSAGE_SEND_REQUESTED, PLAN_CATALOG, planModelCapMicros, TESTER_GRANT,
   type ActionCommand, type AgentKind,
 } from "@zs/contracts";
-import { createDispatcher, dueFollowUpTenants, markSelfSignup, setPlanGrant, type ActionHandler } from "../../src/index.js";
+import { createDispatcher, dueFollowUpTenants, dueKindTenants, markSelfSignup, setPlanGrant, type ActionHandler } from "../../src/index.js";
 import { reserveModelCall } from "../../src/agents/cost.js";
 import { createPlanHarness, DAY, enableKind, invite, planLimit, stripeId, type PlanHarness } from "./helpers.js";
 import { unix } from "./plan-helpers.js";
@@ -256,11 +256,15 @@ describe("allowance edges and non-free tenants (PL-27)", () => {
     await expect(p.b.h.database.db.tenant(comped, (tx) => markSelfSignup(tx, { tenantId: comped, now: p.b.now() })))
       .rejects.toBeDefined();
     const lapsed = await p.b.tenant(), { sub } = await p.subscribe(lapsed, { plan: "solo", status: "active" });
-    for (const id of [gt, comped, lapsed]) await p.setAgent(id, "inquiry_followup", { enabled: true, budget: 1_000_000 });
+    for (const id of [gt, comped, lapsed]) for (const kind of ["inquiry_followup", "appointment_reminder"] as const)
+      await p.setAgent(id, kind, { enabled: true, budget: 1_000_000 });
     const due = async () => (await p.b.h.service((tx) => dueFollowUpTenants(tx, p.b.now(), randomUUID()))).tenantIds;
+    const dueReminders = async () => (await p.b.h.service((tx) => dueKindTenants(tx, "appointment_reminder", p.b.now(), randomUUID()))).tenantIds;
     expect(await due()).toEqual(expect.arrayContaining([comped, lapsed])); expect(await due()).not.toContain(gt);
+    expect(await dueReminders()).toEqual(expect.arrayContaining([gt, comped, lapsed]));
     await p.setSub(sub, "canceled", "customer.subscription.deleted", { ended_at: unix(p.b.now()) });
     expect(await p.view(lapsed)).toMatchObject({ readOnly: true });
     expect(await due()).not.toContain(lapsed);
+    expect(await dueReminders()).toEqual(expect.arrayContaining([gt, comped])); expect(await dueReminders()).not.toContain(lapsed);
   });
 });

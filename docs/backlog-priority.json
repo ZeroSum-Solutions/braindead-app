@@ -217,7 +217,7 @@
   {
     "id": "B26",
     "title": "Agree the first-agent entitlement so the Stage 0 gate can pass",
-    "why": "The Stage 0 gate asks a fresh sign-up to approve an agent-drafted reply. Until 2026-12-24 Free and Solo both had modelAgents false, so the plan gate refused that draft (docs/vision.md section 5). Solo now has it (plans.md PL-28); tester codes (PL-29), the plan page's wording and the preview test are open.",
+    "why": "The Stage 0 gate asks a fresh sign-up to approve an agent-drafted reply. Until 2026-12-24 Free and Solo both had modelAgents false, so the plan gate refused that draft (docs/vision.md section 5). Solo now has it (plans.md PL-28); tester codes (PL-29), an approved email that takes nothing from an empty wallet (plans.md Known limits, revision 12), the plan page's wording and the preview test are open.",
     "done_when": "plans.md, B08, B09, B15 and B16 agree on which fresh sign-up may draft a reply, how many drafts it gets, who pays and when access ends. A preview test proves the allowed path and a refused path.",
     "stage": "Stage 0: Base",
     "blast": "medium",

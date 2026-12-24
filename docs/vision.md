@@ -162,9 +162,8 @@ Kept as written before the grill. All nine were resolved in the ZSB-81 grill on 
 1. **First cohort.** Recording: e-commerce and SaaS. `direction.md`: neutral base, parks Shopify
    and catalog work. ZAB: solo online sellers. D-1.
 2. **The Stage 0 gate cannot pass as written.** It asks a fresh sign-up to approve an
-   agent-drafted reply, but Free and Solo had `modelAgents: false` and the plan gate refused it
-   (`packages/core/src/billing/plan-gate.ts`). ZSB-69 (B26). Resolved in the contract by D-2:
-   Solo and the tester grant draft, Free does not (`plans.md` PL-28).
+   agent-drafted reply, but Free and Solo have `modelAgents: false` and the plan gate refuses it
+   (`packages/core/src/billing/plan-gate.ts`). ZSB-69 (B26).
 3. **Setup timing.** `direction.md` puts the setup interview in stage 2. The recording makes it
    the front door, and ZAB-58 wants a guided flow by 2027-01-14. ZSB owns the records and the
    actions either way; the handoff is ZSB-71. D-3.
