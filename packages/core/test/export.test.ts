@@ -398,13 +398,17 @@ describe("limits, expiry and a read-only plan (EX-6, EX-8, EX-9)", () => {
     } finally { env.clk.now = START; }
   });
 
-  it("gives the last place to one of several starts at once", async () => {
+  it("makes a start wait for another one in progress, so both cannot take the last place", async () => {
     const { tenantId, owner } = await freshTenant(), s = xs(owner, tenantId);
     for (let i = 1; i < EXPORT_DAILY_LIMIT; i += 1) await s.start(uid());
-    const race = await Promise.allSettled([1, 2, 3, 4].map(() => s.start(uid())));
-    expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    for (const r of race) if (r.status === "rejected")
-      expect(r.reason).toMatchObject({ code: "Conflict", details: { reason: "export_limit" } });
+    // The other start: it holds the export lock and has written its action, but has not committed.
+    const other = await holdLock(env.service, "WITH l AS (SELECT pg_advisory_xact_lock(hashtextextended($2,0))) INSERT INTO actions"
+      + " (tenant_id,id,actor_id,action_type,target,payload,idempotency_key,result,created_at)"
+      + " SELECT $1,$3,$4,$5,'{}','{}','other','{}',$6 FROM l",
+    [tenantId, `tenant-export:${tenantId}`, uid(), owner, EXPORT_START_ACTION, at(0)]);
+    const mine = s.start(uid()).then((v) => v, (e: unknown) => e);
+    try { await waitForLock(env.database.pool, other.pid); } finally { other.release(); await other.done; }
+    expect(await mine).toMatchObject({ code: "Conflict", details: { reason: "export_limit" } });
     expect(await env.cnt("actions", "tenant_id=$1", [tenantId])).toBe(EXPORT_DAILY_LIMIT);
   });
 
