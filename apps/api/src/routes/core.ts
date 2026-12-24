@@ -56,6 +56,7 @@ export const CORE_V1_ROUTES = [
     ["get", "/threads", (c) => s(c).listThreads(c.req.query(), MEMBER_EMAIL)],
     ["get", "/threads/:threadId", (c) => s(c).getThread(pid(c, "threadId"), MEMBER_EMAIL)],
     ["post", "/replies", async (c) => s(c).draftReply(await body(c), key(c)), 201],
+    ["post", "/order-replies", async (c) => s(c).draftOrderReply(await body(c), key(c), c.var.signal), 201],
     ...([["approve", "approveReply"], ["discard", "discardReply"]] as const).map(([sub, op]): RouteDef =>
       ["post", `/replies/:id/${sub}`, async (c) => s(c)[op](pid(c), await body(c), key(c))]),
   ])],

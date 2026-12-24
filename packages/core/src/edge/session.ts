@@ -104,7 +104,7 @@ export const ACTION_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object
     ["calendar", ["booking.create", "booking.cancel", "booking.outcome.set", "booking.contact.link", "booking.contact.unlink"]],
     ["customers", ["crm.contact.create-or-find", "crm.deal.create", "crm.deal.move-stage", "crm.deal.set-details", "crm.stage.create",
       "crm.stage.rename", "crm.stage.reorder", "crm.stage.archive", "crm.stage.restore", "contact.enrichment.block"]],
-    ["inbox.drafts", ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send"]],
+    ["inbox.drafts", ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", C.ORDER_REPLY_DRAFT_ACTION]],
     ["approve", ["inbox.reply.resume", "approval.approve", "approval.reject"]],
     ["intake", ["intake.item.link", "intake.item.reject"]],
     ["members", ["member.invite", "member.change-role", "member.remove"]],
@@ -359,6 +359,7 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     rejectIntakeItem: wt("intake.item.reject", "intake_item", "intakeItemId", "intake item ID",
       C.rejectIntakeItemRequestSchema, intake.rejectIntakeItem),
     ...createReplyMethods({ tenantId, actorId, clock: deps.clock, run, runApproved, read }),
+    draftOrderReply: conn.createOrderReplyDraft({ deps, tenantId, read, runWith }),
     // IE-24/IE-33: email threads included only when caller asks.
     listThreads: inboxRead(C.listThreadsQuerySchema, "query",
       (tx, q, opts) => listThreads(tx, tenantId, q, opts)) as (q: unknown, opts?: InboxReadOptions) => ReturnType<typeof listThreads>,

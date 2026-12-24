@@ -281,6 +281,18 @@ describe("http client: inbox (I-8), home (H-1), deal details (H-3), and reads pa
       ["POST", `/api/v1/crm/deals/${DEAL_ID}/details`, { body: { expectedRevision: 3, value: null, leadSource: null } }]]);
   });
 
+  it("explains an order reply that cannot go to the customer's new address, and each reason a store cannot be asked (C-33)", async () => {
+    const REPLY = "5c0b9d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e", reasons = ["order_reply_address", "store_not_connected", "store_needs_reconnect", "order_access_denied"];
+    const { api } = httpClient(reasons.map((reason) => conflict({ reason })));
+    const got = [];
+    for (const [i] of reasons.entries()) got[i] = await errOf(api.approveReply(REPLY, ikey(i + 1)));
+    expect(got.map((e) => [e.message, isReplyConflict(e)])).toEqual([
+      ["This reply can go only to the address the order was placed from. The customer has a different address now.", true],
+      ["No store is connected, so we cannot look up orders.", false],
+      ["Your store needs to be connected again before we can look up orders.", false],
+      ["Your store does not let us check who placed an order.", false]]);
+  });
+
   it("filters/pages bookings, contacts, and deals past 2,000 rows (W4/W8)", async () => {
     const [RES, HOUR] = ["0b7e5c1a-9d2f-4a3b-8c6d-1e2f3a4b5c61", 3_600_000];
     type Row = Record<string, unknown>;

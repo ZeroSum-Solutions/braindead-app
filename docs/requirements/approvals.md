@@ -1,6 +1,6 @@
 # M3b: approval and source records
 
-Status: contract for M3b (2026-10-20), revision 7 (2026-12-24). Revision 2 (review round 1):
+Status: contract for M3b (2026-10-20), revision 9 (2026-12-24). Revision 2 (review round 1):
 A-2, A-6, A-7, A-14, F-5. Revision 3 (audit B1): F-4 limits `observedAt` to UTC years 0001
 through 9999, the range CRM consent (crm.md C-9) and booking instants also apply. Records and
 replays accept any stored UTC ISO instant, and a derived `fresh_until` or a clock outside the
@@ -12,6 +12,8 @@ and the rendered subject and body as shown to the approver, and a change of addr
 A-11 reads gain the `send` view. A-1..A-15 are otherwise unchanged.
 Revision 7 (2026-12-24, ZSB-25): `status=pending` in A-11 leaves out expired requests, and
 A-17 adds what the approvals queue shows and counts. The rest is unchanged.
+Revision 9 (2026-12-24, ZSB-73): A-16 names one exception, an order reply (`connections.md` C-33), and A-5 lists the
+action that drafts one among those that can never be proposed. (Revision 8 is reserved for ZSB-25.)
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
 
 Scope: two tenant records the rest of M3 builds on.
@@ -89,8 +91,9 @@ approvalId}`. The edge mints `approvalId` from the idempotency key. `expiresInMi
 1 to 43200 (30 days), default 10080 (7 days); the handler sets `expires_at = now +
 expiresInMinutes` with the dispatcher's clock, so a replay rebuilds the same command. The
 requester must be a member holding the action's request permission (A-9). The proposed
-action type must be registered in `ACTION_PERMISSIONS` and must not be an `approval.*`
-action; otherwise `ValidationFailed`. The target tenant is the caller's tenant. The handler
+action type must be registered in `ACTION_PERMISSIONS`, must not be an `approval.*` or `site.*`
+action, and must not be in `NEVER_APPROVED_ACTIONS` (`packages/core/src/approvals/policy.ts`: actions with
+their own route, `inbox.order-reply.draft` among them); otherwise `ValidationFailed`. The target tenant is the caller's tenant. The handler
 records `requested_by = actor`. Payloads are not validated against the proposed action's
 schema here; the action's own handler validates them when the approval runs (A-7).
 
@@ -248,6 +251,11 @@ message to one address, not to whatever address the contact has when the worker 
   pending with the same 409, not approved. A call that withdrew a stale proposal and failed
   before proposing again finishes both steps on a retry with the same key.
   An approval another owner decided stays theirs (409 `approved_by_other`) before any of this.
+- Order replies (revision 9, `connections.md` C-33). A reply that tells a customer about a matched order may go only
+  to the address the order was placed from. It is never proposed or drafted again for another address: while the
+  contact's address is not the matched one, the proposal, the approval (`approveReply` or by its ID) and the send answer
+  409 `order_reply_address` and write nothing: no proposal is withdrawn and none is made. An approval that was decided
+  before the address changed stays `approved` and runs only once the address is the matched one again.
 - Read. A-11 records of `inbox.reply.send` carry `send: {contactId, channel, destination,
   subject, body}`: the bound address from the stored payload and the reply's words, so the
   queue shows what the owner approves. Other action types carry `send: null`.

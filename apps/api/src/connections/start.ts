@@ -24,7 +24,7 @@ export const connectionsWorkerReporter = (log: Logger) => (event: ConnectionsWor
   else if (NOTEWORTHY.has(event.kind)) log.warn("Connections worker", event);
 };
 export const shopifyNativeReporter = (log: Logger) => (event: ShopifyNativeReport): void => {
-  if (NATIVE_NOTEWORTHY.has(event.kind)) log.warn("Shopify native", event);
+  if (NATIVE_NOTEWORTHY.has(event.kind) || (event.kind === "order_lookup" && event.code === "failed")) log.warn("Shopify native", event);
   else log.info("Shopify native", event);
 };
 

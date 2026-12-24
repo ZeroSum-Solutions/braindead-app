@@ -8,6 +8,7 @@ import type { Transaction } from "@zs/db";
 import { pgErrCode, qFirst } from "../common.js";
 import { actionHandler, createTarget, idInUse, ownedTarget, rowOwned } from "../crm/rows.js";
 import { channelDestination } from "../delivery/policy.js";
+import { derivedId } from "../edge/ids.js";
 import { loadReply } from "../reads/inbox.js";
 
 export const DRAFT_REPLY_ACTION = "inbox.reply.draft", SEND_REPLY_ACTION = "inbox.reply.send"; // I-6: approval-gated.
@@ -19,15 +20,30 @@ export async function currentEmail(tx: Transaction, t: string, contactId: string
   return c ? channelDestination("email", c) : null;
 }
 /** I-6: email is the only reply channel in v1. */
-export async function requireEmail(tx: Transaction, t: string, contactId: string): Promise<void> {
-  if ((await currentEmail(tx, t, contactId)) === null)
-    throw new Conflict("The customer has no email address to reply to", { reason: "no_email" });
+export async function requireEmail(tx: Transaction, t: string, contactId: string): Promise<string> {
+  const email = await currentEmail(tx, t, contactId);
+  if (email === null) throw new Conflict("The customer has no email address to reply to", { reason: "no_email" });
+  return email;
+}
+/** connections.md C-33: the ID of a matched order reply's first proposal. No caller can choose an approval ID, so only that draft writes it. */
+export const orderReplyApprovalId = (t: string, replyId: string) => derivedId(t, replyId, "order-reply-approval");
+type OrderReplyLock = { readonly destination: string | null } | undefined;
+export const orderReplyLock = (tx: Transaction, t: string, replyId: string): Promise<OrderReplyLock> =>
+  qFirst<{ destination: string | null }>(tx,
+    "SELECT payload->>'destination' AS destination FROM approvals WHERE tenant_id=$1 AND id=$2", [t, orderReplyApprovalId(t, replyId)]);
+/** C-33, the address lock: refuses an order reply for any address but the one its order was placed from. Any other reply passes. */
+export function assertOrderReplyAddress(lock: OrderReplyLock, address: string | null): void {
+  if (lock && (address === null || lock.destination !== address))
+    throw new Conflict("This order reply can go only to the address the order was placed from; look the order up again",
+      { reason: "order_reply_address" });
 }
 /** A-16: approval payload binds the customer's address alongside the reply's fixed text. */
 export async function replySendPayload(tx: Transaction, t: string, replyId: string) {
   const r = await qFirst<{ contact_id: string }>(tx,
     "SELECT contact_id FROM inbox_replies WHERE tenant_id=$1 AND id=$2", [t, replyId]);
-  return { replyId, destination: r ? await currentEmail(tx, t, r.contact_id) : null };
+  const destination = r ? await currentEmail(tx, t, r.contact_id) : null;
+  assertOrderReplyAddress(await orderReplyLock(tx, t, replyId), destination);
+  return { replyId, destination };
 }
 export const destinationChanged = (destination: string | null, details: Record<string, unknown> = {}) =>
   new Conflict("The customer's address changed after this send was proposed; approve it again for the new address",
@@ -72,6 +88,7 @@ export const draftReplyHandler = actionHandler(createTarget("inbox_replies", "in
 export const sendReplyHandler = draftActionHandler(sendReplyCommandSchema, async ({ tx, t, actorId, now, payload: p, draft }) => {
   // A-16 / D-6: verify current email still matches the approved destination.
   const destination = await currentEmail(tx, t, draft.contact_id);
+  assertOrderReplyAddress(await orderReplyLock(tx, t, p.replyId), destination);
   if (destination === null && !p.destination) await requireEmail(tx, t, draft.contact_id);
   if (!p.destination || p.destination !== destination) throw destinationChanged(destination);
   await tx.query("UPDATE inbox_replies SET status='approved', approved_by=$3, approved_at=$4 WHERE tenant_id=$1 AND id=$2",

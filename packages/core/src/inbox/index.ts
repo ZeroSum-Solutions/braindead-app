@@ -10,7 +10,7 @@ import {
 } from "./replies.js";
 
 export {
-  currentEmail, destinationChanged, DISCARD_REPLY_ACTION, DRAFT_REPLY_ACTION, openSendApproval, replySendPayload,
+  assertOrderReplyAddress, currentEmail, destinationChanged, DISCARD_REPLY_ACTION, DRAFT_REPLY_ACTION, openSendApproval, orderReplyLock, replySendPayload,
   requireEmail, RESUME_REPLY_ACTION, SEND_REPLY_ACTION, settleReplyDelivery, type SendApproval,
 } from "./replies.js";
 /** M3c inbox actions (inbox-home.md I-5..I-7); send runs only under a stored approval (I-6). */

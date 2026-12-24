@@ -45,6 +45,7 @@ const CONFLICT_REASONS = new Set([
   "upload_missing", ...ENRICHMENT_ERROR_CODES, ...OUTREACH_ERROR_CODES, "consent_required", "lease_lost", "intake_not_in_review",
   "intake_changed", "intake_target_changed", "plan_exists", "checkout_open", "checkout_closed", "no_customer", "founding_full",
   "billing_provider", "plan_read_only", "plan_limit", "plan_price_hold",
+  "store_not_connected", "store_needs_reconnect", "order_access_denied", "order_reply_address",
 ]);
 const PLAN_LIMIT_RESOURCES = new Set([
   "seats", "bookableResources", "managedConnections", "automationTokens", "sitePublishesPerDay", "modelAgents", "emailsPerMonth",

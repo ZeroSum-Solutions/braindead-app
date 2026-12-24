@@ -1,6 +1,6 @@
 # M3c: Inbox v1 and Home
 
-Status: contract for M3c (2026-10-20), revision 5. Code follows this file; a change to a
+Status: contract for M3c (2026-10-20), revision 6 (2026-12-24). Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Revision 2 sends replies through M3b's
 approval records (`approvals.md`): I-5..I-8, H-6 and H-8 changed, and `inbox.approve` gave way
 to M3b's `approve`. Revision 3 (hub review): I-4 keeps each step's record through later steps,
@@ -11,7 +11,8 @@ earlier check. Revision 5 (2026-11-22, inbound-email.md IE-24, slice 1): sender 
 received email. I-1 adds the sender thread, I-2 the `e_` ID, I-3 the metadata-only `email` entry
 and I-8 its summary; member sessions only. Slice 3 extends these rules to customer threads.
 The I-6 notes of 2026-11-22 (ZSB-41) follow `approvals.md` A-16 and `delivery.md`
-revision 6: the proposal and the send event bind the customer's address.
+revision 6: the proposal and the send event bind the customer's address. Revision 6 (ZSB-73): I-5 and I-6 name
+the order reply (`connections.md` C-33).
 
 Scope: the owner's Inbox (one thread per customer, built from what people send through the
 website forms and the bookings they make, plus the business's replies) and Home (leads,
@@ -84,7 +85,9 @@ Both steps take keys derived from the caller's key, so a retry replays both. Der
 keys start `inbox:`, a prefix reserved for the server (`SERVER_IDEMPOTENCY_PREFIXES`), so no
 caller can take one first. Since the reply is
 fixed (I-4), approving its ID approves its exact words, which the inbox shows beside the
-proposal (A-12).
+proposal (A-12). Two other actions draft, each storing the reply and its proposal together: `agent.followup.draft`
+(`agents.md` G-6) and, since revision 6, `inbox.order-reply.draft` (`connections.md` C-33), where the server looks an
+order up and writes the text itself.
 
 **I-6. Approve and send.** `inbox.reply.send` `{ replyId }` is in `APPROVAL_POLICIES` with
 `{ request: "inbox.drafts", required: true }`, so no member session runs it directly; it runs
@@ -94,7 +97,8 @@ in steps:
 - it reads the reply and its newest unexpired `pending` or `approved` proposal. A reply that is
   no longer a draft is 409 `not_draft` with its `status`, unless the same key already approved
   or resumed that proposal (a retry, which replays). A draft whose customer has no real email
-  address (null or a `.invalid` placeholder) is 409 `no_email` before anything is decided;
+  address (null or a `.invalid` placeholder) is 409 `no_email` before anything is decided (a reply about a
+  matched order: 409 `order_reply_address`, `connections.md` C-33);
 - with no open proposal (withdrawn or expired) it proposes the send again under a key derived
   from the caller's key; a pending proposal is then approved (A-6) with the caller's key;
 - an `approved` proposal not bound to the caller's key is one whose run failed under another
@@ -112,7 +116,8 @@ The send, in one dispatcher transaction with the reply row locked, requires a `d
 destination }`, carrying the exact approved words, since the payload is what gets sent and priced,
 and the address the proposal bound (A-16: the proposal payload is `{ replyId, destination }`; a
 send whose bound address is not the customer's current email is 409 `destination_changed`, and
-`approveReply` proposes it again for the current address with the same 409). The
+`approveReply` proposes it again for the current address with the same 409; a reply about a matched order is refused
+409 `order_reply_address` instead and never proposed for another address, revision 6). The
 action row carries the stored approval as its approval reference, so `approvalForAction`
 (A-10) finds it.
 Nothing in M3c sends. The delivery worker (M3d) reads the event, takes the address from the
@@ -144,6 +149,7 @@ means (revoking its approval stops delivery, A-8, A-10).
   Sender threads and `email` entries are in member-session reads only: MCP and automation-token
   reads list no sender thread and answer `e_` IDs with 404 until inbound-email.md slice 4 (IE-33).
 - `GET /v1/inbox/threads/:threadId`: the summary plus `entries` and `olderEntries`.
+- `POST /v1/inbox/order-replies` `{ contactId, orderNumber }` (`connections.md` C-33);
 - `POST /v1/inbox/replies` `{ contactId, body }` (draft), `POST /v1/inbox/replies/:id/approve`
   `{}`, `POST /v1/inbox/replies/:id/discard` `{}`; each takes `Idempotency-Key`.
 Reads need `inbox.drafts`; approve needs `approve`. MCP exposes the same reads, draft and
