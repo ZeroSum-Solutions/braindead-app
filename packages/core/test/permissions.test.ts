@@ -11,7 +11,7 @@ import {
   AGENT_ACTIONS, agentHandlers, approvalHandlers, bookingCancelHandlers, bookingContactHandlers, bookingHandlers,
   bookingOutcomeHandlers, bookingSelfServiceHandlers, browserHandlers, businessHandlers, calendarHandlers, connectionHandlers,
   createFakeImageWorkflowPort, createImageWorker, createMemorySiteStore, crmHandlers, dealDetailsHandlers, documentIntakeHandlers,
-  enrichmentHandlers, generateSealKeyPair, imageHandlers, inboxHandlers, intakeHandlers, memberHandlers, outreachHandlers,
+  enrichmentHandlers, exportHandlers, generateSealKeyPair, imageHandlers, inboxHandlers, intakeHandlers, memberHandlers, outreachHandlers,
   parseImageConfig, parseSealPublicKey, pendingGrantId, plainSiteCompiler, planHandlers, sealRefreshToken, setupHandlers,
   signPendingGrant, siteHandlers, sourceHandlers, stageHandlers, stripeConfigSchema, topUpHandlers, type GoogleClient, type StripeClient,
 } from "../src/index.js";
@@ -39,6 +39,7 @@ const BY_PERM: Record<string, string[]> = {
   enrich: ["enrichment.request", "contact.enrichment.unblock", "contact.region.attest", "contact.profile.apply"],
   outreach: ["outreach.campaign.create", "outreach.prospects.import", "outreach.campaign.activate",
     "outreach.campaign.pause", "outreach.prospect.stop"],
+  export: ["tenant.export"],
 };
 const EXPECTED = Object.fromEntries(Object.entries(BY_PERM).flatMap(([p, list]) => list.map((a) => [a, p as Permission])));
 const stripe: StripeClient = {
@@ -264,7 +265,7 @@ describe("permission map and session matrix", () => {
       ...crmHandlers, ...dealDetailsHandlers, ...stageHandlers, ...inboxHandlers, ...intakeHandlers, ...memberHandlers, ...approvalHandlers,
       ...sourceHandlers, ...topUpHandlers, ...planHandlers, ...calendarHandlers, ...connectionHandlers, ...siteHandlers, ...agentHandlers,
       ...templateHandlers, ...templatedKindHandlers, ...browserHandlers, ...businessHandlers, ...imageHandlers, ...enrichmentHandlers,
-      ...outreachHandlers, ...documentIntakeHandlers, ...setupHandlers,
+      ...outreachHandlers, ...documentIntakeHandlers, ...setupHandlers, ...exportHandlers,
     }).filter((a) => !excluded.has(a)).sort();
     expect([...PAYLOAD_PERMISSION_ACTIONS].sort()).toEqual(["approval.request", "approval.revoke", "source.observe"]);
     expect(Object.keys(ACTION_PERMISSIONS).sort()).toEqual(registered);
@@ -273,7 +274,7 @@ describe("permission map and session matrix", () => {
     expect({ ...ACTION_PERMISSIONS }).toEqual(EXPECTED);
     expect(ROLE_PERMISSIONS.staff).toEqual(["calendar", "customers", "inbox.drafts"]);
     for (const p of ["members", "billing", "plan", "publish", "intake", "approve", "reports",
-      "integrations", "agents", "business", "enrich", "outreach"] as const)
+      "integrations", "agents", "business", "enrich", "outreach", "export"] as const)
       expect([roleCan("staff", p), roleCan("owner", p)]).toEqual([false, true]);
     const dummy = sFor(randomUUID()), offered = Object.keys(dummy).filter((k) => typeof dummy[k as keyof Session] === "function");
     expect(operations(dummy).map((o) => o.name).sort()).toEqual(offered.sort());

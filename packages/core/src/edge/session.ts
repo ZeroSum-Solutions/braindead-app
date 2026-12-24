@@ -24,6 +24,7 @@ import { smsStatusHandlers } from "../delivery/sms-status.js";
 import { suppressionHandlers } from "../delivery/suppression.js";
 import { documentIntakeHandlers } from "../document-intake/handlers.js";
 import { enrichmentHandlers } from "../enrichment/handlers.js";
+import { exportHandlers } from "../export/handlers.js";
 import * as img from "../images/handlers.js";
 import { pngIsComplete, readImageInfo, sizeAllowed } from "../images/png.js";
 import { sha256Hex } from "../images/port.js";
@@ -94,6 +95,7 @@ const dispatch = createDispatcher({
   ...automationHandlers, ...siteHandlers, ...agents.agentHandlers, ...templateHandlers, ...templatedKindHandlers,
   ...browserHandlers, ...businessHandlers, ...enrichmentHandlers, ...outreachHandlers, ...transcriptionHandlers,
   ...img.imageHandlers, ...documentIntakeHandlers, ...setup.setupHandlers,
+  ...exportHandlers,
 });
 const permMap = (entries: ReadonlyArray<readonly [C.Permission, readonly string[]]>) =>
   Object.fromEntries(entries.flatMap(([p, list]) => list.map((a) => [a, p] as const))) as Record<string, C.Permission>;
@@ -117,6 +119,7 @@ export const ACTION_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object
     ["enrich", ["enrichment.request", "contact.enrichment.unblock", "contact.region.attest", "contact.profile.apply"]],
     ["outreach", [C.OUTREACH_CAMPAIGN_CREATE_ACTION, C.OUTREACH_PROSPECTS_IMPORT_ACTION, C.OUTREACH_CAMPAIGN_ACTIVATE_ACTION,
       C.OUTREACH_CAMPAIGN_PAUSE_ACTION, C.OUTREACH_PROSPECT_STOP_ACTION]],
+    ["export", [C.EXPORT_START_ACTION]],
   ]),
   ...agents.AGENT_MEMBER_PERMISSIONS, ...BROWSER_MEMBER_PERMISSIONS,
 });
@@ -170,6 +173,8 @@ export const approvedDispatch = (deps: EdgeDependencies, tenantId: string, actor
       authorize: async (tx, b) => {
         const perm = ACTION_PERMISSIONS[b.actionType];
         if (!perm) throw new C.TenantDenied();
+        // A row for an action that is never approved (data-export.md EX-5) does not run, however it was written.
+        if (approvals.cannotBeApproved(b.actionType)) throw new C.TenantDenied();
         await requirePerms(tx, tenantId, actorId, b.actionType, perm);
       },
     }, { actionType: row.action_type, target: { tenantId, type: row.target_type, id: row.target_id },

@@ -1,0 +1,113 @@
+# Owner data export
+
+Status: revision 1 (2026-12-24, ZSB-30, backlog B13). EX-1 to EX-10 are built in the API
+(`packages/core/src/export/`, `packages/contracts/src/export.ts`, `/v1/exports`). EX-11, the account
+menu screen and the saved file, comes in the next pull request. Code follows this file; a change to
+a numbered rule needs a new revision of this file first.
+
+Scope: an owner takes a copy of the business's own records out of BrainDead: contacts, deals,
+bookings, inbox replies, company facts, approvals and the action log. It serves
+`docs/direction.md` F6 and trust rule 10.
+
+Out of scope: deleting a customer or the business (B14), importing an export again, scheduled
+exports, sending an export by email or to a third party, and an export for staff, a token or an
+agent.
+
+## Evidence and decisions
+
+- **No stored file.** The export is read from the live tables page by page and the browser builds
+  the file. Nothing is written to a bucket or a table, so there is no copy of the customer list to
+  protect, expire or delete, and no new table.
+- **A start, then reads.** The start is an action, so it has a receipt and a limit. The rows come
+  from plain reads bound to that action. Contents never pass through an action result, because the
+  dispatcher copies every result into the outbox.
+- **A list, not "everything".** Every exported field is named in `EXPORT_COLUMNS`. A new database
+  column is not exported until someone adds it there.
+- **409, not 429, at the limit.** The repo answers counted daily caps with `Conflict` and a reason
+  (`inbound-email.md` IE-17, `plans.md` PL-25). 429 tells the person to wait a minute, which is
+  wrong for a daily limit.
+- **An own permission.** `export` is separate from `reports` or `business`, so a later role can hold
+  one without the other. Only owners hold it.
+
+## Rules
+
+**EX-1. Files.** An export has seven files: `contacts`, `deals`, `bookings`, `replies`,
+`company-facts`, `approvals` and `actions`. Each is a flat list of rows. A cell is text, a number or
+null; an instant is ISO 8601 in UTC with milliseconds; money is in minor units beside its currency.
+
+**EX-2. Columns.** The columns are exactly these, in this order (`EXPORT_COLUMNS`).
+
+| File | Rows | Columns |
+|---|---|---|
+| `contacts` | every contact | `id`, `name`, `email`, `phone`, `emailConsent`, `emailConsentSource`, `emailConsentAt`, `smsConsent`, `smsConsentSource`, `smsConsentAt`, `emailStopped`, `smsStopped`, `createdAt`, `updatedAt` |
+| `deals` | every deal | `id`, `contactId`, `contactName`, `title`, `pipeline`, `stage`, `stageOutcome`, `valueMinor`, `currency`, `leadSource`, `wonAt`, `createdAt`, `updatedAt` |
+| `bookings` | every booking, cancelled ones too | `id`, `resource`, `timeZone`, `startsAt`, `endsAt`, `status`, `source`, `outcome`, `customerContactId`, `customerName`, `customerEmail`, `customerPhone`, `customerNotes`, `cancelledAt`, `cancelReason`, `createdAt` |
+| `replies` | every reply, drafts and discarded ones too | `id`, `contactId`, `contactName`, `channel`, `subject`, `body`, `status`, `draftedBy`, `approvedBy`, `createdAt`, `approvedAt`, `discardedAt`, `settledAt`, `failureReason` |
+| `company-facts` | one row per fact that is set, per service, per weekday and per policy | `fact`, `label`, `value`, `setBy`, `setAt` |
+| `approvals` | every approval | `id`, `actionType`, `targetType`, `targetId`, `summary`, `status`, `requestedBy`, `requestedAt`, `expiresAt`, `decidedBy`, `decidedAt`, `decisionNote`, `revokedBy`, `revokedAt`, `revokeNote`, `sendTo`, `executedActionId` |
+| `actions` | every action | `id`, `createdAt`, `actionType`, `actor`, `targetType`, `targetId`, `approvalId`, `approvalStatus`, `outcome` |
+
+- A person is shown by their membership email, an agent as `agent:<kind>` and a service as
+  `system:<name>`. Someone who is no longer a member is shown by their ID.
+- `email` is null for a contact stored with a placeholder address. `emailStopped` and `smsStopped`
+  hold the reason messages to that address are stopped, or null. A phone-call consent names its
+  source as `twilio-voice` without the call's ID.
+- `status` of an approval is its standing at the time of the read, so a lapsed one says `expired`.
+  `sendTo` is the address an `inbox.reply.send` approval bound (`approvals.md` A-16).
+- The `actions` file is the redacted log of `GET /v1/actions`: the same reader, no payload and no
+  result.
+
+**EX-3. Never exported.** No column of any file holds:
+- an action's `payload` or `result`, or an approval's `payload` (both can hold a secret reference, a
+  sealed token or a message);
+- a token, key, signed link, lease, idempotency key or provider ID: `message_deliveries` gives only
+  the final reason of a failed reply, never its body or request, because those carry booking and
+  unsubscribe links;
+- anything from `inbound_emails` (`inbound-email.md` IE-30), calendar and mailbox connections,
+  automation tokens or the plan and wallet records.
+
+Records that exist and are not in an export yet, so the screen must not call it "everything":
+website requests without a booking, received email, researched company details of a contact, sites
+and media, outreach campaigns, texts and automatic messages, voicemails and transcripts.
+
+**EX-4. Start.** `POST /v1/exports` with an `Idempotency-Key` runs the action `tenant.export` on the
+tenant itself with an empty payload, and answers 201 `{ actionId, result: { startedAt, expiresAt,
+rows } }`. The action's ID is the export's ID. `rows` holds one count per file as the database stood
+at the start. The same key replays the same export. The result, the outbox event and the log hold
+these instants and counts and nothing else.
+
+**EX-5. Who.** The caller needs the `export` permission, which only owners hold. It is read from the
+live membership under the membership lock in every transaction: on the start, on a replay of the
+start and on every page. An owner made staff, or removed, gets 403 on the next request, with the
+same key or a running export's ID. No other way in exists: `tenant.export` is in
+`NEVER_APPROVED_ACTIONS`, so nobody can ask for approval of one; running an approval refuses every
+action type on that list, even for an approved row written some other way; the handler checks the
+permission itself, so an agent, a worker or a token cannot run it; and the MCP and automation
+surfaces have no export tool.
+
+**EX-6. Pages.** `GET /v1/exports/:id/files/:file[?after=<id>]` answers `{ file, items, nextAfter }`.
+Rows come in ID order; `after` is the last ID of the page before, and `nextAfter` is null on the last
+page. `company-facts` is always one page. The export must be one the caller started: another
+tenant's, another owner's or an unknown ID is 404. An hour after the start every page answers 409
+`export_expired`. Answers carry `Cache-Control: no-store`.
+
+**EX-7. Which rows.** A page holds rows created at or before the start (`requested_at` for approvals),
+so records made during the download neither move the pages nor appear in some files only. It is not a
+snapshot: a row changed after the start is exported as it is when its page is read. Company facts are
+the current ones. The `actions` file includes the export's own row.
+
+**EX-8. Limit.** A business can start 5 exports in any 24 hours, all owners together. The next start
+is 409 `export_limit` and writes nothing. Starts of one tenant are counted under a transaction lock
+taken last, after the membership, idempotency and plan locks, so two starts cannot both take the
+fifth place. A replay does not count again.
+
+**EX-9. Read-only plan.** `tenant.export` is on the read-only list of `plans.md` PL-8, and the pages
+are reads, so a business whose plan has lapsed can still take its data out. No plan limit counts it.
+
+**EX-10. Trace.** The start is an ordinary action: it appears in the action log with the owner who ran
+it and a receipt. Contents are never written to an action, the outbox, an error or a log line.
+
+**EX-11. Screen (next pull request).** Owners see "Export your data" in the account menu; staff do
+not. The page says what is and is not in the export, starts it, shows progress and offers one ZIP
+file with a CSV file per list and a short `about.txt`. The browser builds the file, and nothing is
+kept after the page closes.

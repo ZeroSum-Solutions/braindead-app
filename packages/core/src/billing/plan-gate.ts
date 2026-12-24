@@ -1,8 +1,8 @@
 // PL-8/PL-21/PL-25/PL-27 plan gate and advisory locks. Imports nothing from the action layer.
 import {
   CANCEL_BOOKING_ACTION, CONFIRMATION_SEND_ACTION, Conflict, EMAIL_ALLOWANCE_WINDOW_DAYS, ENTITLED_PLAN_STATUSES,
-  FREE_PLAN_LIMITS, FREE_SITE_PUBLISHES_PER_DAY, MESSAGE_SEND_REQUESTED, PLAN_CATALOG, PLAN_CHECKOUT_CREATE_ACTION,
-  PLAN_SITE_PUBLISHES_PER_DAY, planModelCapMicros, REMINDER_QUEUE_ACTION, REVIEW_QUEUE_ACTION,
+  EXPORT_START_ACTION, FREE_PLAN_LIMITS, FREE_SITE_PUBLISHES_PER_DAY, MESSAGE_SEND_REQUESTED, PLAN_CATALOG,
+  PLAN_CHECKOUT_CREATE_ACTION, PLAN_SITE_PUBLISHES_PER_DAY, planModelCapMicros, REMINDER_QUEUE_ACTION, REVIEW_QUEUE_ACTION,
   type HubPlan, type PlanLimits, type PlanStatus,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
@@ -91,6 +91,7 @@ export const READ_ONLY_ALLOWED_ACTIONS: ReadonlySet<string> = new Set([
   "agent.run.finish", "agent.run.stall", "agent.kind.run.finish", "agent.cost.warn", "member.remove", "connection.disconnect",
   "calendar.google.disconnect", "automation.token.revoke", "approval.reject", "approval.revoke", "inbox.reply.discard",
   "outreach.campaign.pause", "outreach.prospect.stop", "outreach.mailbox.disconnect", "booking.self_cancel", "inbound.email.receive",
+  EXPORT_START_ACTION,
 ]);
 const COUNTED: Readonly<Record<string, { resource: keyof PlanLimits; count: string }>> = {
   "member.invite": { resource: "seats", count: "SELECT count(*)::int AS used FROM tenant_members WHERE tenant_id=$1" },

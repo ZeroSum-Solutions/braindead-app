@@ -1,8 +1,8 @@
 import { CONNECT_ATTEMPT_HEADER, CONNECT_GRANT_HEADER, SITE_BLOB_MAX_BYTES } from "@zs/contracts";
 import {
   apiErrorBody, createAutomationAdmin, createAutomationInbound, createAutomationSites, type AutomationEdgeConfig,
-  type AutomationKeySecrets, type EdgeDependencies, type EnrichmentSession, type FollowUpAgent, type TemplateSession,
-  type TemplatedAgents, type createConnectionsSession, type createOutreachSession, type createShopifyClaimsSession,
+  type AutomationKeySecrets, type EdgeDependencies, type EnrichmentSession, type ExportSession, type FollowUpAgent,
+  type TemplateSession, type TemplatedAgents, type createConnectionsSession, type createOutreachSession, type createShopifyClaimsSession,
 } from "@zs/core";
 import { takeTokenLimit } from "../mcp/routes.js";
 import type { RateLimit, RateLimiter } from "../public/limiter.js";
@@ -102,6 +102,12 @@ export const outreachRoutes = (session: (c: AppContext) => ReturnType<typeof cre
   ["post", "/prospects/:id/stop", (c) => session(c).stopProspect(pid(c), key(c))],
   ["get", "/mailboxes", (c) => session(c).listMailboxes()],
 ]);
+
+/** data-export.md EX-4, EX-6. */
+export const exportRoutes = (session: (c: AppContext) => ExportSession) => routes([
+  ["post", "/", (c) => session(c).start(key(c)), 201],
+  ["get", "/:id/files/:file", (c) => session(c).readFile(pid(c), pid(c, "file"), c.req.query())],
+], noStoreApp());
 
 export const shopifyClaimsRoutes = (session: (c: AppContext) => ReturnType<typeof createShopifyClaimsSession>) => routes([
   ["post", "/", (c) => session(c).start(c.var.signal), 201],

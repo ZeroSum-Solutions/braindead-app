@@ -8,8 +8,8 @@ import {
 } from "@zs/contracts";
 import {
   apiErrorBody, AuthUnavailable, authenticate, ConnectionsRefused, createBookingLinkProvider, createBrowserSession,
-  createConnectionsSession, createDocumentIntakeSession, createEnrichmentSession, createFollowUpAgent, createOutreachSession,
-  createShopifyClaimsSession, createTemplateSession, createTemplatedAgents, createTranscriptionSession, DatabaseUnavailable,
+  createConnectionsSession, createDocumentIntakeSession, createEnrichmentSession, createExportSession, createFollowUpAgent,
+  createOutreachSession, createShopifyClaimsSession, createTemplateSession, createTemplatedAgents, createTranscriptionSession, DatabaseUnavailable,
   mapError, SiteStoreUnavailable, type AutomationEdgeConfig, type DocumentIntakeConfig, type EnrichmentConfigInput,
   type FollowUpAgentConfig, type ImageDependencies, type OutreachAccessInput, type Session, type SessionCheck,
   type SiteCompiler, type StripeClient, type StripePlansClient, type TemplatedAgentsConfig, type TranscriptionConfig,
@@ -20,7 +20,7 @@ import { responseHeaders } from "./response-headers.js";
 import { CORE_V1_ROUTES, MEDIA_UPLOAD_PATH, SITE_BLOB_PATH, mediaRoutes, siteRoutes } from "./routes/core.js";
 import {
   AUTOMATION_SITES_PREFIX, activepiecesRoutes, agentKindRoutes, automationSiteRoutes, connectionsRoutes,
-  enrichmentRoutes, followUpRoutes, outreachRoutes, shopifyClaimsRoutes,
+  enrichmentRoutes, exportRoutes, followUpRoutes, outreachRoutes, shopifyClaimsRoutes,
 } from "./routes/features.js";
 import {
   browserRoutes, browserRunnerRoutes, intakeMemberRoutes, intakeWorkerAuth, intakeWorkerRoutes,
@@ -201,6 +201,7 @@ export function createApp(deps: AppDependencies) {
   if (browser) app.route("/v1/browser", browserRoutes(browser, (c) =>
     createBrowserSession(requestEdge(c), c.var.session.principal, { config: browser.config, artifacts: browser.artifacts })));
   app.route("/v1", enrichmentRoutes((c) => createEnrichmentSession(requestEdge(c), c.var.session.principal, enrichment)));
+  app.route("/v1/exports", exportRoutes((c) => createExportSession(requestEdge(c), c.var.session.principal)));
   if (transcription) app.route("/v1/transcriptions", transcriptionRoutes(transcriptionFor));
   if (intake) app.route("/v1/document-intake", intakeMemberRoutes(intakeFor));
 
