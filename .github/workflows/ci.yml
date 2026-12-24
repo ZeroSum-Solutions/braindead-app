@@ -84,15 +84,16 @@ jobs:
     container:
       image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:7852dc5a7d72f5fe458a597d690f6c42fbc8e9e26ddfa95f8e6ef552558d9bbf
       options: --ipc=host
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       CI: "true"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
       - run: pnpm install --frozen-lockfile
+      # 586 tests took 11 to 15 minutes on 2026-12-24, and a run with no failure hit the old limit of 15.
       - run: pnpm --filter @zs/dashboard e2e
-        timeout-minutes: 15
+        timeout-minutes: 25
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
