@@ -41,6 +41,7 @@ export const planModelCapMicros = (limits: PlanLimits) => limits.agentDailyCapCe
 export const COMPANY_DAILY_BUDGET_CENTS: Readonly<Record<HubPlan | "free" | "comped", number>> = Object.freeze({
   free: 5, solo: 100, studio: 100, pro: 300, comped: 300,
 });
+export const companyDailyBudgetMicros = (standing: HubPlan | "free" | "comped") => COMPANY_DAILY_BUDGET_CENTS[standing] * 10_000;
 
 export const PLAN_FEATURE_KINDS = ["appointment_reminder", "review_request", "inquiry_followup", "missed_call_textback"] as const;
 export const planFeatureKindSchema = z.enum(PLAN_FEATURE_KINDS);
@@ -50,12 +51,13 @@ export const PLAN_FEATURE_OFF_REASONS = [
 ] as const;
 export type PlanFeatureOffReason = (typeof PLAN_FEATURE_OFF_REASONS)[number];
 export type PlanFeatureSwitch = "on" | PlanFeatureOffReason;
-export const PLAN_FEATURE_BLOCKS = ["global_killed", "disabled", "tenant_killed", "quiet_hours", "cost_cap"] as const;
+export const PLAN_FEATURE_BLOCKS = ["global_killed", "disabled", "tenant_killed", "quiet_hours", "cost_cap", "company_budget"] as const;
 export type PlanFeatureBlock = (typeof PLAN_FEATURE_BLOCKS)[number];
 export const planFeatureBlock = (reason: FollowUpStopReason | null): PlanFeatureBlock | null =>
   reason !== null && (PLAN_FEATURE_BLOCKS as readonly string[]).includes(reason) ? (reason as PlanFeatureBlock) : null;
 const BLOCK_REASONS: Readonly<Record<PlanFeatureBlock, PlanFeatureOffReason>> = Object.freeze({
   global_killed: "paused", disabled: "disabled", tenant_killed: "stopped", quiet_hours: "quiet_hours", cost_cap: "no_budget",
+  company_budget: "no_budget",
 });
 interface PlanFeatureInputs {
   readonly readOnly: boolean; readonly running: boolean; readonly blockedBy: PlanFeatureBlock | null;

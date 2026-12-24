@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  approvalOutputSchema, approvalPageSchema, approvalRecordSchema, approveApprovalResponseSchema,
+  approvalOutputSchema, approvalPageSchema, approvalRecordSchema, approvalSummarySchema, approveApprovalResponseSchema,
   bookingRecordSchema, observeSourceOutputSchema, sourceListSchema,} from "@zs/contracts";
 import { api, expectErr } from "./api-test-kit.js";
 import { contactAndDeal, createApiHarness, NOW, signedInMember, type ApiHarness, type MemberSetup } from "./helpers.js";
@@ -101,5 +101,19 @@ describe("approval and source routes", () => {
       subject: { type: "contact", id: c2 }, source: "website", observedAt: "0000-01-01T00:00:00.000Z",}), 400, "ValidationFailed");
     expect([(await h.fixture.service((tx) => tx.query("SELECT 1 FROM source_records WHERE tenant_id=$1 AND subject_id=$2",
       [h.a.tenantId, c2]))).rowCount, (await b.get(`/v1/sources?subjectType=contact&subjectId=${c2}`)).status]).toEqual([0, 404]);
+  });
+
+  it("serves the queue: expired requests left out before the page is cut, the count, and names on reads only (A-11, A-17)", async () => {
+    const m = await signedInMember(h.database, h.fixture, h.a.tenantId, "staff"), c = api(h.app, m.token);
+    const count = async (who = c) => approvalSummarySchema.parse((await who.get("/v1/approvals/summary")).body).pending;
+    const [before, live, dead] = [await count(api(h.app, h.a.token)), await requested(c), [await requested(c), await requested(c)]];
+    await h.database.pool.query("UPDATE approvals SET requested_at=$2, expires_at=$3 WHERE id=ANY($1)",
+      [dead.map((d) => d.approval.id), at(-1), NOW]);
+    await h.database.pool.query("UPDATE approvals SET requested_at=$2 WHERE id=$1", [live.approval.id, at(-60)]);
+    const page = approvalPageSchema.parse((await c.get("/v1/approvals?status=pending&limit=1")).body);
+    expect([page.items.map((i) => i.id), page.nextCursor, await count(), await count(api(h.app, h.a.token)) - before])
+      .toEqual([[live.approval.id], null, 1, 1]);
+    expect(page.items[0]!.requester).toMatchObject({ kind: "person", role: "staff", email: expect.stringContaining("@") });
+    expect((await h.app.request("/v1/approvals/summary")).status).toBe(401);
   });
 });

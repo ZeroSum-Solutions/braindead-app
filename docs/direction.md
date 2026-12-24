@@ -132,7 +132,7 @@ waits for a named gate. "Park" means stop adding to it until a stage calls for i
 | `document-intake.md` | Park | Serves catalog businesses only. Finish the open bug, add nothing |
 | `image-port.md` | Park | Product photo variants. Not on the path to the first team |
 | `browser-tasks.md`, `services/browser-runner` | Park | Runs on one pilot machine; cannot serve every tenant |
-| Shopify native tier and embedded page (`connections.md` C-18 to C-30) | Keep (ZSB-81, 2026-11-24) | The e-commerce cohort's first job: read-only order replies, with lookup by the order number a customer quotes and a check that the requester placed the order. Writes stay in ZSB-77 |
+| Shopify native tier and embedded page (`connections.md` C-18 to C-34) | Keep (ZSB-81, 2026-11-24) | The e-commerce cohort's first job: read-only order replies, with lookup by the order number a customer quotes and a check that the requester placed the order. Writes stay in ZSB-77 |
 | `docs/future/discovery.md` | Park | A second product for stores with a catalog |
 | `docs/build-vs-buy.md` | Revise | "Self-build as much as we can" pulls work away from the base. Keep what is built; build new commodity parts only when a stage needs them; always integrate regulated parts |
 
@@ -252,7 +252,7 @@ State on 2026-11-22 (ZSB-68). The earlier rows of this table are closed.
 | B03, B05, B06, B08, B10, B19 (ZSB-41 to ZSB-46) | Done. Follow-ups are ZSB-53 to ZSB-66 |
 | B25 (ZSB-13) | Done |
 | ZSB-17 (PDF retention sweep) | Done: the owner shipped document intake to production with the sweep on. Intake stays parked for new scope (ZSB-47, ZSB-48 wait) |
-| ZSB-69 (B26) | Entitlement agreed in ZSB-81 (2026-11-24): Free has no AI drafting; Solo drafts under a model-cost cap of $1 per day per agent kind and B11; testers get a 14-day Solo grant by single-use, email-bound invite code. `plans.ts` and `plans.md` (PL-28, PL-29) match it since 2026-12-24, with local tests of drafting on a trial and a grant, denial on Free and the return to Free. Open: tester codes (PL-29), who pays to send an approved email when the wallet is empty (`plans.md`, Known limits revision 12), the plan page's wording and the preview test |
+| ZSB-69 (B26) | Entitlement agreed in ZSB-81 (2026-11-24): Free has no AI drafting; Solo drafts under a model-cost cap of $1 per day per agent kind and B11; testers get a 14-day Solo grant by single-use, email-bound invite code. `plans.ts` and `plans.md` (PL-28, PL-29) match it since 2026-12-24, with local tests of drafting on a trial and a grant, denial on Free and the return to Free. Open: tester codes (PL-29), who pays to send an approved email when the wallet is empty (`plans.md`, Known limits revision 13), the plan page's wording and the preview test |
 | ZSB-81 | Done: D-1 to D-8 decided 2026-11-24 |
 | ZSB-70 to ZSB-83 | Filed from `docs/vision.md`. ZSB-82 is the OS1 companion study; ZSB-83 the `companion.md` contract |
 | C-17 (Shopify measurement) | Record the scheduled measurement once, then close. It gates nothing |

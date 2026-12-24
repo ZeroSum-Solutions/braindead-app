@@ -88,7 +88,7 @@ const makeNative = (o: { fetch?: typeof fetch; hub?: HubPort; service?: ShopifyN
     client: createShopifyClient({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, apiVersion: "2026-10",
       fetch: o.fetch ?? fake.fetch, timeoutMs: o.timeoutMs ?? 1000 }),
     clock, config: { clientId: CLIENT_ID, secrets: { current: CLIENT_SECRET },
-      sealKeys: parseSealKeys({ current: KEY_A, currentId: "k1" }), graceDays: 7 },
+      sealKeys: parseSealKeys({ current: KEY_A, currentId: "k1" }), graceDays: 7, orderReplies: false },
     hub: o.hub ?? fakeHub(), newId: randomUUID, report: (e) => reports.push(e), });
 
 beforeAll(async () => { db = await createTestDatabase(); fx = await createTwoTenantFixture(db);

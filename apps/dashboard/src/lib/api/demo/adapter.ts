@@ -224,9 +224,14 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     return threads.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || key(a).localeCompare(key(b)));
   }
 
-  const agents = createDemoAgents({ ...ctx, contacts, intakeItems, replies, seed: seed.followUp });
-  const { seedWording, ...templates } = createDemoTemplates({ ...ctx, globalKilled: () => agents.globalAgentKill() });
-  const browser = createDemoBrowser(ctx);
+  const { companyBudget, ...agents } = createDemoAgents({
+    ...ctx, contacts, intakeItems, replies, seed: seed.followUp, suggestionSpend: (now) => suggestionSpend(now),
+    browserSpend: (now) => browserSpend(now),
+  });
+  const { seedWording, suggestionSpend, ...templates } = createDemoTemplates({
+    ...ctx, globalKilled: () => agents.globalAgentKill(), companyBudget,
+  });
+  const { browserSpend, ...browser } = createDemoBrowser({ ...ctx, companyBudget });
   const stages = createDemoStages({ ...ctx, deals, pipelines: () => pipelines, setPipelines: (next) => { pipelines = next; } });
   const enrichment = createDemoEnrichment({
     ...ctx, hasContact: (id) => contacts.has(id),
@@ -241,16 +246,20 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const managedConnections = createDemoManagedConnections(ctx);
   const billing = createDemoBilling({
     clock, wait, actor: () => actor,
-    switches: async () => {
+    switches: async (offer) => {
       const [followUp, reminder, review] = await Promise.all([
         agents.getFollowUpStatus(), templates.getAgentKindStatus("appointment_reminder"), templates.getAgentKindStatus("review_request"),
       ]);
       const of = (s: { blockedBy: C.FollowUpStopReason | null }, approved: boolean) =>
         C.planFeatureSwitch({ readOnly: false, running: true, approved, equipped: true, blockedBy: C.planFeatureBlock(s.blockedBy) });
+      // As the server does (PL-26, PL-27): the daily draft cap is no reason, and an offer decides the company budget again.
+      const company = companyBudget(clock.now()), budget = offer ? C.companyDailyBudgetMicros(offer.plan) : company.capMicros;
+      const own = followUp.blockedBy === "daily_cap" || followUp.blockedBy === "company_budget" ? null : followUp.blockedBy;
+      const blockedBy = own ?? (company.spentMicros >= budget ? "company_budget" : null);
       return {
         appointment_reminder: of(reminder, templates.hasUsableApproval("appointment_reminder")),
         review_request: of(review, templates.hasUsableApproval("review_request")),
-        inquiry_followup: of(followUp, true), missed_call_textback: "disabled",
+        inquiry_followup: of({ blockedBy }, true), missed_call_textback: "disabled",
       };
     },
   });

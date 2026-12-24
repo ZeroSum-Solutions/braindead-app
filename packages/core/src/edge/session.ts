@@ -6,6 +6,7 @@ import { createDispatcher, type DispatchConfig, type DispatchContext } from "../
 import { getActionReceipt, listActionLog } from "../actions/log.js";
 import * as agents from "../agents/index.js";
 import * as approvals from "../approvals/index.js";
+import * as rAppr from "../approvals/reads.js";
 import { automationHandlers } from "../automation/handlers.js";
 import type { StripePlansClient } from "../billing/plan-stripe.js";
 import * as plansMod from "../billing/plans.js";
@@ -271,16 +272,19 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       tenantId, actorId, authz)(cmd);
     return { output: out, replayed: !minted.has(out.actionId) };
   };
-  const appliedAnswer = (templateId: string, tz: string) => read("business", async (tx): Promise<C.ApplyTemplateResponse | null> => {
-    if (!C.isIndustryTemplateId(templateId)) throw new C.NotFound("No such template");
-    if (!C.bookingTimeZoneSchema.safeParse(tz).success || !(await setup.zoneKnown(tx, tz)))
+  const appliedAnswer = (req: C.ApplyTemplateRequest) => read("business", async (tx): Promise<C.ApplyTemplateResponse | null> => {
+    if (!C.isIndustryTemplateId(req.templateId)) throw new C.NotFound("No such template");
+    if (!C.bookingTimeZoneSchema.safeParse(req.timeZone).success || !(await setup.zoneKnown(tx, req.timeZone)))
       throw new C.Refused(422, "invalid_time_zone", "Unknown time zone");
     const stored = await setup.loadSetup(tx, tenantId);
     if (!stored) return null;
-    if (stored.setup.templateId !== templateId)
+    if (stored.setup.templateId !== req.templateId)
       throw new C.Conflict("Another template is already applied", { reason: "template_already_applied" });
-    return parseInput(C.applyTemplateResponseSchema, {
-      actionId: stored.actionId, result: await setup.storedApplyResult(tx, tenantId, stored.actionId), replayed: true }, "result");
+    const { payload, result } = await setup.storedApply(tx, tenantId, stored.actionId);
+    // IT-12: only `general` binds its replay to what the owner confirmed.
+    if (req.facts && !C.sameSetupFacts(req, payload))
+      throw new C.Conflict("The business is set up with other facts", { reason: "setup_facts_differ" });
+    return parseInput(C.applyTemplateResponseSchema, { actionId: stored.actionId, result, replayed: true }, "result");
   });
   const stagedGrant = (token: unknown): cal.PendingGrant & { readonly grantId: string } => {
     const g = cal.verifyPendingGrant(mustFind(deps.calendar).stateSecrets, typeof token === "string" ? token : undefined, nowDate());
@@ -325,6 +329,8 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     envelope: (key, siteId) => { const { id: _id, ...rest } = env(key, "site", siteId); return rest; },
   });
   const decide = (a: string) => ct(a, "approval", "approvalId", "approval ID", C.decideApprovalRequestSchema, C.approvalOutputSchema);
+  /** A-11: null (every request) for a member who may approve, else only their own. */
+  const ownRequests = (a: mem.MemberAccess) => C.roleCan(a.role, "approve") ? null : actorId;
   const agentAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.followUpStatusOutputSchema);
   const kindAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.agentKindStatusOutputSchema, true);
   return {
@@ -442,28 +448,28 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     },
     getBusiness: () => read(null, (tx) => getBusinessProfile(tx, tenantId)),
     updateBusiness: ck("business.profile.update", C.updateBusinessProfileRequestSchema, C.businessProfileOutputSchema),
-    getSetup: () => {
+    getSetup: (opts: { general?: boolean } = {}) => {
       const keys = deps.bookingKeys;
       const pageUrl = keys ? (id: string) =>
         bookingPageSnippets(keys.publicBaseUrl, intake.signBookingKey(keys.secret, { tenantId, pageId: id })).bookingUrl : undefined;
-      return read(null, (tx) => setup.readSetup(tx, tenantId, pageUrl));
+      return read(null, (tx) => setup.readSetup(tx, tenantId, pageUrl, opts.general));
     },
     async applyTemplate(body: unknown): Promise<C.ApplyTemplateResponse> {
       await read("business", async () => undefined); // Owner 403 precedes input/404/422.
-      const req = parseInput(C.applyTemplateRequestSchema, body), known = await appliedAnswer(req.templateId, req.timeZone);
+      const req = parseInput(C.applyTemplateRequestSchema, body), known = await appliedAnswer(req);
       if (known) return known;
       const templateId = req.templateId as Parameters<typeof C.templateApplyKey>[0];
       const { id: _id, ...rest } = keyedEnvelope(tenantId, C.templateApplyKey(templateId), "tenant_setup", tenantId);
       try {
         const { output, replayed } = await runTracked({
-          actionType: C.TEMPLATE_APPLY_ACTION, ...rest, payload: { templateId, timeZone: req.timeZone } });
+          actionType: C.TEMPLATE_APPLY_ACTION, ...rest, payload: toJson({ ...req, templateId }) });
         return parseInput(C.applyTemplateResponseSchema, { ...output, replayed }, "result");
       } catch (err) {
         const lost = err instanceof C.BindingMismatch || err instanceof C.IdempotencyConflict
           || (err instanceof C.Conflict && (err.details.constraint === "tenant_setups_pkey"
             || (err.details.reason === "plan_limit" && err.details.resource === "bookableResources")));
         if (!lost) throw err;
-        return (await appliedAnswer(req.templateId, req.timeZone)) ?? Promise.reject(err);
+        return (await appliedAnswer(req)) ?? Promise.reject(err);
       }
     },
     setBookingPagePublished: (pageId: unknown, body: unknown, key: unknown) => pageWrite(pageId, body, key,
@@ -586,15 +592,12 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     }),
     listApprovals: (query: unknown) => {
       const q = parseInput(C.listApprovalsQuerySchema, query, "query");
-      return readAt(null, (tx, now, a) => approvals.listApprovals(tx, tenantId, q, now, C.roleCan(a.role, "approve") ? null : actorId));
+      return readAt(null, (tx, now, a) => rAppr.listApprovals(tx, tenantId, q, now, ownRequests(a)));
     },
+    countApprovals: () => readAt(null, (tx, now, a) => rAppr.countPendingApprovals(tx, tenantId, now, ownRequests(a))),
     getApproval: (approvalId: unknown) => {
       const id = parseId(approvalId, "approval ID");
-      return readAt(null, async (tx, now, a) => {
-        const row = await approvals.loadApproval(tx, tenantId, id);
-        if (!row || !(C.roleCan(a.role, "approve") || row.requested_by === actorId)) throw new C.NotFound();
-        return approvals.approvalRecord(row, now);
-      });
+      return readAt(null, async (tx, now, a) => mustFind(await rAppr.getApproval(tx, tenantId, id, now, ownRequests(a)), "Not found"));
     },
     getFollowUpStatus: () => readAt("inbox.drafts", (tx, now) => agents.followUpStatus(tx, tenantId, now)),
     updateFollowUpSettings: agentAct("agent.settings.update", C.updateFollowUpSettingsRequestSchema),

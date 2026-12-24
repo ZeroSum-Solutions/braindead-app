@@ -116,13 +116,21 @@ export function createFakeBrowserRunner(options: FakeRunnerOptions): FakeBrowser
       };
 
       for (;;) {
-        const stop = await hooks.beforeStep();
-        if (stop) return stopped(stop);
+        const admission = await hooks.beforeStep();
+        if (admission.stop) return stopped(admission.stop);
+        const { stepLimits } = admission;
         const input = { goal: { month: claim.month, startUrl: redact.url(startUrl) }, page: redact.deep(page),
           history: redact.deep(history), placeholders: ["{{username}}", "{{password}}"] };
+        const ask = { system: BROWSER_PLANNER_SYSTEM, input, schema: plannerActionSchema,
+          maxOutputTokens: Math.min(300, stepLimits.maxOutputTokens) };
+        if (options.model.requestBytes(ask) > stepLimits.maxRequestBytes) { // BT-9: nothing was sent, so the step costs nothing.
+          await hooks.recordStep({ action: "stop",
+            usage: { lane: "personal_data", model: options.model.model, inputTokens: 0, outputTokens: 0 } });
+          return stopped("cost_cap");
+        }
         modelRequests.push(JSON.stringify(input));
         let result;
-        try { result = await options.model.complete({ system: BROWSER_PLANNER_SYSTEM, input, schema: plannerActionSchema, maxOutputTokens: 300 }, signal); }
+        try { result = await options.model.complete(ask, signal); }
         catch (err) { if (signal?.aborted) throw err; return stopped("model_error"); }
         const usage = { lane: "personal_data" as const, model: result.model, ...result.usage };
         const parsed = plannerActionSchema.safeParse(result.output);

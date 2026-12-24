@@ -74,6 +74,7 @@ export const CORE_V1_ROUTES = [
   ["/v1/approvals", routes([
     ["get", "/", (c) => s(c).listApprovals(c.req.query())],
     ["post", "/", async (c) => s(c).requestApproval(await body(c), key(c)), 201],
+    ["get", "/summary", (c) => s(c).countApprovals()],
     ["get", "/:id", (c) => s(c).getApproval(pid(c))],
     ...(["approve", "reject", "revoke"] as const).map((op): RouteDef => ["post", `/:id/${op}`, async (c) =>
       s(c)[`${op}Approval`](pid(c), await body(c), key(c))]),
@@ -98,7 +99,7 @@ export const CORE_V1_ROUTES = [
   ])],
   ["/v1", routes([["get", "/business", (c) => s(c).getBusiness()], ["put", "/business", async (c) => s(c).updateBusiness(await body(c), key(c))]])],
   ["/v1/setup", routes([
-    ["get", "/", (c) => s(c).getSetup()],
+    ["get", "/", (c) => s(c).getSetup({ general: c.req.query("general") === "1" })],
     ["post", "/booking-pages/:id/published", async (c) => s(c).setBookingPagePublished(pid(c), await body(c), key(c))],
   ], makeApp((a) => a.post("/apply", async (c) => {
     const applied = await s(c).applyTemplate(await body(c));

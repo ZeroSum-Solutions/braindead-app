@@ -11,7 +11,7 @@ export const BROWSER_RUN_STATUSES = ["queued", "running", "completed", "stopped"
 export const browserRunStatusSchema = z.enum(BROWSER_RUN_STATUSES);
 export const BROWSER_STOP_REASONS = [
   "origin_denied", "write_refused", "needs_vision", "needs_owner", "killed", "disabled", "step_cap", "deadline",
-  "cost_cap", "stalled", "insufficient_funds", "model_error", "runner_error",
+  "cost_cap", "stalled", "insufficient_funds", "model_error", "runner_error", "company_budget",
 ] as const;
 export const browserStopReasonSchema = z.enum(BROWSER_STOP_REASONS);
 export type BrowserStopReason = z.infer<typeof browserStopReasonSchema>;
@@ -102,7 +102,7 @@ export const browserRunListSchema = listResponseSchema(browserRunSchema);
 export const browserStatusSchema = obj({
   settings: obj({ enabled: z.boolean(), maxRunsPerDay: int, maxCostMicrosPerDay: int }), revision: int,
   updatedAt: instantSchema.nullable(), killed: obj({ at: instantSchema, by: idSchema, note: z.string().nullable() }).nullable(),
-  globalKilled: z.boolean(), blockedBy: z.enum(["global_killed", "disabled", "tenant_killed", "daily_cap", "cost_cap"]).nullable(),
+  globalKilled: z.boolean(), blockedBy: z.enum(["global_killed", "disabled", "tenant_killed", "daily_cap", "cost_cap", "company_budget"]).nullable(),
   runsToday: int, costTodayMicros: int, targets: z.array(browserTargetSchema),
 });
 export type BrowserStatus = z.infer<typeof browserStatusSchema>;
@@ -128,6 +128,12 @@ export const browserClaimSchema = obj({
 });
 export type BrowserClaim = z.infer<typeof browserClaimSchema>;
 export const browserClaimResponseSchema = obj({ claim: browserClaimSchema.nullable() });
+/** BT-9: a step may run only with the limits its admission reserved for, so both come in one answer. */
+export const browserAdmissionSchema = z.union([
+  obj({ stop: browserStopReasonSchema }),
+  obj({ stop: z.null(), stepLimits: obj({ maxRequestBytes: int, maxOutputTokens: int }) }),
+]);
+export type BrowserAdmission = z.infer<typeof browserAdmissionSchema>;
 export const browserEventInputSchema = obj({
   action: browserActionSchema, url: z.string().max(2000).optional(), screenshotRef: idSchema.optional(),
   usage: obj({

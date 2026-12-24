@@ -42,7 +42,7 @@ const emailsUsed = async (tid: string) => (await p.b.row<{ n: number }>(
 const reserve = (tid: string, costMicros: number, kind: AgentKind = "appointment_reminder") =>
   p.b.h.database.db.tenant(tid, (tx) => reserveModelCall(tx, tid, {
     callKeyBase: `test:${randomUUID()}`, runId: null, kind, subjectId: randomUUID(), lane: "no_personal_data", model: "fake-model",
-  }, { inputTokens: 1, outputTokens: 1, costMicros }, p.b.now()));
+  }, { inputTokens: 1, outputTokens: 1, costMicros }, () => p.b.now()));
 const lapseNow = (tid: string) => async (tx: Parameters<Parameters<PlanHarness["b"]["h"]["service"]>[0]>[0]) =>
   tx.query("UPDATE tenant_plans SET read_only_after=$2 WHERE tenant_id=$1", [tid, p.b.plus(-1)]);
 
@@ -203,8 +203,10 @@ describe("allowance edges and non-free tenants (PL-27)", () => {
     await expect(sendEmail(tid)).rejects.toMatchObject(planLimit("emailsPerMonth", limit, limit));
     await p.setAgent(tid, "appointment_reminder", { budget: 2_000_000 });
     const cap = planModelCapMicros(PLAN_CATALOG.studio.limits);
-    expect([await reserve(tid, cap + 1), await reserve(tid, cap)])
-      .toMatchObject([{ status: "cost_cap", capMicros: cap }, { status: "reserved", capMicros: cap }]);
+    // The follow-up already holds 1 micro of the company budget, which is the same amount (agents.md G-22).
+    expect([await reserve(tid, cap + 1), await reserve(tid, cap - 1), await reserve(tid, 1)])
+      .toMatchObject([{ status: "cost_cap", capMicros: cap }, { status: "reserved", capMicros: cap },
+        { status: "company_budget", spent: cap, capMicros: cap }]);
 
     const free = planModelCapMicros(FREE_PLAN_LIMITS);
     expect(await p.waitForPlanLock(tid, () => reserve(tid, free + 1), { whileLocked: lapseNow(tid) }))
@@ -234,13 +236,31 @@ describe("allowance edges and non-free tenants (PL-27)", () => {
     expect(v.freeTier).toBe(true); expect(reason(v, "studio")).not.toBe("no_budget");
     expect((await p.view(await p.b.tenant(), { features: true, freeTier: true })).freeTier).toBe(false);
     await p.setAgent(tid, "inquiry_followup", { enabled: true, budget: 2_000_000 });
-    await p.b.svc(`INSERT INTO agent_model_calls (tenant_id,id,call_key,run_id,agent_kind,subject_id,lane,model,
-      input_tokens,output_tokens,cost_micros,outcome,created_at)
-      VALUES ($1,gen_random_uuid(),'test-spend',NULL,'inquiry_followup',NULL,'no_personal_data','fake-model',1,1,1200000,'ok',$2)`,
-    [tid, p.b.now()]);
+    const spend = (id: string, kind: string, micros: number) => p.b.svc(`INSERT INTO agent_model_calls (tenant_id,id,call_key,run_id,
+      agent_kind,subject_id,lane,model,input_tokens,output_tokens,cost_micros,outcome,created_at)
+      VALUES ($1,gen_random_uuid(),'test-spend',NULL,$3,NULL,'no_personal_data','fake-model',1,1,$4,'ok',$2)`, [id, p.b.now(), kind, micros]);
+    await spend(tid, "inquiry_followup", 1_200_000);
     const spent = await p.view(tid, { features: true });
     expect([reason(spent, "studio"), reason(spent, "pro")]).toEqual(["no_budget", expect.not.stringMatching(/^no_budget$/)]);
     expect(await p.view(tid)).not.toHaveProperty("freeTier"); expect(spent).not.toHaveProperty("freeTier");
+    const shared = await signUp();
+    await p.subscribe(shared, { plan: "studio", status: "active" });
+    await p.setAgent(shared, "inquiry_followup", { enabled: true, budget: 1_000_000 });
+    await spend(shared, "review_request", 1_000_000);
+    const full = await p.view(shared, { features: true });
+    const own = (x: typeof v) => x.features?.find((f) => f.kind === "inquiry_followup")?.offReason;
+    expect([own(full), reason(full, "studio"), reason(full, "pro")]).toEqual(["no_budget", "no_budget", null]);
+    // On the bigger plan the same spend fits, and the smaller offer still says that it would not.
+    await p.b.h.service((tx) => setPlanGrant(tx, { tenantId: shared, plan: "pro", until: null, note: "test", by: "Operator", now: p.b.now() }));
+    const bigger = await p.view(shared, { features: true });
+    expect([own(bigger), reason(bigger, "studio"), reason(bigger, "pro")]).toEqual([null, "no_budget", null]);
+    // The kind's own cap holds on every offer, however much the company has left.
+    const capped = await signUp();
+    await p.subscribe(capped, { plan: "studio", status: "active" });
+    await p.setAgent(capped, "inquiry_followup", { enabled: true, budget: 100_000 });
+    await spend(capped, "inquiry_followup", 100_000);
+    const low = await p.view(capped, { features: true });
+    expect([own(low), reason(low, "studio"), reason(low, "pro")]).toEqual(["no_budget", "no_budget", "no_budget"]);
 
     const comped = await p.b.tenant(), cs = await p.planSession(comped);
     expect(await cs.getBillingPlan()).toMatchObject({ status: "none", limits: null, readOnly: false });

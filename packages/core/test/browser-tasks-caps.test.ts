@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { browserConfig, FAKE_MODEL_PRICES } from "../src/index.js";
-import { CALL_COST, HOUR, STEP_PRICE, holdLock, match, openBrowserEnv, uid } from "./edge-helpers.js";
+import { CALL_COST, HOUR, SMALL_STEP, STEP_PRICE, expectErr, holdLock, match, openBrowserEnv, uid } from "./edge-helpers.js";
 
 const RESERVE = 100, stops = (rs: { stop: string | null }[]) => rs.map((r) => r.stop).sort();
 let env: Awaited<ReturnType<typeof openBrowserEnv>>;
@@ -9,7 +9,7 @@ type L = { runId: string; token: string };
 const inflight = (t: string, id: string) => env.one<{ steps_inflight: number; reserved_cost_micros: string }>(
   "SELECT steps_inflight,reserved_cost_micros::text FROM browser_runs WHERE tenant_id=$1 AND id=$2", [t, id]);
 
-beforeAll(async () => { env = await openBrowserEnv("2026-10-20T12:00:00.000Z", RESERVE, true); });
+beforeAll(async () => { env = await openBrowserEnv("2026-10-20T12:00:00.000Z", SMALL_STEP, true); });
 afterEach(() => env.closeSites());
 afterAll(() => env?.close());
 
@@ -75,7 +75,7 @@ describe("caps on events/results, abandoned reservations, locks and price change
     expect((await w.runner.control(l2)).stop).toBeNull();
     await w.runner.appendEvent(l2, w.step);
     const changed = w.runnerWith(browserConfig({
-      stepPrice: 100, modelPrices: FAKE_MODEL_PRICES, allowLoopback: true, stepModelReserveMicros: RESERVE,
+      stepPrice: 100, modelPrices: FAKE_MODEL_PRICES, allowLoopback: true, ...SMALL_STEP,
     }));
     await match(changed.finish(l2, { outcome: "read_done" }), { status: "completed", steps: 1 });
     await match(w.wallet(), { reserved: 0, balance: 100_000 - 2 * STEP_PRICE });
@@ -83,12 +83,13 @@ describe("caps on events/results, abandoned reservations, locks and price change
 
   it("clears reservations and keeps RESERVE on model_error, lease expiry, stalled close and read_done cap", async () => {
     const w = await env.world({ maxCostMicrosPerDay: RESERVE + 50 }), r1 = await w.requestRun(), l1 = await w.claim();
+    await w.requestRun();
     expect((await w.runner.control(l1)).stop).toBeNull();
     await w.runner.finish(l1, { outcome: "stopped", reason: "model_error" });
     expect([await inflight(w.tenantId, r1.result.id), (await w.run(r1.result.id))!.costMicros])
       .toEqual([{ steps_inflight: 0, reserved_cost_micros: "0" }, RESERVE]);
-    await match(w.o.getStatus(), { costTodayMicros: RESERVE });
-    await w.requestRun();
+    await match(w.o.getStatus(), { costTodayMicros: RESERVE, blockedBy: "cost_cap" });
+    await expectErr(w.requestRun(), "Conflict", "cost_cap");
     expect([await w.runner.claim(),
       await env.one("SELECT status,stop_reason FROM browser_runs WHERE tenant_id=$1 AND id<>$2", [w.tenantId, r1.result.id])])
       .toEqual([null, { status: "stopped", stop_reason: "cost_cap" }]);
@@ -111,8 +112,8 @@ describe("caps on events/results, abandoned reservations, locks and price change
   });
 
   it.each([
-    ["control past lease on admission lock", (w: W) => ({
-      sql: "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))", params: [`browser-day:${w.tenantId}`],
+    ["control past lease on the company budget lock", (w: W) => ({
+      sql: "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))", params: [`model-budget:${w.tenantId}`],
     }), (w: W, l: L) => w.runner.control(l)],
     ["event past lease on run lock", (_w: W, id: string) => ({
       sql: "SELECT 1 FROM browser_runs WHERE id=$1 FOR UPDATE", params: [id],

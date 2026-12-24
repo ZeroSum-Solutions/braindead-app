@@ -1,6 +1,6 @@
 # Hub plans: paid subscriptions through Stripe Billing and Shopify App Pricing
 
-Status: draft contract, revision 12 (2026-12-24, ZSB-69: Solo holds AI drafting; PL-28, who may get an AI draft after a sign-up, how many, who pays and when it ends; PL-29, tester codes, which PL-21 and PL-23 now name; PL-3 and PL-18 name PL-27's exception). Revision 11 (2026-12-24: PL-26 `no_budget` also covers the company model budget, agents.md G-22). Revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
+Status: draft contract, revision 13 (2026-12-24, ZSB-69: Solo holds AI drafting; PL-28, who may get an AI draft after a sign-up, how many, who pays and when it ends; PL-29, tester codes, which PL-21 and PL-23 now name; PL-3 and PL-18 name PL-27's exception). Revision 11 (2026-12-24: PL-26 `no_budget` also covers the company model budget, agents.md G-22). Revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
 (2026-11-11: PL-21..PL-24, a plan an operator grants to one tenant, which wins over
 the provider subscription). Revision 4 (2026-11-10: PL-8 also lets a customer cancel their own booking, `booking.self_cancel`,
 booking-self-service.md BS-12). Revision 3 (2026-11-07: PL-15..PL-20, Shopify merchants pay through
@@ -67,9 +67,10 @@ billing, and requiring a plan of a tenant that never had one (Known limits).
   because a free creator publishes its link page with a `sites:publish` token (PL-25, hosting step 5: one link-page
   site and one token per tenant); that is the one row above Solo's 0, and a tenant that moves to Solo keeps the token
   it holds (only a new one is refused). Model-assisted agents are
-  off (ADR 0005; Solo has them since revision 12, PL-28), and the 5-cent cap applies to each agent kind on its own: the template suggestions (the only model
-  calls left, for the reminder and the review-request kinds) are bounded at about 10 cents a day, about $3 a month per
-  tenant, and at 5 cents a day together once the company budget holds (agents.md G-22, revision 11). 100 emails bound abuse of our sending domain while covering a small practice's booking mail. The numbers
+  off (ADR 0005; Solo has them since revision 13, PL-28). The 5-cent cap applies to each agent kind on its own, and since revision 11 the company budget
+  (agents.md G-22) holds all kinds and browser task steps of a free tenant to 5 cents in 24 hours together, about
+  $1.50 a month: the template suggestions are the only agent model calls left, for the reminder and the review-request
+  kinds. 100 emails bound abuse of our sending domain while covering a small practice's booking mail. The numbers
   are `FREE_PLAN_LIMITS` in `packages/contracts` and change with a later revision.
 
 ## Numbered rules
@@ -681,8 +682,8 @@ list of what is live:
   4. `disabled`: the tenant's setting is off, which is the default; for text back, `voice_numbers.textback_enabled`.
   5. `stopped`: the tenant's kill switch.
   6. `quiet_hours`: the tenant's quiet hours hold now (G-5).
-  7. `no_budget`: the follow-up's daily model budget (G-15) or, since revision 11, the company's (G-22; not built yet,
-     see that file's build state) is zero or used up. A templated kind makes no model call and never reads either.
+  7. `no_budget`: the follow-up's daily model budget (G-15) or, since revision 11, the company's (G-22) is
+     zero or used up. A templated kind makes no model call and never reads either.
   8. `not_approved`: a message kind has no current revision under a usable standing approval (G-19, A-15), so a
      scheduled run would stop at `template_not_approved`.
   9. `missing_setup`: a message kind is approved but a run could not send it: an SMS wording with no sending number
@@ -725,7 +726,7 @@ list of what is live:
 ## Known limits (revision 7)
 
 - The voice receptionist (voice-receptionist.md, a draft) has no runner and is not named on the plan page.
-- The runtime does not enforce the `voice` limit. Revision 9 (PL-27) enforces `modelAgents`: a free tenant (until revision 12
+- The runtime does not enforce the `voice` limit. Revision 9 (PL-27) enforces `modelAgents`: a free tenant (until revision 13
   a Solo one too) can no longer switch follow-ups on, and the scheduler skips one that had them on before. The page follows the plan's advertised tier: the AI line is left out for a plan
   without `modelAgents`, which never claims a feature that is off, and at worst omits a line that runs. Enforcing
   those limits is a product decision and not part of this rule.
@@ -794,14 +795,14 @@ The native Shopify link (connections.md C-21) is the hub's own store, not a mana
 for a mailbox. The rules below apply to **every tenant with limits** (free, provider plan or grant),
 by the PL-1 row of the plan in force; a comped tenant has no limits and passes them all. Only the company
 model budget (agents.md G-22) holds for a comped tenant too.
-- **Model-assisted agents.** When the plan does not hold `modelAgents` (since revision 12 only Free, PL-28), the plan gate refuses
+- **Model-assisted agents.** When the plan does not hold `modelAgents` (since revision 13 only Free, PL-28), the plan gate refuses
   `agent.run.start`, `agent.followup.draft`, `agent.settings.update` with `enabled: true` and
   `agent.kind.settings.update` with `enabled: true` for a model-assisted kind (today `inquiry_followup`), and the
   resumes that restart one (`agent.resume`, `agent.kind.resume` for a model-assisted kind), with 409 `plan_limit`, `resource: "modelAgents"`, `limit: 0`,
   `used: 0`. These actions take the plan lock in shared mode before the gate reads the plan, so a plan change that is
   under way finishes first and its plan is the one that decides. Switching one off, the kill switches and the templated kinds (reminders, review requests) are not
   refused. The follow-up scheduler (`dueFollowUpTenants`) skips a tenant whose plan does not hold `modelAgents` or, since
-  revision 12, is read-only, so a tenant that switched follow-ups on before revision 9, or before a downgrade or a lapse,
+  revision 13, is read-only, so a tenant that switched follow-ups on before revision 9, or before a downgrade or a lapse,
   records no refused runs. The scheduler of the templated kinds (`dueKindTenants`) skips a read-only tenant too.
 - **Agent daily model cap.** Each agent kind's daily model budget (agents.md G-15, `max_cost_micros_per_day`) is
   clamped to the plan's `agentDailyCapCents` (times 10,000 micros): the reservation of a model call, the cost figures
@@ -813,7 +814,7 @@ model budget (agents.md G-22) holds for a comped tenant too.
   cannot commit between its cap read and its insert, and it reads the clock after its locks, so a wait cannot decide at
   an instant that has passed. Each offer on the plan page (PL-26) decides `no_budget` again: the kind's spend against the
   lower of that plan's cap and the kind's own cap, and the company's spend against that plan's company budget
-  (agents.md G-22, revision 11, not built yet).
+  (agents.md G-22, revision 11).
 - **Emails.** The allowance counts `message.send_requested` outbox events with `channel: "email"` that the tenant
   queued in the 30 days before the clock (a rolling window like PL-25's, from the injected clock, never a SQL
   interval; `outbox_tenant_type_created` serves the count, so no new table or counter can drift). After the handler,
@@ -837,7 +838,8 @@ model budget (agents.md G-22) holds for a comped tenant too.
   without an operator.
 - Cold outreach (outreach.md) sends through the owner's own connected mailbox, not our sending domain, and is not
   counted in the email allowance. A lapsed free tenant is not read-only, so its outreach keeps sending.
-- Browser tasks keep their own model caps (browser-tasks.md); the plan cap clamps only the agent kinds.
+- Browser tasks keep their own model caps (browser-tasks.md); the plan cap clamps only the agent kinds. The company
+  budget holds for both (agents.md G-22).
 - Shopify hubs created before revision 9 stay comped until their next `createHub` (a reinstall marks them).
 - A templated run that stops on the email allowance finishes as `completed` without a stop reason: `agent_runs` has no
   `plan_limit` stop reason yet (follow-up ticket).
@@ -845,7 +847,7 @@ model budget (agents.md G-22) holds for a comped tenant too.
 - The agent daily model cap clamps each agent kind. What all kinds of a company may spend together is the company
   budget, whose amounts start from these allowances (agents.md G-22, revision 11).
 
-## AI drafts after a sign-up (revision 12)
+## AI drafts after a sign-up (revision 13)
 
 Why: the Stage 0 gate (direction.md) asks a person who signs up to approve an agent-drafted reply, but Free and Solo both
 had `modelAgents` off, so the plan gate refused the draft. The owner decided D-2 on 2026-11-24 (vision.md section 6,
@@ -872,8 +874,9 @@ standing of PL-27 decides, at each run and again at each draft:
 - **How many.** A trial or a grant holds no fixed number of drafts. The first limit met decides:
   - 10 drafts in any 24 hours, 1 for a customer in any 7 days, and one for an inquiry, ever (the defaults of agents.md
     G-4; the owner can move the first two). A draft the owner discards still counts;
-  - the daily model cost: the plan's cap for the kind (PL-1: $1 on Solo), and the company budget (agents.md G-22) once it
-    is enforced. The owner can lower the kind's cap and never raise it above the plan's.
+  - the daily model cost: the plan's cap for the kind (PL-1: $1 on Solo) and the company budget that all agents and
+    website tasks share (agents.md G-22: $1 on Solo). The owner can lower the kind's cap and never raise it above the
+    plan's.
 
   The count binds first. The one hosted run on record cost 294 micros, so ten such drafts cost less than one cent.
 - **Who pays.** Zero Sum pays the model provider, in a trial and a grant as in a paid plan. The plan includes it: a model
@@ -895,8 +898,8 @@ standing of PL-27 decides, at each run and again at each draft:
   reject or discard it until its plan is paid (PL-8). A run that is open at the end makes no further model call and no
   further draft.
 - **What is not an AI draft.** Template wording suggestions (agents.md G-19) write a template, not a message to a
-  customer: Free keeps them, inside its 5 cents a day for each kind (hosted, no suggestion model is switched on yet). A
-  templated kind sends fixed text and calls no model.
+  customer: Free keeps them, inside its 5 cents a day (hosted, no suggestion model is switched on yet). A templated kind
+  sends fixed text and calls no model.
 - **A new way to draft joins this gate.** A kind, seat or task in which a model writes to a customer adds its actions to
   the model-assisted sets of the plan gate (`MODEL_AGENT_KINDS` and `MODEL_ALWAYS` in `plan-gate.ts`), with a test that
   Free is refused, in the pull request that builds it. If it runs through `agent.kind.run.start`, that pull request also
@@ -942,9 +945,8 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
   start it, so one tenant can have 14 days without a card and then 14 with one (the builder's call, for the owner to
   change: D-2 says one trial per tenant and does not say whether a tester grant counts as it).
 - **The operator script.** As PL-24 (dry run, backup, apply, receipt). A batch names its addresses and its expiry. The dry
-  run prints them, a digest of the batch and the most it can cost in model calls: $14 a code once the company budget is
-  enforced (14 days of Solo's dollar), until then $14 a code for each agent kind that can call a model. The owner approves
-  that output. `--apply` takes the approved digest, refuses a batch that differs, and records who approved and who ran it.
+  run prints them, a digest of the batch and the most it can cost in model calls: $14 a code, 14 days of Solo's company
+  budget (agents.md G-22). The owner approves that output. `--apply` takes the approved digest, refuses a batch that differs, and records who approved and who ran it.
   The codes go to a file only the operator can read, never to the terminal or the receipt, and the operator deletes it once
   they are sent. The receipt holds counts and row IDs, no address. The script also lists and revokes unused codes.
 - **Personal data.** The bound email is erased when the code is redeemed or revoked, and 30 days after an unused code
@@ -954,7 +956,7 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
   stored approval cannot run the action; a Pro trial started during the grant has Pro's limits; Free is refused a draft,
   allowed after redemption, refused after 14 days.
 
-## Known limits (revision 12)
+## Known limits (revision 13)
 
 - **An approved reply does not leave an empty wallet.** The delivery worker takes `DELIVERY_PRICE_EMAIL` from the prepaid
   wallet for every email (delivery.md D-5) and never looks at the plan's allowance. A fresh sign-up has an empty wallet, so
@@ -973,4 +975,3 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
 - The end of a Stripe trial comes from Stripe's events (PL-10), not from a timer on `trial_end`: a lost event leaves the
   trial's drafts on until the next event for that subscription.
 - The Agents page still blames the daily budget when the plan is what holds no AI drafts.
-- The company budget (agents.md G-22) is not enforced yet, so today each agent kind has the plan's daily cap for itself.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as C from "../src/index.js";
-import { badAll, chk, ok } from "./helpers.js";
+import { badAll, chk, ok, paths } from "./helpers.js";
 
 // IT-1, IT-2
 const day = (weekday: number, s: number, e: number) => ({ weekday, windows: [{ startMinute: s * 60, endMinute: e * 60 }] });
@@ -18,11 +18,14 @@ const exp = {
   fitness: ["New clients", ["Lead", "Intro booked", "Intro done", "Offer made", "Signed up", "Lost"],
     "Free intro session", 30, [...wk(6, 20), sat(8, 14)], 15, 120, "Book a free intro",
     "At the gym. Wear training clothes. We confirm the details by email.", BOTH, ["google_calendar"]],
+  general: ["Customers", ["New inquiry", "In conversation", "Offer made", "Won", "Lost"],
+    "Appointment", 30, wk(9, 17), 0, 720, "Book an appointment",
+    "We confirm the details by email.", ["appointment_reminder"], ["google_calendar"]],
 } as const;
 
 describe("IT-1, IT-2 industry template catalog", () => {
-  it("freezes the four ids, matches specs, rejects invalid shapes, previews, and checks apply key", () => {
-    const ids = ["jewelry", "crafts", "agency", "fitness"];
+  it("freezes the five ids, matches specs, rejects invalid shapes, previews, and checks apply key", () => {
+    const ids = ["jewelry", "crafts", "agency", "fitness", "general"];
     expect([Object.keys(C.INDUSTRY_TEMPLATES), C.INDUSTRY_TEMPLATE_IDS,
       Object.isFrozen(C.INDUSTRY_TEMPLATES), Object.isFrozen(C.INDUSTRY_TEMPLATES.jewelry.pipeline.stages[0])])
       .toEqual([ids, ids, true, true]);
@@ -71,5 +74,66 @@ describe("IT-1, IT-2 industry template catalog", () => {
     badAll(C.idempotencyKeySchema, ["template:agency", "Template:jewelry"]);
     chk(C.applyTemplatePayloadSchema, [{ templateId: "agency", timeZone: "America/Los_Angeles" }],
       [{ templateId: "bakery", timeZone: "UTC" }, { templateId: "agency", timeZone: "Mars/Olympus" }]);
+  });
+});
+
+describe("IT-12 confirmed facts", () => {
+  const [open, NINE] = [(from: string, to: string) => ({ open: from, close: to }), { open: "09:00", close: "17:00" }];
+  const closed = { mon: null, tue: null, wed: null, thu: null, fri: null, sat: null, sun: null };
+  const facts = (patch: object = {}) => ({ expectedRevision: 1, displayName: "Halden & Rowe", description: "We tune pianos.",
+    services: ["Tuning", "Repairs"], hours: { ...closed, mon: NINE }, ...patch });
+  const req = (patch: object = {}, templateId = "general") => ({ templateId, timeZone: "UTC", facts: facts(patch) });
+  const bothAt = (v: unknown, path: string[]) => {
+    for (const s of [C.applyTemplateRequestSchema, C.applyTemplatePayloadSchema]) expect(paths(s, v), JSON.stringify(v)).toEqual(path);
+  };
+
+  it("requires every fact for general, refuses them elsewhere, and names the field at fault", () => {
+    bothAt(req(), []);
+    bothAt({ templateId: "general", timeZone: "UTC" }, ["facts"]);
+    for (const id of C.INDUSTRY_TEMPLATE_IDS.slice(0, 4)) {
+      bothAt(req({}, id), ["facts"]); bothAt({ templateId: id, timeZone: "UTC" }, []);
+    }
+    expect(paths(C.applyTemplateRequestSchema, req({}, "bakery"))).toEqual([]); // The API answers 404.
+    for (const [patch, path] of [[{ expectedRevision: 0 }, "expectedRevision"], [{ displayName: " " }, "displayName"],
+      [{ description: null }, "description"], [{ services: [] }, "services"], [{ services: ["Tuning", "tuning"] }, "services"],
+      [{ hours: null }, "hours"], [{ hours: closed }, "hours"], [{ hours: { ...closed, tue: open("09:00", "09:29") } }, "hours.tue"],
+      [{ hours: { ...closed, sun: open("09:01", "09:44") } }, "hours.sun"], [{ tone: "Warm." }, ""],
+      [{ hours: { ...closed, tue: open("18:00", "09:00") } }, "hours.tue.close"],
+      [{ hours: { ...closed, tue: open("0900", "17:00") } }, "hours.tue.open"]] as const)
+      bothAt(req(patch), [path ? `facts.${path}` : "facts"]);
+    for (const times of [open("09:00", "09:30"), open("09:01", "09:45"), open("23:30", "24:00"), open("00:00", "24:00")])
+      bothAt(req({ hours: { ...closed, sun: times } }), []);
+  });
+
+  it("copies the opening hours to the bookable week", () => {
+    const hours = { ...closed, mon: NINE, sat: open("09:05", "12:30"), sun: open("18:00", "24:00") };
+    const weekly = C.weeklyFromHours(hours), [min] = [(h: number, m = 0) => h * 60 + m];
+    expect(weekly).toEqual([[1, min(9), min(17)], [6, min(9, 5), min(12, 30)], [7, min(18), 1440]]
+      .map(([weekday, startMinute, endMinute]) => ({ weekday, windows: [{ startMinute, endMinute }] })));
+    ok(C.industryTemplateSchema.shape.resource, { ...C.INDUSTRY_TEMPLATES.general.resource, weekly });
+  });
+
+  it("compares facts by value, without the revision", () => {
+    const base = req(), week = base.facts.hours;
+    const same = (patch: object, timeZone = "UTC") =>
+      C.sameSetupFacts(base, C.applyTemplateRequestSchema.parse({ ...req(patch), timeZone }));
+    expect([same({}), same({ expectedRevision: 9 }), same({ displayName: " Halden & Rowe " }),
+      same({ hours: Object.fromEntries(Object.entries(week).reverse().map(([d, v]) => [d, v && { close: v.close, open: v.open }])) })])
+      .toEqual([true, true, true, true]);
+    for (const patch of [{ displayName: "Halden" }, { description: "We tune." }, { services: ["Repairs", "Tuning"] },
+      { services: ["Tuning"] }, { hours: { ...week, tue: NINE } }, { hours: { ...week, mon: open("09:00", "17:30") } },
+      { hours: { ...week, mon: open("10:00", "17:00") } }])
+      expect(same(patch), JSON.stringify(patch)).toBe(false);
+    expect(same({}, "Europe/London")).toBe(false);
+    // The stored payload is as it was sent, so both sides are trimmed.
+    const spaced = { timeZone: " UTC ", facts: { ...base.facts, displayName: " Halden & Rowe ", description: "We tune pianos.\n",
+      services: [" Tuning", "Repairs "] } };
+    expect([C.sameSetupFacts(base, spaced), C.sameSetupFacts(spaced, base),
+      ...[C.applyTemplateRequestSchema, C.applyTemplatePayloadSchema].map((schema) => schema.parse({ ...spaced, templateId: "general" }))])
+      .toEqual([true, true, base, base]);
+    // Facts stored under another limit are still compared; something that holds no facts never matches.
+    const short = { ...base, facts: { ...base.facts, hours: { ...week, mon: open("09:00", "09:10") } } };
+    expect([C.sameSetupFacts(short, structuredClone(short)), C.sameSetupFacts(base, short), C.sameSetupFacts(base, null),
+      C.sameSetupFacts(base, { templateId: "general", timeZone: "UTC" })]).toEqual([true, false, false, false]);
   });
 });

@@ -1,16 +1,17 @@
 // industry-templates.md IT-3, IT-4, IT-11 at the database, under the runtime role.
 import { randomUUID } from "node:crypto";
+import { INDUSTRY_TEMPLATE_IDS } from "@zs/contracts";
 import { beforeAll, expect, it } from "vitest";
 import {
-  denySql, expectCode, seedAction, seedPage, seedPipeline, seedResource, seedTenant, useTwoTenantDb, type DbRole,
+  denySql, expectCode, seedAction, seedPage, seedPipeline, seedResource, seedTenant, useTwoTenantDb, withStagedDb, type DbRole,
 } from "./helpers.js";
 
 const t = useTwoTenantDb();
 interface Seeded { actionId: string; pipelineId: string; resourceId: string; pageId: string }
 const seeded = new Map<string, Seeded>();
-const seedParents = async (tid: string): Promise<Seeded> => ({
-  actionId: await seedAction(t.s, tid, randomUUID(), "tenant.template.apply"),
-  pipelineId: await seedPipeline(t.s, tid, "Fixture"), resourceId: await seedResource(t.s, tid), pageId: await seedPage(t.s, tid),
+const seedParents = async (tid: string, r: DbRole = t.s): Promise<Seeded> => ({
+  actionId: await seedAction(r, tid, randomUUID(), "tenant.template.apply"),
+  pipelineId: await seedPipeline(r, tid, "Fixture"), resourceId: await seedResource(r, tid), pageId: await seedPage(r, tid),
 });
 const ins = (r: DbRole, tid: string, ids: Seeded, tpl = "agency", ver = 1) => r.exec(
   "INSERT INTO tenant_setups (tenant_id,template_id,template_version,action_id,pipeline_id,resource_id,booking_page_id,applied_at)"
@@ -77,3 +78,23 @@ it("enforces tenant_setups RLS, grants, FKs, deferred action, and apply/publish/
   expect([await t.a.one("SELECT count(*)::int AS n FROM message_template_revisions"),
     await t.b.one("SELECT count(*)::int AS n FROM message_templates")]).toEqual([{ n: 1 }, { n: 0 }]);
 });
+
+it("stores exactly the catalog's template ids", async () => {
+  const { def } = await t.s.one<{ def: string }>("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint"
+    + " WHERE conname='tenant_setups_template_id' AND conrelid='public.tenant_setups'::regclass");
+  expect([...def.matchAll(/'([^']+)'/g)].map((m) => m[1])).toEqual([...INDUSTRY_TEMPLATE_IDS]);
+});
+
+const MIGRATION = "20261224040000_general_template.sql";
+it.each([["the superuser", false], ["a migrator that is not a superuser", true]])(
+  "widens the check over stored setups: %s", (_, nonSuperuserMigrator) => withStagedDb((n) => n < MIGRATION, async ({ s, migrateAs }) => {
+    const setup = async (tpl: string) => { const id = await seedTenant(s, tpl); return ins(s, id, await seedParents(id, s), tpl); };
+    const old = INDUSTRY_TEMPLATE_IDS.filter((id) => id !== "general");
+    for (const id of old) await setup(id);
+    const read = () => s.rows("SELECT * FROM tenant_setups ORDER BY tenant_id"), before = await read();
+    for (const id of ["general", "bakery"]) await expectCode(setup(id), "23514", "tenant_setups_template_id");
+    expect((await migrateAs()).map((m) => m.name)).toContain(MIGRATION);
+    expect([before.length, await read()]).toEqual([old.length, before]);
+    await setup("general");
+    await expectCode(setup("bakery"), "23514", "tenant_setups_template_id");
+  }, { nonSuperuserMigrator }), 60_000);
