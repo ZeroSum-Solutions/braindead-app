@@ -111,6 +111,9 @@ export function blockedSentence(status: FollowUpStatus, reach: AgentReach = { ru
   // Only a read-only business has no budget at all (G-22), and only fixing its billing helps.
   if (shared?.capMicros === 0 && (status.blockedBy === "cost_cap" || status.blockedBy === "company_budget"))
     return READ_ONLY_MESSAGE;
+  if (status.blockedBy === "cost_cap" && status.costCapMicros === 0)
+    return "It has no budget for the writing service, so it drafts nothing. AI drafts need a plan, and the agent's own daily limit " +
+      "must be above zero.";
   return blockedText(status.blockedBy, status.settings, {
     disabled: "It is turned off. An owner can turn it on in the agent's settings.",
     verb: "drafted", quiet: "It drafts again when they end.",

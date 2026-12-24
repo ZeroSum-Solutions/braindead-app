@@ -31,7 +31,7 @@ it("redeems a tester code over HTTP for the invited owner only, with one refusal
   expect((await redeem(h.a.token, { code }, key)).body).toEqual(ok.body);
   expectErr(await redeem(h.a.token, { code }), 409, "Conflict", "tester_code_used");
   const view = async (token: string) => billingPlanSchema.parse((await call(h.app, "GET", "/v1/billing/plan", { token })).body);
-  expect((await view(h.a.token)).grant).toEqual({ source: "grant", plan: "solo", grantedUntil: at(14 * DAY) });
+  expect((await view(h.a.token)).grant).toEqual({ source: "tester", plan: "solo", grantedUntil: at(14 * DAY) });
   expect((await view(h.b.token)).grant).toBeUndefined();
   expect(await rows(h, "SELECT bound_email, redeemed_by_tenant FROM tester_codes")).toEqual([{ bound_email: null, redeemed_by_tenant: h.a.tenantId }]);
 });

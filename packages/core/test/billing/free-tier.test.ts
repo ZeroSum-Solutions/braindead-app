@@ -145,7 +145,13 @@ describe("who may get an AI draft after a sign-up (PL-28)", () => {
     await p.setAgent(tid, "inquiry_followup", { enabled: true, budget: 5_000_000 }); // an owner's own cap never lifts Solo's $1 a day
     await expectDrafts(tid, true);
     expect(await reserve(tid, 1_000_000, "inquiry_followup")).toMatchObject({ status: "cost_cap", capMicros: 1_000_000 });
-    await p.setSub(sub, "trialing", "customer.subscription.updated", { cancel_at_period_end: true });
+    // Stripe's flag, or a date: only one at or before the trial's end means that nothing is charged.
+    const ends = unix(p.b.plus(14 * DAY));
+    for (const [change, cancels] of [[{ trial_end: ends, cancel_at: ends + 1 }, false], [{ trial_end: ends, cancel_at: ends }, true],
+      [{ trial_end: ends, cancel_at: null }, false], [{ cancel_at_period_end: true }, true]] as const) {
+      await p.setSub(sub, "trialing", "customer.subscription.updated", change);
+      expect(await p.view(tid), JSON.stringify(change)).toMatchObject({ cancelAtPeriodEnd: cancels });
+    }
     await expectDrafts(tid, true);
     p.b.adv(14 * DAY);
     await p.setSub(sub, "canceled", "customer.subscription.deleted", { ended_at: unix(p.b.now()) });

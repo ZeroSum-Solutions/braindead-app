@@ -5,7 +5,7 @@ import { companyBudgetMicros } from "../../src/index.js";
 
 const now = new Date("2026-12-24T09:00:00.000Z"), past = new Date(now.getTime() - 1), later = new Date(now.getTime() + 1);
 const row = { plan: null, status: "none", free_tier: false, extra_connections: 0, read_only_after: null,
-  granted_plan: null, granted_until: null } as const;
+  granted_plan: null, granted_until: null, tester_code_id: null } as const;
 const paid = (plan: HubPlan) => ({ ...row, plan, status: "active" as const });
 const usd = (cents: number) => cents * 10_000;
 

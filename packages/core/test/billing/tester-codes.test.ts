@@ -2,7 +2,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
-  ENTITLED_PLAN_STATUSES, planStatusSchema, TESTER_CODE_ALPHABET, TESTER_CODE_LENGTH, TESTER_CODE_REDEEM_ACTION, TESTER_GRANT, testerCodeSchema,
+  ENTITLED_PLAN_STATUSES, FREE_PLAN_LIMITS, PLAN_CATALOG, planStatusSchema, TESTER_CODE_ALPHABET, TESTER_CODE_LENGTH,
+  TESTER_CODE_REDEEM_ACTION, TESTER_GRANT, testerCodeSchema,
 } from "@zs/contracts";
 import { cannotBeApproved } from "../../src/approvals/index.js";
 import { mapError } from "../../src/edge/index.js";
@@ -11,6 +12,7 @@ import {
   CHECKOUT_LIFETIME_MS, clearPlanGrant, markSelfSignup, planStanding, setPlanGrant, testerCodeHash,
 } from "../../src/index.js";
 import { conflict, createPlanHarness, DAY, planLimit, type PlanHarness } from "./helpers.js";
+import { unix } from "./plan-helpers.js";
 
 let p: PlanHarness;
 beforeAll(async () => { p = await createPlanHarness(); });
@@ -48,7 +50,7 @@ describe("redeeming a tester code (PL-29)", () => {
     const until = new Date(at.getTime() + TESTER_GRANT.days * DAY).toISOString(), first = await redeem(tid, grouped(code), "tester-key");
     expect(first.result).toEqual({ plan: "solo", grantedUntil: until });
     expect(await p.view(tid)).toMatchObject({ plan: null, status: "none", limits: { modelAgents: true }, trialAvailable: true,
-      grant: { source: "grant", plan: "solo", grantedUntil: until } });
+      grant: { source: "tester", plan: "solo", grantedUntil: until } });
     await expect(drafts(tid)).resolves.toBeUndefined();
     await expect(p.createToken(tid)).rejects.toMatchObject(planLimit("automationTokens", 0));
     p.b.adv(DAY);
@@ -149,11 +151,38 @@ describe("redeeming a tester code (PL-29)", () => {
     await expect(redeem(tid, code)).rejects.toMatchObject(conflict("tester_code_used"));
   });
 
+  it("gives way to a trial or plan the owner buys meanwhile, and counts again when that one ends first", async () => {
+    const { tid, email } = await signUp(), { code } = await issue(email), { result } = await redeem(tid, code);
+    const tester = { grant: { source: "tester", plan: "solo", grantedUntil: result.grantedUntil }, limits: PLAN_CATALOG.solo.limits };
+    expect(await p.view(tid)).toMatchObject({ ...tester, trialAvailable: true, checkoutEnabled: true });
+    const { sub } = await p.subscribe(tid, { plan: "pro", status: "trialing" }), bought = await p.view(tid);
+    expect(bought).toMatchObject({ plan: "pro", status: "trialing", limits: PLAN_CATALOG.pro.limits });
+    expect(bought).not.toHaveProperty("grant");
+    await expect(p.createToken(tid)).resolves.toBeDefined();
+    p.fake.subscriptions.set(sub.id, { ...sub, status: "past_due" }); await p.failInv(sub);
+    expect(await p.view(tid)).toMatchObject({ limits: PLAN_CATALOG.pro.limits });
+    p.b.adv(7 * DAY); expect(await p.view(tid)).toMatchObject({ ...tester, readOnly: false });
+    await p.setSub(sub, "canceled", "customer.subscription.deleted", { ended_at: unix(p.b.now()) });
+    expect(await p.view(tid)).toMatchObject(tester);
+    p.b.adv(7 * DAY); expect(await p.view(tid)).toMatchObject({ limits: FREE_PLAN_LIMITS });
+
+    const base = { plan: "pro" as const, extra_connections: 2, read_only_after: null, free_tier: true, granted_plan: "solo" as const,
+      granted_until: p.b.plus(DAY) }, now = p.b.now(), id = randomUUID();
+    for (const status of planStatusSchema.options) {
+      const wins = ENTITLED_PLAN_STATUSES.includes(status);
+      expect(planStanding({ ...base, status, tester_code_id: id }, now), status).toMatchObject({ source: wins ? "plan" : "grant", plan: wins ? "pro" : "solo" });
+      expect(planStanding({ ...base, status, tester_code_id: null }, now), status).toMatchObject({ source: "grant", plan: "solo" });
+    }
+    // An own plan that is read-only gives nothing, so the grant counts.
+    expect(planStanding({ ...base, free_tier: false, status: "past_due", read_only_after: now, tester_code_id: id }, now))
+      .toMatchObject({ source: "grant", plan: "solo", readOnly: false });
+  });
+
   it("agrees with planStanding on which tenant is Free, and with the catalog on the numbers", async () => {
     const { tid } = await signUp(), actor = await p.b.owner(tid), now = p.b.now(), ends = [null, p.b.plus(0), p.b.plus(1)];
     const rows = [true, false].flatMap((free_tier) => planStatusSchema.options.flatMap((status) => ends.flatMap((read_only_after) =>
       ([[null, null], ["pro", null], ["pro", ends[1]!], ["pro", ends[2]!]] as const).map(([granted_plan, granted_until]) => ({ free_tier, status,
-        read_only_after, granted_plan, granted_until, plan: status === "none" ? null : "studio" as const, extra_connections: 0 })))));
+        read_only_after, granted_plan, granted_until, plan: status === "none" ? null : "studio" as const, extra_connections: 0, tester_code_id: null })))));
     expect(rows).toHaveLength(2 * 9 * 3 * 4);
     for (const r of rows) {
       await p.b.svc("UPDATE tenant_plans SET free_tier=$2, status=$3, plan=$4, plan_interval=$5, read_only_after=$6, granted_plan=$7,"

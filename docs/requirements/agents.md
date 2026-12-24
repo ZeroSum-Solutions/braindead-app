@@ -425,7 +425,7 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
   | Solo | 100 |
   | Studio | 100 |
   | Pro | 300 |
-  | Active grant | the granted plan's amount |
+  | Active grant (a tester's gives way to a plan in force, PL-29) | the granted plan's amount |
   | Comped (no plan, not free) | 300 |
   | Read-only (PL-8) | 0 |
 

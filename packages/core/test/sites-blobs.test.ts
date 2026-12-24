@@ -77,7 +77,8 @@ describe("site blobs, kind compiler and publish limit", () => {
       await expect(only.compile(sp as never, { blobs: noBlobs })).rejects.toMatchObject({ code: "ValidationFailed" });
 
     const base = { plan: null, status: "none", free_tier: false, extra_connections: 0, read_only_after: null,
-      granted_plan: null, granted_until: null, grant_note: null, granted_at: null, granted_by: null } as const;
+      granted_plan: null, granted_until: null, grant_note: null, granted_at: null, granted_by: null,
+      tester_code_id: null } as const;
     const now = new Date("2026-11-12T00:00:00Z");
     expect([null, { ...base }, { ...base, free_tier: true },
       { ...base, free_tier: true, plan: "solo" as const, status: "active" as const },

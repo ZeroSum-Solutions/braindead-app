@@ -54,7 +54,7 @@ describe("grant priority and expiry (PL-21)", () => {
     p.b.adv(DAY); await expect(invite(s)).resolves.toBeDefined();
     expect(await s.getBillingPlan()).toMatchObject({ status: "none", limits: null, readOnly: false });
     const now = new Date(), base = { plan: "studio" as const, status: "active" as const, extra_connections: 5,
-      granted_plan: "pro" as const, granted_until: null, read_only_after: null, free_tier: false };
+      granted_plan: "pro" as const, granted_until: null, tester_code_id: null, read_only_after: null, free_tier: false };
     expect([planLimits(base, now), planLimits({ ...base, granted_plan: null }, now), planLimits({ ...base, granted_until: now }, now)])
       .toMatchObject([{ managedConnections: 10, automationTokens: 10 }, { managedConnections: 8, automationTokens: 2 },
         { managedConnections: 8 }]);

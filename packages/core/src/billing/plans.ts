@@ -10,7 +10,7 @@ import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
 import { currentTenant } from "../booking/create.js";
 import { parseOrFail } from "../crm/rows.js";
-import { activeGrant, isReadOnly, lockTenantPlan, planLimits } from "./plan-gate.js";
+import { lockTenantPlan, planStanding } from "./plan-gate.js";
 import { planFeatureFacts, planFeatureSwitches, type PlanFeatureDeploy, type PlanFeatureFacts } from "./plan-features.js";
 import type { StripePlansClient } from "./plan-stripe.js";
 import {
@@ -38,11 +38,11 @@ interface TenantPlanRow {
   extra_connections: number; stripe_customer_id: string | null; trial_end: Date | null; current_period_end: Date | null;
   cancel_at_period_end: boolean; trial_used: boolean; founding_invite: boolean; payment_failed_at: Date | null;
   read_only_after: Date | null; shopify_shop_domain: string | null; granted_plan: HubPlan | null; granted_until: Date | null;
-  free_tier: boolean;
+  free_tier: boolean; tester_code_id: string | null;
 }
 const PLAN_COLS = "billing_provider, plan, plan_interval, founding, status, extra_connections, stripe_customer_id, trial_end, "
   + "current_period_end, cancel_at_period_end, trial_used, founding_invite, payment_failed_at, read_only_after, "
-  + "shopify_shop_domain, granted_plan, granted_until, free_tier";
+  + "shopify_shop_domain, granted_plan, granted_until, free_tier, tester_code_id";
 const tenantPlan = async (tx: Transaction, tid: string) =>
   (await one<TenantPlanRow>(tx, `SELECT ${PLAN_COLS} FROM tenant_plans WHERE tenant_id=$1`, [tid])) ?? null;
 
@@ -147,7 +147,7 @@ export async function getBillingPlan(tx: Transaction, tenantId: string, i: {
 }): Promise<BillingPlan> {
   const row = await tenantPlan(tx, tenantId);
   const [invited, stripe] = [Boolean(row?.founding_invite), (row?.billing_provider ?? "stripe") === "stripe"];
-  const [granted, limits, readOnly] = [activeGrant(row, i.now), planLimits(row, i.now), isReadOnly(row, i.now)];
+  const { source, plan: standing, limits, readOnly } = planStanding(row, i.now);
   const facts = i.features ? await planFeatureFacts(tx, tenantId, i.now, i.deploy ?? { voiceWebhook: false }) : null;
   const switches = facts ? planFeatureSwitches(facts, readOnly) : null;
   return billingPlanSchema.parse({
@@ -162,7 +162,8 @@ export async function getBillingPlan(tx: Transaction, tenantId: string, i: {
     extraConnectionPrice: EXTRA_CONNECTION_PRICE, currency: "usd", checkoutEnabled: i.checkoutEnabled && stripe,
     portalEnabled: i.checkoutEnabled && stripe && Boolean(row?.stripe_customer_id),
     shopifyManageUrl: row?.billing_provider === "shopify" ? shopifyPricingUrl(row.shopify_shop_domain, i.shopifyAppHandle) : null,
-    ...(granted ? { grant: { source: "grant", plan: granted, grantedUntil: iso(row?.granted_until) } } : {}),
+    ...(source === "grant" ? { grant: { source: row!.tester_code_id === null ? "grant" : "tester", plan: standing,
+      grantedUntil: iso(row!.granted_until) } } : {}),
   });
 }
 export async function setFoundingInvite(

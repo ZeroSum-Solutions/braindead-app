@@ -1,6 +1,6 @@
 # Hub plans: paid subscriptions through Stripe Billing and Shopify App Pricing
 
-Status: draft contract, revision 18 (2026-12-24, ZSB-69: PL-29, a tester code is redeemed on the action path). Revision 17 (2026-12-24, ZSB-38: PL-8 lets a read-only tenant turn alerts off, `alert.device.remove`, approvals.md A-18). Revision 16 (2026-12-24, ZSB-27: PL-27 names the public sign-up of sign-up.md as the second place that marks a tenant; no limit changes). Revision 15 (2026-12-24: PL-8 lets a read-only tenant start an owner export, `tenant.export`, data-export.md EX-9). Revision 14 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant stop its agents and discard a held send, agents.md G-28). Revision 13 (2026-12-24, ZSB-69: Solo holds AI drafting; PL-28, who may get an AI draft after a sign-up, how many, who pays and when it ends; PL-29, tester codes, which PL-21 and PL-23 now name; PL-3 and PL-18 name PL-27's exception, and PL-22 names PL-29's). Revision 12 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant close its open agent tasks, agents.md G-25). Revision 11 (2026-12-24: PL-26 `no_budget` also covers the company model budget, agents.md G-22). Revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
+Status: draft contract, revision 19 (2026-12-24, ZSB-69: PL-21, PL-22 and PL-29, a plan in force wins over a tester's grant; the page says PL-28's disclosures). Revision 18 (2026-12-24, ZSB-69: PL-29, a tester code is redeemed on the action path). Revision 17 (2026-12-24, ZSB-38: PL-8 lets a read-only tenant turn alerts off, `alert.device.remove`, approvals.md A-18). Revision 16 (2026-12-24, ZSB-27: PL-27 names the public sign-up of sign-up.md as the second place that marks a tenant; no limit changes). Revision 15 (2026-12-24: PL-8 lets a read-only tenant start an owner export, `tenant.export`, data-export.md EX-9). Revision 14 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant stop its agents and discard a held send, agents.md G-28). Revision 13 (2026-12-24, ZSB-69: Solo holds AI drafting; PL-28, who may get an AI draft after a sign-up, how many, who pays and when it ends; PL-29, tester codes, which PL-21 and PL-23 now name; PL-3 and PL-18 name PL-27's exception, and PL-22 names PL-29's). Revision 12 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant close its open agent tasks, agents.md G-25). Revision 11 (2026-12-24: PL-26 `no_budget` also covers the company model budget, agents.md G-22). Revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
 (2026-11-11: PL-21..PL-24, a plan an operator grants to one tenant, which wins over
 the provider subscription). Revision 4 (2026-11-10: PL-8 also lets a customer cancel their own booking, `booking.self_cancel`,
 booking-self-service.md BS-12). Revision 3 (2026-11-07: PL-15..PL-20, Shopify merchants pay through
@@ -118,8 +118,8 @@ subscription reconciles it.
 
 **PL-3. The plan record.** `plan_subscriptions` holds one row per Stripe subscription of a
 tenant, as Stripe last answered it: status, plan, interval, founding, extra connections, trial
-end, period end, `cancel_at_period_end`, start and end times, and `status_since` (when this
-status was first seen). `tenant_plans` holds one row per tenant that has had a checkout, a
+end, period end, `cancel_at_period_end` (also set for a `cancel_at` date that is not after the end of the trial or period),
+start and end times, and `status_since` (when this status was first seen). `tenant_plans` holds one row per tenant that has had a checkout, a
 subscription or a founding invite: the Stripe customer ID (unique), `founding_invite`, and what
 PL-10 derives from the subscriptions: the **effective** subscription and its fields, status
 (`none` while there is no recognised subscription), `trial_used`, `founding_started_at`,
@@ -507,8 +507,7 @@ required), `granted_at` and `granted_by` (1 to 80 characters, the operator's nam
 argument; for a tester code the note and the name are PL-29's). `granted_plan`, `grant_note`, `granted_at` and `granted_by` are all set or all null;
 `granted_until` is null when there is no grant. A grant is **active** when `granted_plan` is set and
 `granted_until` is null or after the injected clock (at the instant itself it has ended). While a grant is active, on every
-read of the plan record (a tester grant gives way to an entitled subscription once PL-29 is built; until then it follows
-this rule):
+read of the plan record (a tester's grant is the exception: it gives way to a plan in force, PL-29):
 - the limits in force are the granted plan's PL-1 limits, whatever the provider subscription says. The
   extra-connection add-on does not add to them (`extra_connections` belongs to the subscription);
 - the tenant is never read-only (PL-8): the plan gate and every other reader of `read_only_after`
@@ -528,9 +527,10 @@ and `readOnly` is false; `status`, `plan`, `interval`, `trialEnd`, `currentPerio
 and `readOnlyAfter` stay what the provider rows say. The schema keeps `grant` optional and the dashboard
 parse tolerates its absence. The API must not send it before the dashboard reads it (the response schema is
 strict), so the dashboard deploys first. The dashboard plan page shows "Included plan: <name>" and the end
-date when there is one, with no checkout prompts and no billing notice, while `grant` is present. PL-29 makes one
-exception, not built yet: during a tester grant the page keeps offering the paid plans, and `grant` is left out once a
-subscription bought meanwhile is entitled.
+date when there is one, with no checkout prompts and no billing notice, while `grant` is present. A tester's grant
+(PL-29) reads `source: "tester"`: the page then shows billing notices and keeps offering the paid plans, unless an unpaid
+plan is still open, and `grant` is left out while a plan bought meanwhile is in force. The first code may be sent only after a dashboard that knows this
+source is deployed.
 
 **PL-23. Who writes it.** Only the service role, through the PL-24 script, and the one database function that redeems a
 tester code (`redeem_tester_code`, PL-29). The runtime role (`authenticated`,
@@ -906,14 +906,13 @@ standing of PL-27 decides, at each run and again at each draft:
   the model-assisted sets of the plan gate (`MODEL_AGENT_KINDS` and `MODEL_ALWAYS` in `plan-gate.ts`), with a test that
   Free is refused, in the pull request that builds it. If it runs through `agent.kind.run.start`, that pull request also
   gates this action for its kind: `startsModelAgent` does not today, because every kind that uses it sends fixed text.
-- **What the app tells the owner** (not built, see Known limits): before Checkout, the length of the trial, the price, that
+- **What the app tells the owner** (the plan page): before Checkout, the length of the trial, the price, that
   the card is charged when the trial ends, and how to cancel; during the trial, the date, the amount and how to cancel;
   during a tester grant, its end date and that nothing is charged when it ends; on Free, that AI drafts need a plan.
 
-**PL-29. Tester codes** (revision 18: the table, the database function, the action and its route are built; the operator
-script, the page's field for a code, the erasing of expired codes' addresses and the rule that a plan bought during the
-grant wins are not). A tester code lets one invited
-person give their own new company the Solo plan for 14 days (`TESTER_GRANT` in `packages/contracts`), with no card and no operator step at redemption. The owner
+**PL-29. Tester codes** (built, except the operator script, the page's field for a code and the erasing of expired codes'
+addresses). A tester code lets one invited person give their own new company the
+Solo plan for 14 days (`TESTER_GRANT` in `packages/contracts`), with no card and no operator step at redemption. The owner
 of this product approves each batch before its codes exist. D-2 decides those points, the single use and the bound email.
 The rest of this rule is the builder's, for the owner to change; the two calls that change what a tester gets are marked.
 - **The code.** 16 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (80 random bits), shown in groups of four; case,
@@ -947,9 +946,9 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
   or granted tenant is refused and the code stays unused.
 - **A plan bought during the grant wins** (the builder's call, for the owner to change: PL-21 says that a grant wins, and no
   decision makes a tester grant different). Unlike an operator's grant, a tester grant counts only while the tenant
-  has no entitled subscription (`trialing`, `active`, `past_due`): from the first paid plan or trial on, that plan's
-  limits, notices and charge are the ones in force and shown, so a tester who picks Pro gets Pro. The plan page keeps
-  offering the paid plans during a tester grant. The migration adds what tells the two kinds of grant apart.
+  has no plan in force: `trialing`, `active`, or `past_due` inside its grace days. From the first paid plan or trial on,
+  that plan's limits, notices and charge are the ones in force and shown, so a tester who picks Pro gets Pro. A plan that
+  lapses before the grant's end leaves the rest of the grant.
 - **What it takes away.** Solo includes no automation token and Free includes one, so during the grant a new token is
   refused; one the tenant already has keeps working, as on a paid Solo plan.
 - **The grant.** PL-21's columns: `solo`, ending 14 times 24 hours after redemption. `granted_by` names the batch and
@@ -968,7 +967,7 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
   stored approval cannot run the action; a Pro trial started during the grant has Pro's limits; Free is refused a draft,
   allowed after redemption, refused after 14 days.
 
-## Known limits (revision 18)
+## Known limits (revision 19)
 
 - **An approved reply does not leave an empty wallet.** The delivery worker takes `DELIVERY_PRICE_EMAIL` from the prepaid
   wallet for every email (delivery.md D-5) and never looks at the plan's allowance. A fresh sign-up has an empty wallet, so
@@ -979,12 +978,11 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
   delivery.md D-5, booking.md and marketing-email.md M-7 charge every email. Nothing changes until the owner decides.
 - No tester code can be made yet: the operator script is not built. Until then an operator can give a tester the same 14
   days with the PL-24 script.
-- The plan page does not yet say all of PL-28's disclosures: how to cancel before Checkout; the amount and how to cancel
-  during the trial; that nothing is charged when a grant ends; that AI drafts need a plan, on Free. A trial that is
-  already cancelled still reads "Your card is charged then."
-- Every grant works as an operator's today: it wins over a subscription bought meanwhile, and the page hides Checkout and
-  the subscription's charge (PL-21, PL-22).
 - No email is sent before a trial converts.
+- A plan held because its price is unknown (PL-2) shows the price of the lowest paid plan until the lookup key is fixed; the
+  operator has the alert. While a tester's own plan is unpaid and in its grace days, the notice says that the business moves
+  to the free allowances, although the rest of the tester's grant comes first.
 - The end of a Stripe trial comes from Stripe's events (PL-10), not from a timer on `trial_end`: a lost event leaves the
   trial's drafts on until the next event for that subscription.
-- The Agents page still blames the daily budget when the plan is what holds no AI drafts.
+- On the Agents page, an agent whose budget is zero reads "AI drafts need a plan, and the agent's own daily limit must be
+  above zero": the status does not say which of the two it is.

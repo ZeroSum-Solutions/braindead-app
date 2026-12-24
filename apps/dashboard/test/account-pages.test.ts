@@ -75,7 +75,7 @@ describe("account pages: plan, settings, activity, and business profile form", (
       liveApi.getUsage, liveApi.getChecklist, liveApi.listConnections, typeof liveApi.getWallet,
     ]).toEqual([
       "Renews Friday, November 20", "Renews Saturday, November 21", "Ends Friday, November 20. Nothing more is charged.",
-      "Trial ends Saturday, November 21. Your card is charged then.", null, null,
+      "Trial ends Saturday, November 21. Your card is charged $99 a month from then, unless you cancel first under Billing.", null, null,
       { tone: "warn", text: expect.stringContaining("Update your card by Saturday, November 21") }, "danger",
       expect.stringContaining("the business moves to the free allowances"), true, false,
       "Your last payment failed, so the business now has the free allowances. Update your card to return to your plan.",
@@ -128,6 +128,33 @@ describe("account pages: plan, settings, activity, and business profile form", (
     has(sp, "Manage billing in Shopify");
     lacksRe(sp, /Choose Solo|Extra managed connections|Paying for a plan is not switched on here yet\./);
     has(unk, esc(SHOPIFY_ADMIN_HINT).replaceAll(">", "&gt;")); lacks(unk, "Manage billing in Shopify");
+  });
+
+  it("offers paid plans during a tester's grant and says what is charged, when and how to stop it (PL-28, PL-29)", () => {
+    const trial = (c: Partial<BillingPlan> = {}) => planDateLine(p({ status: "trialing", trialEnd: MIDNIGHT, ...c }), "UTC");
+    const founding = { month: 6900, year: 69000 }, catalog = base.catalog.map((o) => (o.plan === "studio" ? { ...o, foundingPrices: founding } : o));
+    expect([
+      trial({ extraConnections: 2 }), trial({ interval: "year" }), trial({ founding: true, catalog }), trial({ founding: true }), trial({ plan: null }),
+      trial({ interval: null }), trial({ billingProvider: "shopify" }), trial({ cancelAtPeriodEnd: true }),
+    ]).toEqual([
+      ...["$119 a month ", "$990 a year ", "$69 a month ", "$69 a month ", "", ""].map((c) =>
+        `Trial ends Saturday, November 21. Your card is charged ${c}from then, unless you cancel first under Billing.`),
+      "Trial ends Saturday, November 21. Shopify charges you from then, unless you cancel first under Billing.",
+      "Trial ends Saturday, November 21. Nothing is charged.",
+    ]);
+    const free = { freeTier: true, status: "none", plan: null, interval: null, trialAvailable: true, trialDays: 14 } as const;
+    const testing = p({ ...free, grant: { source: "tester", plan: "solo", grantedUntil: MIDNIGHT }, limits: { ...PLAN_CATALOG.solo.limits } });
+    const html = rp(testing);
+    has(html, "Included plan: Solo", "Nothing is charged. After that you have the free allowances.", "Choose a plan", "Choose Pro",
+      "Every plan starts with a 14-day free trial. When it ends your card is charged the price shown and any extra connections", "from the Billing card on this page.");
+    lacksRe(html, /AI-drafted replies need a plan|role="alert"/);
+    has(rp(p({ ...free, limits: { ...FREE_PLAN_LIMITS } })), "AI-drafted replies need a plan.");
+    has(rp(p({ freeTier: true, status: "past_due", paymentFailedAt: MIDNIGHT, readOnlyAfter: MIDNIGHT, limits: { ...FREE_PLAN_LIMITS } })),
+      "until your card is updated. AI-drafted replies need a plan.");
+    has(rp(p({ founding: true })), "$69");
+    const failed = rp({ ...testing, status: "past_due", plan: "pro", interval: "month", paymentFailedAt: MIDNIGHT, readOnlyAfter: MIDNIGHT, portalEnabled: true });
+    has(failed, "Your last payment failed. Update your card to return to your plan.", "Fix billing", "Included plan: Solo", "After that you have the free allowances.");
+    lacks(failed, "Choose Pro", "Nothing is charged");
   });
 
   it("renders settings/activity and validates business profile form (BP-2..BP-20, B05)", async () => {

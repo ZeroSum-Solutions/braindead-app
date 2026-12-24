@@ -155,13 +155,16 @@ export function createPlanEvents(deps: PlanEventDeps) {
     const prev = await one<SubscriptionRow>(tx,
       `SELECT ${SUB_COLS} FROM plan_subscriptions WHERE tenant_id=$1 AND provider='stripe' AND id=$2 FOR UPDATE`, [tenantId, subId]);
     const { plan, extra, periodEnd } = parseStripeItems(ans, prev);
-    const endedAt = unixSec(ans.ended_at);
+    const endedAt = unixSec(ans.ended_at), trialEnd = unixSec(ans.trial_end);
+    // Stripe says "no further charge" in one of two ways: the flag, or a date that is not after the end of this period.
+    const [cancelAt, end] = [unixSec(ans.cancel_at), status === "trialing" ? trialEnd ?? periodEnd : periodEnd];
+    const cancelAtPeriodEnd = ans.cancel_at_period_end === true || (cancelAt !== null && end !== null && cancelAt <= end);
     const statusSince = prev && prev.status === status ? prev.status_since
       : ENDED_SUB.has(status) ? (endedAt ?? unixSec(ans.canceled_at) ?? at) : at;
     await ensureTenantPlan(tx, tenantId, at);
     await upsertPlanSubscription(tx, {
       tenantId, provider: "stripe", id: subId, customerId, status, plan: plan.plan, interval: plan.interval, founding: plan.founding,
-      extra, trialEnd: unixSec(ans.trial_end), periodEnd, cancelAtPeriodEnd: ans.cancel_at_period_end === true,
+      extra, trialEnd, periodEnd, cancelAtPeriodEnd,
       startedAt: unixSec(ans.start_date) ?? unixSec(ans.created) ?? prev?.started_at ?? at, endedAt, statusSince, at,
     });
     if ((status === "active" || status === "trialing") && (prev?.status === "past_due" || prev?.status === "unpaid")) {

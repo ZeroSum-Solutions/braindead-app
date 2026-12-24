@@ -134,6 +134,9 @@ The migration `20261111100000_plan_grant.sql` must be applied first. Deploy the 
 before the API: a granted tenant's plan read carries a `grant` key that an older dashboard's
 strict schema rejects.
 
+The migration `20261224150000_tester_codes.sql` must be applied before an API or a worker of a later version: every action
+that a plan limits reads its column `tenant_plans.tester_code_id`. Then the dashboard, then the API and the workers.
+
 The company model budget (agents.md G-22) has the same order: apply its migration
 (`..._company_budget.sql`), then deploy the dashboard, then the API and the workers. A worker that runs before
 the migration cannot store the stop reason `company_budget`; an older dashboard rejects the

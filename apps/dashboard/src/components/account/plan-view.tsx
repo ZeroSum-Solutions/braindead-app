@@ -3,7 +3,7 @@
 import { Check, Minus, WarningCircle } from "@phosphor-icons/react";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
-import type { BillingPlan, HubPlan, PlanFeature, PlanFeatureOffReason, PlanInterval, PlanStatus } from "@zs/contracts";
+import { PLAN_CATALOG, type BillingPlan, type HubPlan, type PlanFeature, type PlanFeatureOffReason, type PlanInterval, type PlanStatus } from "@zs/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
@@ -46,8 +46,22 @@ const BILLING_BAR = "flex flex-col gap-3 rounded-md p-4 text-sm sm:flex-row sm:i
 const go = (url: string) => { window.location.assign(url); };
 const checkoutMessage = (error: unknown) => (error instanceof ApiError ? CHECKOUT_ERRORS[error.reason ?? ""] : undefined);
 
+/** A founding rate stays after its invitation is withdrawn, and then the offer no longer names it. */
+const heldPrices = (plan: BillingPlan, offer: BillingPlan["catalog"][number]) =>
+  (plan.founding ? offer.foundingPrices ?? PLAN_CATALOG[offer.plan].foundingPrices : null) ?? offer.prices;
+/** What the subscription charges each period, extra connections included; null for a price the catalog does not know. */
+export function chargeLine(plan: BillingPlan): string | null {
+  const offer = plan.catalog.find((o) => o.plan === plan.plan), { interval } = plan;
+  if (!offer || !interval || plan.billingProvider !== "stripe") return null;
+  return `${price(heldPrices(plan, offer)[interval] + plan.extraConnections * plan.extraConnectionPrice)} a ${interval}`;
+}
 export function planDateLine(plan: BillingPlan, zone: string): string | null {
-  if (plan.status === "trialing" && plan.trialEnd) return `Trial ends ${day(plan.trialEnd, zone)}. Your card is charged then.`;
+  if (plan.status === "trialing" && plan.trialEnd) {
+    const end = `Trial ends ${day(plan.trialEnd, zone)}.`, charge = chargeLine(plan);
+    if (plan.cancelAtPeriodEnd) return `${end} Nothing is charged.`;
+    const charged = plan.billingProvider === "shopify" ? "Shopify charges you" : `Your card is charged${charge ? ` ${charge}` : ""}`;
+    return `${end} ${charged} from then, unless you cancel first under Billing.`;
+  }
   if (!plan.currentPeriodEnd || !HOLDS_PLAN.has(plan.status)) return null;
   const end = day(plan.currentPeriodEnd, zone);
   return plan.cancelAtPeriodEnd ? `Ends ${end}. Nothing more is charged.` : `Renews ${end}`;
@@ -56,7 +70,10 @@ export function grantSummary(plan: BillingPlan, zone: string): { name: string; e
   const g = plan.grant;
   if (!g) return null;
   const name = plan.catalog.find((o) => o.plan === g.plan)?.name ?? g.plan;
-  return { name, endLine: g.grantedUntil ? `Included until ${day(g.grantedUntil, zone)}.` : null };
+  const until = g.grantedUntil ? `Included until ${day(g.grantedUntil, zone)}.` : null;
+  // A tester whose own plan is unpaid still owes for that one.
+  const free = plan.paymentFailedAt ? "" : " Nothing is charged.";
+  return { name, endLine: g.source === "tester" ? `${until ?? ""}${free} After that you have the free allowances.` : until };
 }
 export const onFreeFallback = (plan: BillingPlan, now = Date.now()) =>
   plan.freeTier === true && !plan.grant && plan.readOnlyAfter !== null && new Date(plan.readOnlyAfter).getTime() <= now;
@@ -70,7 +87,7 @@ export function billingNotice(plan: BillingPlan, zone: string, now = Date.now())
   };
   if (plan.paymentFailedAt && plan.readOnlyAfter) return {
     tone: "warn",
-    text: onFreeFallback(plan, now)
+    text: plan.grant ? "Your last payment failed. Update your card to return to your plan." : onFreeFallback(plan, now)
       ? "Your last payment failed, so the business now has the free allowances. Update your card to return to your plan."
       : `Your last payment failed. Update your card by ${day(plan.readOnlyAfter, zone)}, or ${after}.`,
   };
@@ -174,7 +191,8 @@ export function PlanView() {
     : returned === "shopify" ? !watching || (firstShape !== null && shape !== firstShape) : false;
   const shown = (f: readonly PlanFeature[] | undefined) => (planFeaturesFresh(plan) ? f : undefined);
   const granted = grantSummary(data, zone);
-  const notice = granted ? null : billingNotice(data, zone);
+  // A tester's grant hides neither the paid plans nor the trouble with one (PL-29); an operator's hides both (PL-22).
+  const tester = data.grant?.source === "tester", notice = granted && !tester ? null : billingNotice(data, zone);
   const [current, shopify, dateLine] = [
     data.plan ? data.catalog.find((o) => o.plan === data.plan) : undefined, data.billingProvider === "shopify", planDateLine(data, zone),
   ];
@@ -218,9 +236,9 @@ export function PlanView() {
               </>}
               head={<>
                 <PriceLine size="text-3xl" interval={data.interval}
-                  cents={(data.founding && current.foundingPrices ? current.foundingPrices : current.prices)[data.interval ?? "month"]} />
+                  cents={heldPrices(data, current)[data.interval ?? "month"]} />
                 {dateLine ? <p className="text-sm text-muted">{dateLine}</p> : null}
-                {onFreeFallback(data) ? <p className="text-sm text-muted">The free allowances apply until your card is updated.</p> : null}
+                {onFreeFallback(data) ? <p className="text-sm text-muted">The free allowances apply until your card is updated. AI-drafted replies need a plan.</p> : null}
               </>}
               limits={data.limits ?? current.limits} features={shown(data.limits ? data.features : current.features)}
               footer={data.extraConnections > 0 ? (
@@ -254,12 +272,13 @@ export function PlanView() {
               </div>
             </Card>
           </div>
-        ) : (
+        ) : null}
+        {(!granted || tester) && !(current && holds) ? (
           <section aria-labelledby="choose-title" className="space-y-3">
-            {data.freeTier && data.limits && !data.readOnly ? (
+            {data.freeTier && data.limits && !data.readOnly && !granted ? (
               <div className="tray">
                 <PlanCard id="free-title" title="Free allowances" badges={<Badge tone="success">Free</Badge>}
-                  head={<p className="mt-2 text-sm text-muted">What your business can use without a plan. Choose a plan for more.</p>}
+                  head={<p className="mt-2 text-sm text-muted">What your business can use without a plan. AI-drafted replies need a plan.</p>}
                   limits={data.limits} features={shown(data.features)} />
               </div>
             ) : null}
@@ -269,7 +288,8 @@ export function PlanView() {
             </div>
             {data.trialAvailable ? (
               <p className="text-sm text-muted">
-                Every plan starts with a {data.trialDays}-day free trial. Your card is charged when it ends.
+                Every plan starts with a {data.trialDays}-day free trial. When it ends your card is charged the price shown and any
+                extra connections, unless you cancel before then from the Billing card on this page.
               </p>
             ) : null}
             {shopify ? (
@@ -311,7 +331,7 @@ export function PlanView() {
               </label>
             ) : <p className="text-sm text-muted">Extra connections are sold with monthly plans.</p>}
           </section>
-        )}
+        ) : null}
       </div>
     </>
   );

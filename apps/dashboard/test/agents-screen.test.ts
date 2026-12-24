@@ -257,6 +257,8 @@ describe("agents & connections screens, copy, forms, and actor ID", () => {
     ]);
     const locked = fu({ canDraft: false, blockedBy: "cost_cap", companyBudget: { spentMicros: 0, capMicros: 0, warning: false } });
     expect([bs(locked), companyCostLine(locked)]).toEqual(["Your business is read-only until billing is fixed. Open Account, then Plan.", null]);
+    const noPlan = fu({ canDraft: false, blockedBy: "cost_cap", costCapMicros: 0, companyBudget: { spentMicros: 0, capMicros: 50_000, warning: false } });
+    expect(bs(noPlan)).toBe("It has no budget for the writing service, so it drafts nothing. AI drafts need a plan, and the agent's own daily limit must be above zero.");
     const shown = renderAgents(fu(budget(2_400_000, true)));
     expect([stripHtml(shown).includes("Your agents and website tasks together, last 24 hours: $2.40 of the company's daily limit of $3.00."), renderAgents(fu()).includes("company-cost")])
       .toEqual([true, false]);

@@ -8,7 +8,7 @@ export interface FakeSubscription {
   items: { object: "list"; data: Array<{ id: string; quantity: number; price: { id: string; lookup_key: string | null };
     current_period_end: number }> };
   start_date: number; created: number; trial_end: number | null; ended_at: number | null; canceled_at: number | null;
-  cancel_at_period_end: boolean;
+  cancel_at_period_end: boolean; cancel_at?: number | null;
 }
 export interface FakeStripePlans {
   readonly url: string; readonly received: readonly FakePlanRequest[]; readonly subscriptions: Map<string, FakeSubscription>;

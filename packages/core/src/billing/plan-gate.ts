@@ -20,8 +20,12 @@ export const lockTenantEmails = planLock("plan-email");
 /** agents.md G-22: one reservation at a time per company. Always acquired after the plan lock and before any settings row. */
 export const lockTenantModelBudget = planLock("model-budget");
 
-export interface PlanGrantColumns { readonly granted_plan: HubPlan | null; readonly granted_until: Date | null }
-export const GRANT_COLUMNS = "granted_plan, granted_until";
+export interface PlanGrantColumns {
+  readonly granted_plan: HubPlan | null; readonly granted_until: Date | null;
+  /** Set for a tester's grant (PL-29), null for an operator's. */
+  readonly tester_code_id: string | null;
+}
+export const GRANT_COLUMNS = "granted_plan, granted_until, tester_code_id";
 export interface PlanStandingRow extends PlanGrantColumns {
   readonly plan: HubPlan | null; readonly status: PlanStatus; readonly extra_connections: number;
   readonly read_only_after: Date | null; readonly free_tier: boolean;
@@ -35,10 +39,15 @@ export const activeGrant = (row: PlanGrantColumns | null | undefined, now: Date)
   row && row.granted_plan !== null && (row.granted_until === null || row.granted_until.getTime() > now.getTime())
     ? row.granted_plan : null;
 
-/** Priority: active grant > lapsed free_tier (never read-only) > entitled/non-free plan > free > comped. */
+/** Priority: active grant > lapsed free_tier (never read-only) > entitled/non-free plan > free > comped.
+ * A tester's grant is the exception (PL-29): a plan in force, bought meanwhile, wins over it. */
 export function planStanding(row: PlanStandingRow | null | undefined, now: Date): PlanStanding {
-  const granted = activeGrant(row, now);
-  if (granted) return { source: "grant", plan: granted, limits: { ...PLAN_CATALOG[granted].limits }, readOnly: false };
+  const granted = activeGrant(row, now), own = ownStanding(row, now);
+  if (!granted || (row!.tester_code_id !== null && own.source === "plan" && !own.readOnly)) return own;
+  return { source: "grant", plan: granted, limits: { ...PLAN_CATALOG[granted].limits }, readOnly: false };
+}
+/** The standing without any grant. */
+function ownStanding(row: PlanStandingRow | null | undefined, now: Date): PlanStanding {
   if (!row) return { source: "comped", plan: null, limits: null, readOnly: false };
   const lapsed = row.read_only_after !== null && row.read_only_after.getTime() <= now.getTime();
   if (lapsed && row.free_tier) return { source: "free", plan: null, limits: { ...FREE_PLAN_LIMITS }, readOnly: false };

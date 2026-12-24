@@ -168,7 +168,8 @@ const offerSchema = obj({
   plan: hubPlanSchema, name: z.string(), prices: pricesSchema, foundingPrices: pricesSchema.nullable(),
   limits: limitsSchema, features: z.array(planFeatureSchema).optional(),
 });
-export const planGrantSchema = obj({ source: z.literal("grant"), plan: hubPlanSchema, grantedUntil: z.iso.datetime().nullable() });
+/** `tester`: a tester code gave it (PL-29), so the plan page keeps offering the paid plans. */
+export const planGrantSchema = obj({ source: z.enum(["grant", "tester"]), plan: hubPlanSchema, grantedUntil: z.iso.datetime().nullable() });
 export const billingPlanSchema = obj({
   billingProvider: billingProviderSchema, status: planStatusSchema, plan: hubPlanSchema.nullable(),
   interval: planIntervalSchema.nullable(), founding: z.boolean(), foundingInvite: z.boolean(),
