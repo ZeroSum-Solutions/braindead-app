@@ -505,7 +505,8 @@ required), `granted_at` and `granted_by` (1 to 80 characters, the operator's nam
 argument; for a tester code the note and the name are PL-29's). `granted_plan`, `grant_note`, `granted_at` and `granted_by` are all set or all null;
 `granted_until` is null when there is no grant. A grant is **active** when `granted_plan` is set and
 `granted_until` is null or after the injected clock (at the instant itself it has ended). While a grant is active, on every
-read of the plan record:
+read of the plan record (a tester grant gives way to an entitled subscription once PL-29 is built; until then it follows
+this rule):
 - the limits in force are the granted plan's PL-1 limits, whatever the provider subscription says. The
   extra-connection add-on does not add to them (`extra_connections` belongs to the subscription);
 - the tenant is never read-only (PL-8): the plan gate and every other reader of `read_only_after`
@@ -525,7 +526,9 @@ and `readOnly` is false; `status`, `plan`, `interval`, `trialEnd`, `currentPerio
 and `readOnlyAfter` stay what the provider rows say. The schema keeps `grant` optional and the dashboard
 parse tolerates its absence. The API must not send it before the dashboard reads it (the response schema is
 strict), so the dashboard deploys first. The dashboard plan page shows "Included plan: <name>" and the end
-date when there is one, with no checkout prompts and no billing notice, while `grant` is present.
+date when there is one, with no checkout prompts and no billing notice, while `grant` is present. PL-29 makes one
+exception, not built yet: during a tester grant the page keeps offering the paid plans, and `grant` is left out once a
+subscription bought meanwhile is entitled.
 
 **PL-23. Who writes it.** Only the service role, through the PL-24 script, and the one database function that redeems a
 tester code (PL-29, not built yet). The runtime role (`authenticated`,
@@ -877,7 +880,8 @@ standing of PL-27 decides, at each run and again at each draft:
   call never touches the wallet (S-1). Sending the approved reply is separate: it is a priced message, so the tenant's
   prepaid wallet pays for it (delivery.md D-5), and an email counts in the plan's emails (PL-1) as well. This rule
   does not change that (Known limits below).
-- **When it ends**, at the instant itself, for a tenant that signed itself up:
+- **When it ends**, for a tenant that signed itself up. A grant and the 7 grace days end at the instant itself; a trial or a
+  subscription ends when the hub has read the provider's event for it (PL-10), normally seconds later:
   - a trial cancelled before it converts keeps its drafts until the trial's end, then the tenant is on Free;
   - a trial or renewal whose charge fails keeps them for the 7 grace days (PL-10), then the tenant is on Free;
   - a subscription that ends or is paused: Free at once;
@@ -895,7 +899,8 @@ standing of PL-27 decides, at each run and again at each draft:
   templated kind sends fixed text and calls no model.
 - **A new way to draft joins this gate.** A kind, seat or task in which a model writes to a customer adds its actions to
   the model-assisted sets of the plan gate (`MODEL_AGENT_KINDS` and `MODEL_ALWAYS` in `plan-gate.ts`), with a test that
-  Free is refused, in the pull request that builds it.
+  Free is refused, in the pull request that builds it. If it runs through `agent.kind.run.start`, that pull request also
+  gates this action for its kind: `startsModelAgent` does not today, because every kind that uses it sends fixed text.
 - **What the app tells the owner** (not built, see Known limits): before Checkout, the length of the trial, the price, that
   the card is charged when the trial ends, and how to cancel; during the trial, the date, the amount and how to cancel;
   during a tester grant, its end date and that nothing is charged when it ends; on Free, that AI drafts need a plan.
@@ -919,7 +924,10 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
 - **One database function does the write**, and it trusts nothing the caller says about the code. It checks for itself that
   the caller is an owner of the tenant, that the owner's verified email is exactly the bound one, that the code is open
   and not expired, that this tenant never redeemed one, and that the tenant is Free (below). It sets the plan
-  and the 14 days itself and takes neither a plan nor an end date.
+  and the 14 days itself and takes neither a plan nor an end date. The verified email is `email` on the caller's own owner
+  row in `tenant_members`, and only when that row has a `user_id`: only the service role can write `user_id`, and it does so
+  from a real login. The function does not read `auth.users`, which it may not be allowed to on the hosted project. It
+  takes the time from the caller, as `record_action_and_event` does, so the injected clock decides expiry and the end.
 - **Who can redeem.** Only a tenant whose standing is Free and that has no Checkout open (PL-4). A comped, paying, trialing
   or granted tenant is refused and the code stays unused.
 - **A plan bought during the grant wins** (the builder's call, for the owner to change: PL-21 says that a grant wins, and no
