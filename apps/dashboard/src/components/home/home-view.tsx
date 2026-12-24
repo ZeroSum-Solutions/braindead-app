@@ -24,6 +24,7 @@ import {
   appointmentsPhrase, formatWeekChange, groupByDay, needsLine, needsModel, nextCutoff, nextTitle,
   readStatus, resourceTone, useNowMinute, WALLET_CAPTION, walletAmount, weekStripDays, weekStripQuery,
 } from "./home-model";
+import { BriefingCard, useHomeBriefing } from "./briefing-card";
 import { ReconnectNotice } from "./reconnect-notice";
 import { SetupLine } from "./setup-line";
 
@@ -485,7 +486,7 @@ function WeekDays({ now, zone, className }: { now: number; zone: string; classNa
 
 export function HomeView() {
   const [reports, billing, needs] = [useCan(READ_RESULTS), useCan(READ_BILLING), useNeeds()];
-  const { clock: now, zone, count, state, retry } = needs;
+  const { clock: now, zone, count, state, retry } = needs, home = useHomeBriefing();
   return (
     <>
       <header className="mb-5 grid items-end gap-6 lg:mb-8 lg:grid-cols-[1fr_minmax(0,520px)] lg:gap-8 lg:pt-2">
@@ -502,8 +503,9 @@ export function HomeView() {
         </div>
         <WeekStrip now={now} className="hidden lg:grid" />
       </header>
-      <SetupLine /><ReconnectNotice />
+      {home.briefing.data?.setup ? null : <SetupLine />}<ReconnectNotice />
       <div className="grid grid-cols-1 items-start gap-3 lg:grid-flow-dense lg:grid-cols-12 lg:gap-4">
+        <BriefingCard home={home} className="lg:col-span-12" />
         <NeedsYou needs={needs} className="lg:col-span-7" /><WeekStrip now={needs.clock} className="lg:hidden" />
         <NextAppointments needs={needs} className="lg:col-span-5 lg:self-stretch" />
         {reports ? <ResultsSection /> : null}

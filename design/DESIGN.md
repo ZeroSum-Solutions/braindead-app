@@ -142,7 +142,7 @@ they change.
 One content column up to 1360px. On wide screens the header holds the brand, the ink
 navigation pill in the centre, and New and the account menu on the right. On phones a
 floating ink dock with six labelled tabs sits 16px above the bottom edge. Touch targets are at
-least 44px. Home opens with a Needs you row, then the three week results: leads and bookings
+least 44px. Home opens with the briefing, then a Needs you row, then the three week results: leads and bookings
 stack beside the taller revenue tile on a wide screen and sit side by side on a phone.
 
 ## Elevation & Depth
@@ -179,7 +179,10 @@ indicator.
 - **KPI tile** (21st.dev KPI Tile, MIT): value with a rolling number and a change chip. Home
   has only two points per number, so it turns the sparkline off and shows two bars (this week
   in cobalt, the same time last week in grey) instead.
-- **Needs you** (Home): three linked cards first on every screen: waiting conversations, the
+- **Briefing** (Home): one card under the page title, above the fold on a phone even with all seven
+  lines. Each line is one bold sentence and one link; no icons and no colour, so it reads as text.
+  Read aloud sits in the tray header and shows only where the browser has a voice.
+- **Needs you** (Home): three linked cards under the briefing on every screen: waiting conversations, the
   next appointment, and connections that need action.
 - **Card** (Cult UI Minimal Card, MIT): hairline card with a small lift on hover (`card-live`).
 - **Avatar** (Cult UI Collab Avatar, MIT): initials on a tinted pop colour picked from the

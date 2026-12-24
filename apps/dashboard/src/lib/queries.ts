@@ -32,6 +32,7 @@ export const keys = {
   contactEnrichment: (id: string) => ["crm", "contact", id, "enrichment"] as const,
   enrichmentProposals: ["crm", "enrichment", "proposals"] as const,
   dealsAll: ["crm", "deals"] as const, deals: (query: DealListQuery = {}) => ["crm", "deals", query] as const,
+  briefing: (zone: string) => ["home", "briefing", zone] as const,
   resultsAll: ["home", "results"] as const, results: (query: HomeResultsQuery) => ["home", "results", query] as const,
   actions: ["actions", "list"] as const, action: (id: string) => ["actions", "detail", id] as const,
   approvals: ["approvals", "list"] as const, approvalCount: ["approvals", "count"] as const,
@@ -177,6 +178,9 @@ export const useDeals = (query: DealListQuery = {}, options: { enabled?: boolean
 );
 export const useResults = optQ((k, q: HomeResultsQuery | null) => (q ? k.results(q) : [...k.resultsAll, "idle"]),
   (a, q, s) => a.getResults(q, { signal: s }), { placeholderData: keepPreviousData });
+/** Fresh on every visit and return. It never polls: H-10 starts the next window at a briefing that somebody saw. */
+export const useBriefing = optQ((k, zone: string | null) => k.briefing(zone ?? "none"),
+  (a, zone, s) => a.getBriefing(zone, { signal: s }), { staleTime: 0, refetchOnWindowFocus: true });
 export const useWallet = gateQ("wallet", (a, s) => a.getWallet({ signal: s }),
   { refetchInterval: WALLET_POLL_MS, refetchOnWindowFocus: true });
 export const useActionLog = (allowed: boolean) => useCursorQuery<ActionLogEntry>(

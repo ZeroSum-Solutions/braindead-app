@@ -1,6 +1,6 @@
 # M3c: Inbox v1 and Home
 
-Status: contract for M3c (2026-10-20), revision 8 (2026-12-24). Code follows this file; a change to a
+Status: contract for M3c (2026-10-20), revision 9 (2026-12-24). Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Revision 2 sends replies through M3b's
 approval records (`approvals.md`): I-5..I-8, H-6 and H-8 changed, and `inbox.approve` gave way
 to M3b's `approve`. Revision 3 (hub review): I-4 keeps each step's record through later steps,
@@ -13,7 +13,7 @@ and I-8 its summary; member sessions only. Slice 3 extends these rules to custom
 The I-6 notes of 2026-11-22 (ZSB-41) follow `approvals.md` A-16 and `delivery.md`
 revision 6: the proposal and the send event bind the customer's address. Revision 6 (ZSB-73): I-3, I-5 and I-6 name
 the order reply (`connections.md` C-33). Revision 7 (ZSB-73): I-4 names its erasure (C-34).
-Revision 8 (ZSB-35): H-9 to H-13, the briefing on Home.
+Revision 8 (ZSB-35): H-9 to H-13, the briefing on Home. Revision 9 (ZSB-35): H-14, how Home shows it and reads it aloud.
 
 Scope: the owner's Inbox (one thread per customer, built from what people send through the
 website forms and the bookings they make, plus the business's replies) and Home (leads,
@@ -291,3 +291,13 @@ under `zs_runtime`: every figure against its own count of the rows, a text with 
 refused, the edges of each window, a day with a clock change, two opens at once, staff, another
 tenant, a removed member and each setup step. Known limit: a record whose transaction is still open
 when a briefing is read can be missing from that briefing and from the next one.
+
+**H-14. On the screen.** Home shows the briefing first, and at 390x844 the whole card is above the
+fold with every line there is. Each line is a link to its `target`. Under the lines it says since when
+new leads and agent work count. A setup step takes the place of the older "not set up yet" line, so
+Home says it once. "Read aloud" speaks the same text with the browser's own speech output. Some browsers
+use an online voice of their own; the text holds figures and no names. A browser without a voice shows no button. It stops when
+asked and when the page is left. The screen reads the briefing on each visit and when the person comes
+back to the window, and never on a timer: the open action (H-10) is sent once for a briefing, and only
+while the page is visible, so a screen nobody looks at does not start a new one. A failed read shows an
+error and a retry, not old figures. A refused or lost open action changes nothing on the screen.
