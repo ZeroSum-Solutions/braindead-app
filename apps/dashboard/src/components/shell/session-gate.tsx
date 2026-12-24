@@ -42,6 +42,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
     ) : <ErrorNote error={null} message="We could not check who is signed in. Try again in a moment." retry={retry} />;
   }
   if (session.status === "signing_out") return <SigningOut failed={session.failed} />;
+  if (session.status === "switched") return <SwitchedTab {...session} />;
   const copy = COPY[session.reason];
   const href = mode === "live" ? `/sign-in${pathname && pathname !== "/" ? `?next=${encodeURIComponent(pathname)}` : ""}` : "/";
   return (
@@ -51,6 +52,16 @@ export function SessionGate({ children }: { children: ReactNode }) {
     </GateScreen>
   );
 }
+
+/** The link loads the page anew, so nothing of the earlier session is left, not even an address with its record IDs. */
+export const SwitchedTab = ({ businessName, email }: { businessName?: string; email?: string }) => (
+  <GateScreen id="switched-title" testId="switched" title="This tab has stopped">
+    <p role="alert" className="mt-2 text-sm [overflow-wrap:anywhere] text-muted">
+      {`Another tab signed in${businessName ? ` to ${businessName}` : ""}${email ? ` as ${email}` : ""}. Nothing from the earlier session is kept here.`}
+    </p>
+    <a href="/" className={cn(buttonVariants(), "mt-6")}>Continue with the new sign-in</a>
+  </GateScreen>
+);
 
 function SigningOut({ failed }: { failed: boolean }) {
   const [{ signOut }, pending] = [useSession(), !failed];

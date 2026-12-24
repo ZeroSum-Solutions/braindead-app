@@ -224,7 +224,10 @@ API's `/v1/me` for the signed-in person (401 `signed_out` with no session, `expi
 browser sent the old pilot cookie; 403 `no_access` when the person is not a member). The shell, the account menu (with the real role), Home and Settings name the business and person from it; members have no display name yet, so Home greets without one. `/sign-in` comes before any session and names no business. Every query key starts with that `tenantId`, and queries wait for it
 (`useKeys()` in `src/lib/queries.ts`, `src/lib/session.tsx`). Any 401 or "Sign out"
 clears the query cache and shows the signed-out screen (in live mode, "Sign out" only once
-`/api/sign-out` answers 2xx; until then a "Signing out" screen says so and offers Try again). API reads use `cache: "no-store"`.
+`/api/sign-out` answers 2xx; until then a "Signing out" screen says so and offers Try again). All tabs share the cookies, so
+when another tab signs in as someone else, this one stops: it drops what it holds and shows "This tab has stopped" with a link
+to the new sign-in. A tab looks when another one opens (`BroadcastChannel`) and each time the person comes back to it
+(`watchSession` in `src/lib/session.tsx`). API reads use `cache: "no-store"`.
 
 Writes: the client never makes up an `Idempotency-Key`; every write method requires one
 and throws without it. Every write path (booking, contact, deal move) gets it from

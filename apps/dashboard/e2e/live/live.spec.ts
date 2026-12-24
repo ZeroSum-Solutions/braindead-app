@@ -9,7 +9,7 @@ import {
   tid, viewportShot,
 } from "../helpers";
 import { LIVE } from "./env";
-import { expect, lastSignInLink, ownerEmail, signInRequest, test } from "./fixtures";
+import { expect, lastSignInLink, ownerEmail, signInRequest, signInThroughPage, STAFF_EMAIL, test } from "./fixtures";
 import {
   apiError, bearer, clickSignOut, errCode, findDeal, hasAuthCookie, LIVE_PREFIX, pipeAlert, postAsOther, requestSignInLink, waitDeals,
 } from "./helpers";
@@ -355,6 +355,41 @@ test("shows a signed-out screen, not Try again, when the API answers 401", async
   await page.goto("/customers");
   await expect(h1(page, "Your session ended")).toBeVisible();
   await expectGone(btn(page, "Try again"), lnk(page, /Maren Ashby/));
+});
+
+test("a tab stops when another tab signs in as someone else, and goes on only as the new person", async ({ page, context }, info) => {
+  await page.goto("/customers");
+  await expect(lnk(page, /Maren Ashby/)).toBeVisible();
+  const other = await context.newPage();
+  await signInThroughPage(other, "/", STAFF_EMAIL);
+  // Nobody touches the first tab.
+  await expect(h1(page, "This tab has stopped")).toBeVisible();
+  await expectAlert(page.getByRole("main"), `as ${STAFF_EMAIL}. Nothing from the earlier session is kept here.`, true);
+  await expectGone(lnk(page, /Maren Ashby/));
+  await shot(page, "25-stopped-tab", info.project.name, LIVE_PREFIX);
+  expect(await seriousAxe(page)).toEqual([]);
+  await clickLnk(page, "Continue with the new sign-in");
+  await expect(h1(page, "This week")).toBeVisible();
+  await expect(h1(other, "This week")).toBeVisible();
+});
+
+test("a tab that comes back looks who is signed in, and only another company or person stops it", async ({ page }) => {
+  await page.goto("/customers");
+  await expect(lnk(page, /Maren Ashby/)).toBeVisible();
+  const session = `${LIVE.webUrl}/api/session`, mine = await (await page.request.get(session)).json() as Record<string, unknown>;
+  const comeBack = async () => {
+    const looked = page.waitForResponse(session);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await looked;
+  };
+  for (const answer of [{ json: mine }, { status: 502, json: { error: "unavailable" } }]) {
+    await page.route(session, (r) => r.fulfill(answer)); await comeBack(); await page.unroute(session);
+    await expect(lnk(page, /Maren Ashby/)).toBeVisible();
+  }
+  await page.route(session, (r) => r.fulfill({ json: { ...mine, tenantId: randomUUID(), businessName: "Second Company" } }));
+  await comeBack();
+  await expect(h1(page, "This tab has stopped")).toBeVisible();
+  await expectAlert(page.getByRole("main"), "Another tab signed in to Second Company", true);
 });
 
 test("pages a long customer list, searches all of it, and opens a customer it has not loaded", async ({ page }) => {

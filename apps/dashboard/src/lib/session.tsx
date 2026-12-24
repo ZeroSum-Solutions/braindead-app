@@ -15,6 +15,8 @@ export type Session =
   | { status: "signed_in"; tenantId: string; userId: string; role: "owner" | "staff"; businessName?: string; email?: string }
   | { status: "signed_out"; reason: SignedOutReason }
   | { status: "signing_out"; failed: boolean }
+  /** Another tab signed in as someone else, so this one has stopped. */
+  | { status: "switched"; businessName?: string; email?: string }
   | { status: "unavailable"; misconfigured?: boolean };
 
 interface SessionValue {
@@ -54,7 +56,7 @@ export async function requestSignOut(fetchImpl: typeof fetch = fetch): Promise<b
     return (await fetchImpl("/api/sign-out", { method: "POST", credentials: "same-origin", cache: "no-store" })).ok;
   } catch { return false; }
 }
-const isEnded = (s: Session) => s.status === "signed_out" || s.status === "signing_out";
+const isEnded = (s: Session) => s.status === "signed_out" || s.status === "signing_out" || s.status === "switched";
 const readErrorCode = async (r: Response) => ((await r.json().catch(() => null)) as { error?: unknown } | null)?.error;
 
 async function fetchSession(): Promise<Session> {
@@ -65,6 +67,43 @@ async function fetchSession(): Promise<Session> {
     if (r.status === 503) return { status: "unavailable", misconfigured: (await readErrorCode(r)) === "misconfigured" };
     return r.ok ? sessionFromBody(await r.json()) : { status: "unavailable" };
   } catch { return { status: "unavailable" }; }
+}
+
+interface Member { tenantId: string; userId: string }
+/** What a new look at the session means for a tab opened as `mine`: null when nothing changed or nobody can say. */
+export function sessionChange(mine: Member, now: Session): Session | null {
+  if (now.status === "signed_out") return now;
+  if (now.status !== "signed_in" || (now.tenantId === mine.tenantId && now.userId === mine.userId)) return null;
+  const { businessName, email } = now;
+  return { status: "switched", ...(businessName === undefined ? {} : { businessName }), ...(email === undefined ? {} : { email }) };
+}
+/** All tabs share the session cookies, so a sign-in in one changes whose data the others get. A tab that opens tells the
+ *  others, and each one looks again then and whenever the person comes back to it. Stops at the first change. */
+export function watchSession(mine: Member, onChange: (next: Session) => void, env: {
+  read: () => Promise<Session>; view: EventTarget; page: EventTarget & { visibilityState: string }; channel: BroadcastChannel | null;
+}): () => void {
+  let [live, busy, again] = [true, false, false];
+  const look = async () => {
+    again = true; // A look that is under way may have read the cookies before they changed.
+    if (busy) return;
+    busy = true;
+    while (live && again) {
+      again = false;
+      const change = sessionChange(mine, await env.read());
+      if (live && change) { stop(); onChange(change); }
+    }
+    busy = false;
+  };
+  const onLook = () => void look(), onVisible = () => { if (env.page.visibilityState === "visible") onLook(); };
+  const stop = () => {
+    live = false;
+    for (const type of ["focus", "pageshow"]) env.view.removeEventListener(type, onLook);
+    env.page.removeEventListener("visibilitychange", onVisible); env.channel?.close();
+  };
+  for (const type of ["focus", "pageshow"]) env.view.addEventListener(type, onLook);
+  env.page.addEventListener("visibilitychange", onVisible);
+  env.channel?.addEventListener("message", onLook); env.channel?.postMessage("opened");
+  return stop;
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
@@ -82,6 +121,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void fetchSession().then((next) => { if (live) setSession((c) => (isEnded(c) ? c : next)); });
     return () => { live = false; };
   }, [mode, attempt]);
+  const [tenantId, userId] = session.status === "signed_in" ? [session.tenantId, session.userId] : [null, null];
+  useEffect(() => {
+    if (mode === "demo" || tenantId === null || userId === null) return;
+    return watchSession({ tenantId, userId }, (next) => setSession((c) => (c.status === "signed_in" ? next : c)), {
+      read: fetchSession, view: window, page: document, channel: typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("zs-session"),
+    });
+  }, [mode, tenantId, userId]);
   const signOut = useCallback((reason: "expired" | "signed_out") => {
     // Never override an in-flight manual sign-out waiting for server confirmation.
     if (mode === "demo" || reason === "expired") { setSession((c) => (isEnded(c) ? c : { status: "signed_out", reason })); return; }
