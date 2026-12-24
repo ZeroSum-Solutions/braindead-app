@@ -7,6 +7,7 @@ import {
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { sendHold } from "../agents/stop.js";
+import { planCoversEmail } from "../billing/plan-gate.js";
 import { readClock } from "../booking/slots.js";
 import { pgErrCode, qFirst, qHit, safeReport, trimEndChar } from "../common.js";
 import { captureReservation, heldReservation, releaseReservation, reserveFunds } from "../wallet/index.js";
@@ -54,7 +55,7 @@ export type StepResult =
 
 interface StoredRequest { subject: string | null; text: string; headers: Record<string, string> }
 interface DeliveryRow {
-  tenant_id: string; id: string; message_id: string; channel: DeliveryChannel; purpose: DeliveryPurpose;
+  tenant_id: string; id: string; outbox_id: string; message_id: string; channel: DeliveryChannel; purpose: DeliveryPurpose;
   contact_id: string; action_id: string; subject: string | null; body: string; outcome_unknown: boolean;
   attempts: number; first_attempt_at: Date | null; idempotency_key: string; recipient_address: string | null;
   bound_address: string | null; provider: string | null; request: StoredRequest | null; step_errors: number;
@@ -67,7 +68,7 @@ type LookupPlan = {
 type Plan = { readonly kind: "done"; readonly result: StepResult }
   | { readonly kind: "send"; readonly attempt: number; readonly request: ProviderSendRequest } | LookupPlan;
 
-const ROW_COLS = `tenant_id, id, message_id, channel, purpose, contact_id, action_id, subject, body, outcome_unknown,
+const ROW_COLS = `tenant_id, id, outbox_id, message_id, channel, purpose, contact_id, action_id, subject, body, outcome_unknown,
   attempts, first_attempt_at, idempotency_key, recipient_address, bound_address, provider, request, step_errors`;
 const TABLE = "message_deliveries" as const;
 /** D-12: a held message waits for the owner; one with an unknown outcome is still looked up. */
@@ -271,7 +272,8 @@ export function createDeliveryWorker(deps: DeliveryWorkerDeps) {
         tenantId: row.tenant_id, deliveryId: row.id,
       };
       if (!row.outcome_unknown && !(await heldReservation(tx, row.tenant_id, row.id))) {
-        const ok = await reserveFunds(tx, {
+        const included = row.channel === "email" && await planCoversEmail(tx, row.tenant_id, row.outbox_id, at);
+        const ok = included || await reserveFunds(tx, {
           tenantId: row.tenant_id, deliveryId: row.id, reservationId: deps.generateId(),
           amount: deliveryPrice(config.pricing, row.channel, request.text), currency: config.pricing.currency, now: at,
         });

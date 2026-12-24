@@ -159,3 +159,15 @@ export async function emailAllowanceGate(
   const used = await emailsQueued(tx, tid, now);
   if (used >= limits.emailsPerMonth) throw limitRefusal("emailsPerMonth", limits.emailsPerMonth, used);
 }
+/** delivery.md D-5: whether the plan in force pays for this queued email, by its own place in the 30-day count above. */
+export async function planCoversEmail(tx: Transaction, tid: string, outboxId: string, now: Date): Promise<boolean> {
+  const row = await readPlanRow(tx, tid), s = planStanding(row, now);
+  if (!row || !s.limits || s.readOnly) return false;
+  if (s.source === "plan" && !(ENTITLED_PLAN_STATUSES as readonly string[]).includes(row.status)) return false;
+  const place = await one<{ before: number }>(tx, `SELECT (SELECT count(*)::int FROM outbox o WHERE o.tenant_id=own.tenant_id
+      AND o.event_type=$3 AND o.payload->>'channel'='email' AND o.created_at > own.created_at - make_interval(secs => $4)
+      AND (o.created_at, o.seq) < (own.created_at, own.seq)) AS before
+    FROM outbox own WHERE own.tenant_id=$1 AND own.id=$2`,
+  [tid, outboxId, MESSAGE_SEND_REQUESTED, EMAIL_ALLOWANCE_WINDOW_DAYS * DAY_MS / 1000]);
+  return place !== undefined && place.before < s.limits.emailsPerMonth;
+}

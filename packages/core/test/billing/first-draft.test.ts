@@ -1,8 +1,8 @@
-// The first AI draft of a fresh sign-up, end to end (plans.md PL-28): refused on Free, drafted on a trial and a tester grant.
+// The first AI draft of a fresh sign-up, end to end (plans.md PL-28): refused on Free, drafted on a trial and a tester grant, sent.
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { TESTER_GRANT } from "@zs/contracts";
-import { createFakeFollowUpModel, dueFollowUpTenants, markSelfSignup, setPlanGrant } from "../../src/index.js";
-import { DAY, openFollowUpWorld, uid } from "../edge-helpers.js";
+import { createFakeFollowUpModel, createFakeProvider, dueFollowUpTenants, markSelfSignup, setPlanGrant } from "../../src/index.js";
+import { DAY, mkDeliveryWorker, openFollowUpWorld, uid } from "../edge-helpers.js";
 
 let w: Awaited<ReturnType<typeof openFollowUpWorld>>;
 const now = () => w.clk.clock.now();
@@ -36,12 +36,19 @@ const expectOneDraft = async () => {
   expect([run.status, run.drafted, model.prompts.length]).toEqual(["completed", 1, 1]);
   return d!;
 };
+/** The owner approves the draft and the worker sends it, though nobody ever put money in the wallet (delivery.md D-5). */
+const expectSent = async (replyId: string) => {
+  expect((await w.o().approveReply(replyId, {}, uid())).result).toMatchObject({ status: "approved" });
+  const provider = createFakeProvider({ clock: w.clk.clock });
+  expect(await mkDeliveryWorker(w.service, provider, w.clk.clock, "first-draft").runOnce()).toMatchObject({ claimed: 1, results: [{ outcome: "sent" }] });
+  expect([provider.delivered.length, await w.cnt("wallets", "tenant_id=$1", [w.a]), await w.cnt("wallet_reservations", "tenant_id=$1", [w.a])]).toEqual([1, 0, 0]);
+};
 
 it("refuses Free, drafts on a Solo trial, and refuses again once the trial has ended without a subscription", async () => {
   await w.inquiry("Mara Quill"); w.clk.add(25 * 3_600_000);
   await expectRefused();
   await setPlan("plan='solo', plan_interval='month', status='trialing', trial_end=$2", [new Date(now().getTime() + 14 * DAY)]);
-  await expectOneDraft();
+  await expectSent((await expectOneDraft()).replyId!);
   await w.inquiry("Ione Drew"); w.clk.add(14 * DAY);
   await setPlan("status='canceled', read_only_after=$2", [now()]);
   await expectRefused();
@@ -58,5 +65,5 @@ it("drafts on a tester's 14-day Solo grant without a subscription, and refuses o
   w.clk.now = until.getTime(); await w.inquiry("Sol Vance"); w.clk.add(25 * 3_600_000);
   await expectRefused();
   // A draft made while the grant held is still the owner's to approve and send; sending it calls no model.
-  expect((await w.o().approveReply(late.replyId!, {}, uid())).result).toMatchObject({ status: "approved" });
+  await expectSent(late.replyId!);
 });

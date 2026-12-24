@@ -1,6 +1,6 @@
 # Booking self-service: the customer's own link
 
-Status: revision 3 (2026-11-10, first-client week). Code follows this file; a change to a numbered
+Status: revision 3 (2026-11-10, first-client week); BS-3 names the plan's monthly emails since 2026-12-24. Code follows this file; a change to a numbered
 rule needs a new revision of this file first.
 
 Revision 3 (demo polish): BS-10 shows times in the booking's zone, named in words, as the booker does
@@ -76,9 +76,9 @@ A failure of this action never fails the visitor's booking: the public request s
 action gets at most 3 seconds and always leaves 1.5 seconds of the request deadline to answer; when less
 is left it is skipped, and a late one is abandoned (it may still finish on its own). The cost of the
 second transaction is that a crash or a skip between the two loses the email for that attempt; the
-booker page does not retry after a 201, so the owner can only re-send by hand in revision 2. A confirmation is an ordinary charged
-message: an empty wallet or a suppressed address drops it later (D-6), and `queued` means handed to
-delivery.
+booker page does not retry after a 201, so the owner can only re-send by hand in revision 2. A confirmation is an ordinary
+message: a suppressed address, or an empty wallet once the plan's monthly emails are used (`delivery.md` D-5), drops it
+later, and `queued` means handed to delivery.
 
 **BS-4. View.** `GET /public/v1/manage/:token` returns `{ state, businessName, serviceName,
 startsAt, endsAt, timeZone, slotLengthMinutes, canChange, movedTo }`:
