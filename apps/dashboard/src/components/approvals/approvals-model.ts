@@ -45,18 +45,28 @@ export const payloadRows = (payload: JsonValue): [name: string, text: string][] 
   payload !== null && typeof payload === "object" && !Array.isArray(payload)
     ? Object.entries(payload).map(([name, value]) => [name, asText(value)]) : [["value", asText(payload)]];
 
-/** A failed decision keeps its card, in its place, until it is tried again or dismissed. */
-export function queueRows(items: readonly ApprovalView[], failures: Failures): QueueRow[] {
-  const here = new Set(items.map((a) => a.id));
-  return [
-    ...items.map((approval) => ({ approval, failure: failures.get(approval.id) ?? null,
-      gone: failures.get(approval.id)?.lateReject === true })),
-    ...[...failures.values()].filter((f) => !here.has(f.approval.id)).map((failure) => ({ approval: failure.approval, failure, gone: true })),
-  ].sort((a, b) => b.approval.requestedAt.localeCompare(a.approval.requestedAt));
-}
 const CLOSED: ReadonlySet<string> = new Set(["destination_changed", "approval_not_pending", "approval_expired", "not_draft"]);
 /** An action that was approved and then failed runs again when the same owner approves again (A-7). */
 export const canRetry = ({ error }: Failure) => !(isApiError(error, "conflict") && error.reason !== null && CLOSED.has(error.reason));
+/** A failed decision keeps its card, in its place, until it is tried again or dismissed. `more`: the server has older ones that are
+ *  not loaded, so a card older than the last one loaded may still wait. An answer that closed the approval counts before the list. */
+export function queueRows(items: readonly ApprovalView[], failures: Failures, more = false): QueueRow[] {
+  const here = new Set(items.map((a) => a.id)), last = more ? items.at(-1)?.requestedAt : undefined;
+  const older = (a: ApprovalView) => last !== undefined && a.requestedAt <= last;
+  // Only the run asks for an address, so `no_email` says that the approval was recorded.
+  const closed = (f: Failure | undefined) => f !== undefined
+    && (f.lateReject === true || !canRetry(f) || (isApiError(f.error, "conflict") && f.error.reason === "no_email"));
+  return [
+    ...items.map((approval) => ({ approval, failure: failures.get(approval.id) ?? null, gone: closed(failures.get(approval.id)) })),
+    ...[...failures.values()].filter((f) => !here.has(f.approval.id))
+      .map((failure) => ({ approval: failure.approval, failure, gone: closed(failure) || !older(failure.approval) })),
+  ].sort((a, b) => b.approval.requestedAt.localeCompare(a.approval.requestedAt));
+}
+/** The card itself, then the ones after it, then the ones before it: where the focus goes once a decision is made. */
+export const focusOrder = (rows: readonly QueueRow[], id: string): string[] => {
+  const ids = rows.map((r) => r.approval.id), at = Math.max(ids.indexOf(id), 0);
+  return [...ids.slice(at), ...ids.slice(0, at).reverse()];
+};
 
 export type Failures = ReadonlyMap<string, Failure>;
 /** An approval that may still have to run keeps its retry when a later "Reject" finds it already decided. */

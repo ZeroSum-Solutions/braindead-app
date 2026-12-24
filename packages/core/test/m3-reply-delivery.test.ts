@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createFakeProvider, createSession, createUnsubscribeSession, settleReplyDelivery, type FakeProvider } from "../src/index.js";
-import { afterFirstTenantTx, createTestEnv, makeDeliveryWorker, SYNTH_UNSUB_SECRET, type TestEnv } from "./kit.js";
+import { afterFirstTenantTx, createTestEnv, makeDeliveryWorker, makeGate, SYNTH_UNSUB_SECRET, type TestEnv } from "./kit.js";
 
 const START = Date.parse("2026-10-20T09:00:00.000Z");
 let env: TestEnv, owner: string, staff: string, provider: FakeProvider;
@@ -196,5 +196,121 @@ describe("Inbox reply through the delivery worker", () => {
     expect(await apErr(d9.result.id, {}, randomUUID(), afterFirstTenantTx(env, () => env.service((tx) => tx.query(
       "UPDATE crm_contacts SET normalized_email=NULL, e164_phone='+15555550143' WHERE tenant_id=$1 AND id=$2", [env.a, c9.contactId])))))
       .toMatchObject({ code: "Conflict", details: { reason: "destination_changed", destination: null } });
+  });
+
+  const asks = (id: string) => env.rows<{ status: string }>("SELECT status FROM approvals WHERE tenant_id=$1 AND target_id=$2 ORDER BY status", [env.a, id]);
+  /** A draft without an open request. */
+  const open = async () => { const c = await customer(), id = (await draftFor(c.contactId)).result.id; await revokePend(id); env.advance(1_000); return { ...c, id }; };
+  it("never approves an address on a retry that no answer has shown (A-16)", async () => {
+    // The address changes just before the call asks for the send, and the answer that says so is lost.
+    for (const named of [false, true]) {
+      const c = await open(), to = `lost-${c.email}`, k = randomUUID(), body = named ? { destination: c.email } : {};
+      const first = await apErr(c.id, body, k, afterFirstTenantTx(env, () => setE(c.contactId, to)));
+      expect(first).toMatchObject({ code: "Conflict", details: { reason: "destination_changed", destination: to } });
+      expect((await apErr(c.id, body, k))!.details).toEqual(first!.details);
+      expect([await asks(c.id), (await reply(c.id)).status]).toEqual([[{ status: "pending" }, { status: "revoked" }], "draft"]);
+      // The key stays with this reply, also when another one goes to the same address and the call names it.
+      const next = (await draftFor(c.contactId, "Other.")).result.id;
+      for (const b of [body, { destination: to }]) expect(await apErr(next, b, k)).toMatchObject({ code: "IdempotencyConflict" });
+      // Naming the new address says that the owner saw it, also with the same key.
+      const done = await s().approveReply(c.id, { destination: to }, k);
+      expect(done.result.status).toBe("approved");
+      expect(await s().approveReply(c.id, { destination: to }, k)).toEqual(done);
+      await worker().runOnce();
+      expect(provider.delivered.at(-1)!.request).toMatchObject({ to });
+    }
+    // The call dies between asking and approving. Its retry cannot tell the two apart, so it goes on only for a named address.
+    for (const named of [false, true]) {
+      const c = await open(), k = randomUUID(), body = named ? { destination: c.email } : {}, db = env.database.db;
+      const dies = { ...db, tenant: async (...a: Parameters<typeof db.tenant>) => {
+        if ((await asks(c.id)).some((r) => r.status === "pending")) throw new Error("connection lost");
+        return db.tenant(...a);
+      } } as typeof db;
+      expect(await apErr(c.id, body, k, dies)).toMatchObject({ message: "connection lost" });
+      const again = await apErr(c.id, body, k);
+      if (named) expect(again).toBeNull();
+      else expect(again).toMatchObject({ details: { reason: "destination_changed", destination: c.email, approvalId: await pendId(c.id) } });
+      expect((await reply(c.id)).status).toBe(named ? "approved" : "draft");
+    }
+    // A finished call replays, with or without the address.
+    const c = await open(), k = randomUUID(), done = await s().approveReply(c.id, {}, k);
+    expect(await s().approveReply(c.id, {}, k)).toEqual(done);
+    // A key that drafted the reply is refused as used, not answered as a changed address.
+    const own = randomUUID(), mine = (await s().draftReply({ contactId: c.contactId, subject: "Hi", body: "Hello." }, own)).result.id;
+    expect(await apErr(mine, {}, own)).toMatchObject({ code: "IdempotencyConflict" });
+  });
+
+  it.each([
+    ["the open request", /AND expires_at > \$4/],
+    ["the last request", /target_id=\$3\s+ORDER BY requested_at DESC/],
+    ["the request of this key", /NOT EXISTS \(SELECT 1 FROM actions y/],
+    ["nothing more", /pg_advisory_xact_lock/],
+  ])("sees what a call with the same key asked for just before it reads %s (A-16)", async (_l, at) => {
+    const c = await open(), to = `both-${c.email}`, k = randomUUID(), gate = makeGate(env, at);
+    let second: ReturnType<typeof apErr> | undefined;
+    // The first call has read the old address when it changes. The second one starts at the new address and waits at the
+    // gate, until the first one has asked for the new address and refused it.
+    const first = await apErr(c.id, {}, k, afterFirstTenantTx(env, async () => {
+      await setE(c.contactId, to);
+      second = apErr(c.id, {}, k, gate.db);
+      await gate.reached;
+    }));
+    gate.open();
+    const moved = { code: "Conflict", details: { reason: "destination_changed", destination: to } };
+    expect(first).toMatchObject(moved);
+    expect(await second).toMatchObject(moved);
+    expect((await reply(c.id)).status).toBe("draft");
+  });
+
+  it.each([
+    ["an open request for the old address", true, [/AND expires_at > \$4/, /action_type='approval\.revoke'/, /pg_advisory_xact_lock/]],
+    ["only a previous one", false,
+      [/AND expires_at > \$4/, /target_id=\$3\s+ORDER BY requested_at DESC/, /action_type='approval\.revoke'/, /pg_advisory_xact_lock/]],
+  ] as const)("sees the request that a call with the same key moved to the new address, with %s (A-16)", async (_l, asked, gates) => {
+    for (const at of gates) {
+      const c = await open(), to = `move-${c.email}`, k = randomUUID(), gate = makeGate(env, at);
+      const id = asked ? (await draftFor(c.contactId, "Open.")).result.id : c.id;
+      env.advance(1_000);
+      await setE(c.contactId, to);
+      const second = apErr(id, {}, k, gate.db);
+      await gate.reached;
+      const first = await apErr(id, {}, k);
+      gate.open();
+      expect(first, String(at)).toMatchObject({ code: "Conflict", details: { reason: "destination_changed", destination: to } });
+      expect((await second)?.details, String(at)).toEqual(first!.details);
+      expect([await asks(id), (await reply(id)).status], String(at)).toEqual([[{ status: "pending" }, { status: "revoked" }], "draft"]);
+    }
+  });
+
+  it("holds no key to an answer that no longer fits (A-16)", async () => {
+    // The address is removed just before the call asks for the send, so the request names none.
+    for (const [again, phone] of [["pending", "+15555550144"], ["rejected", "+15555550145"]] as const) {
+      const c = await open(), to = `back-${c.email}`, k = randomUUID();
+      expect(await apErr(c.id, {}, k, afterFirstTenantTx(env, () => env.service((tx) => tx.query(
+        "UPDATE crm_contacts SET normalized_email=NULL, e164_phone=$3 WHERE tenant_id=$1 AND id=$2", [env.a, c.contactId, phone])))))
+        .toMatchObject({ details: { reason: "destination_changed", destination: null } });
+      await setE(c.contactId, to);
+      if (again === "rejected") { // The request for none is moved from the queue, and the new one is turned down there.
+        await s().approveApproval(await pendId(c.id), {}, randomUUID()).catch(() => null);
+        await s().rejectApproval(await pendId(c.id), {}, randomUUID());
+      }
+      expect(await apErr(c.id, {}, k)).toMatchObject({ details: { reason: "destination_changed", destination: null } });
+      const now = await apErr(c.id, { destination: to }, k);
+      expect(now).toMatchObject({ details: { reason: "destination_changed", destination: to, approvalId: await pendId(c.id) } });
+      expect((await s().approveReply(c.id, { destination: to }, randomUUID())).result.status).toBe("approved");
+    }
+    // The reply was discarded, or sent with another key, after the answer was lost.
+    for (const how of ["discarded", "approved", "sent"] as const) {
+      const c = await open(), to = `gone-${c.email}`, k = randomUUID(), other = randomUUID();
+      expect(await apErr(c.id, {}, k, afterFirstTenantTx(env, () => setE(c.contactId, to)))).toMatchObject({ details: { destination: to } });
+      const send = () => s().approveReply(c.id, { destination: to }, other);
+      const done = how === "discarded" ? await s().discardReply(c.id, {}, other) : await send();
+      if (how === "sent") await worker().runOnce();
+      expect((await reply(c.id)).status).toBe(how);
+      for (const body of [{}, { destination: to }, { destination: c.email }]) {
+        expect(await apErr(c.id, body, k), how).toMatchObject({ code: "Conflict", details: { reason: "not_draft", status: how } });
+      }
+      if (how !== "discarded") expect((await send()).actionId).toBe(done.actionId);
+    }
   });
 });

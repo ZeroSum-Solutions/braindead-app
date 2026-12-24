@@ -3,7 +3,7 @@ import { createElement as h } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { approvalPageSchema, approveApprovalResponseSchema, type ApprovalView } from "@zs/contracts";
 import {
-  canRetry, cardTitle, doneMessage, failureText, goneText, noteFailure, payloadRows, queueRows, requesterLabel, retryLabel, settleFailures,
+  canRetry, cardTitle, doneMessage, failureText, focusOrder, goneText, noteFailure, payloadRows, queueRows, requesterLabel, retryLabel, settleFailures,
   type Failure, type Failures,
 } from "../src/components/approvals/approvals-model";
 import { ApprovalsView } from "../src/components/approvals/approvals-view";
@@ -50,7 +50,9 @@ describe("the screen", () => {
     expect(html).toContain(body);
     expectHas(html!, [`href="/customers/${CONTACT_ID}"`, 'aria-label="Approve: Email to Mara Quill"', 'aria-label="Reject: Email to Mara Quill"']);
     expect(html!.match(/min-h-11 px-5/g)).toHaveLength(2);
-    expect(html!.split(`aria-describedby="approval-${uid(1)}-about"`)).toHaveLength(3);
+    // Two sends with one name and one text still sound different: the address is part of what describes the buttons.
+    expect(html!.split(`aria-describedby="approval-${uid(1)}-to approval-${uid(1)}-about"`)).toHaveLength(3);
+    expect(html).toMatch(new RegExp(`id="approval-${uid(1)}-to"[^>]*>bound@example.com<`));
     const sms = plainText(show([send(2, { contact: null }, { channel: "sms", subject: null, destination: null })]));
     expectHas(sms, ["Text message to a customer", "No name on file", "No address when this was written"]);
     expectLacks(sms, ["Subject"]);
@@ -132,6 +134,24 @@ describe("what a card says and keeps", () => {
       .toEqual([[a.id, false, false], [b.id, true, true], [c.id, true, false]]);
     expect([err("no_email"), new ApiError("network", ""), err("destination_changed"), err("approval_not_pending"), err("approval_expired")]
       .map((error) => canRetry(failed(b, error)))).toEqual([true, true, false, false, false]);
+  });
+
+  it("keeps Reject on a failed card that may only be further down the list, and takes it away once the server said that it is closed", () => {
+    const at = (n: number) => ({ requestedAt: `2026-10-20T12:0${n}:00.000Z` }), [a, b, c] = [send(1, at(3)), send(2, at(2)), send(3, at(1))];
+    const gone = (items: ApprovalView[], one: Failure, more: boolean) => queueRows(items, new Map([[one.approval.id, one]]), more).find((r) => r.failure)!.gone;
+    // Older than the last one loaded: on the next page. Newer than it, or with no next page: decided.
+    expect([gone([a, b], failed(c, OFF), true), gone([a, b], failed(c, OFF), false), gone([b, c], failed(a, OFF), true), gone([], failed(a, OFF), true)])
+      .toEqual([false, true, true, true]);
+    // The answer counts before a list that did not reload, and before one that may go on.
+    expect([gone([a, b], failed(b, err("approval_not_pending"), "reject"), false), gone([a, b], failed(c, err("destination_changed")), true),
+      gone([a, b], { ...failed(c, OFF), lateReject: true }, true), gone([a, b], failed(b, err("plan_read_only")), false)]).toEqual([true, true, true, false]);
+    // Approved and then refused for want of an address: decided, wherever the list ends.
+    expect([gone([a, b], failed(c, err("no_email")), true), gone([a, b], failed(b, err("no_email")), false)]).toEqual([true, true]);
+  });
+
+  it("moves on to the card itself, then the next ones, then the ones before", () => {
+    const rows = queueRows([1, 2, 3, 4].map((n) => send(n, { requestedAt: `2026-10-20T12:0${9 - n}:00.000Z` })), new Map());
+    expect([focusOrder(rows, uid(3)), focusOrder(rows, uid(1)), focusOrder([], uid(1))]).toEqual([[3, 4, 2, 1].map((n) => uid(n)), [1, 2, 3, 4].map((n) => uid(n)), []]);
   });
 
   it("keeps a retry that may still be needed, and drops the old card of a reply that was settled", () => {
