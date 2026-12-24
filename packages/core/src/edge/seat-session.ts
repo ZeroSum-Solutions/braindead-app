@@ -20,7 +20,7 @@ export function createSeatSession(deps: EdgeDependencies, tenantId: string, seat
     run(action, `${verb}:${task.id}:${task.attempt}`, task.id, { leaseToken, ...rest });
   return {
     principal: { tenantId: tid, actorId },
-    queue: (key: string, type: C.AgentTaskType, input: Readonly<Record<string, string>>, onBehalfOf: string | null = null) =>
+    queue: (key: string, type: C.AgentTaskType, input: Readonly<Record<string, string>>, onBehalfOf: string | null) =>
       run(C.TASK_QUEUE_ACTION, `queue:${key}`, derivedId(tid, key, "agent_task"), { type, input, onBehalfOf }),
     async claim(taskId: string, leaseMs: number): Promise<TaskClaim> {
       const leaseToken = deps.generateId();

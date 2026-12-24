@@ -1,20 +1,34 @@
 // Seats and durable tasks (agents.md G-23..G-27) under the runtime role.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
-  AGENT_KINDS, SEATS, SEAT_CATALOG, TASK_ACTIONS, TASK_CATALOG, TASK_FAILURES, TASK_WORK_ACTIONS, TenantDenied, ValidationFailed,
-  agentTaskTypeSchema, type AgentTaskType, type Seat, type TaskFailure,
+  AGENT_KINDS, SEATS, SEAT_CATALOG, TASK_ACTIONS, TASK_CATALOG, TASK_FAILURES, TenantDenied, ValidationFailed, type AgentTaskStatus,
+  type AgentTaskType, type Seat, type TaskFailure,
 } from "@zs/contracts";
+import * as core from "../src/index.js";
 import {
-  ACTION_PERMISSIONS, AGENT_ACTIONS, AGENT_KIND_LANES, PAYLOAD_PERMISSION_ACTIONS, createFakeFollowUpModel, createSeatSession,
-  directDispatch, memberAuthorize, openTaskSteps, seatActorId, seatAuthorizeFor, setGlobalAgentSwitch, type TaskClaim,
+  AGENT_KIND_LANES, agentActorId, createFakeFollowUpModel, createSeatSession, directDispatch, memberAuthorize, openTaskSteps,
+  seatActorId, seatAuthorizeFor, setGlobalAgentSwitch, type TaskClaim,
 } from "../src/index.js";
 import { DAY, HOUR, eq, expectAll, expectErr, holdLock, match, mkCmd, openFollowUpWorld, uid, waitForLock } from "./edge-helpers.js";
 
-const LEASE = 60_000;
-let w: Awaited<ReturnType<typeof openFollowUpWorld>>, contactId: string;
+const LEASE = 60_000, MIN = 60_000;
+const WORK = ["agent.task.claim", "agent.task.expire", "agent.task.complete", "agent.task.fail", "agent.task.wait", "agent.task.settle"];
+/** The tables of G-23, G-24 and G-26, written out: the code must match them, not itself. */
+const CATALOG: Record<Seat, { lane: string; agentKinds: string[]; actions: string[] }> = {
+  chief_of_staff: { lane: "personal_data", agentKinds: [], actions: ["agent.task.queue", "agent.task.cancel"] },
+  assistant: { lane: "personal_data", agentKinds: ["inquiry_followup", "document_intake"], actions: ["agent.task.queue", "agent.task.cancel", ...WORK] },
+  sales: { lane: "personal_data", agentKinds: [], actions: [] },
+  front_desk: { lane: "personal_data", agentKinds: ["appointment_reminder", "review_request", "voice_receptionist"], actions: [] },
+  marketer: { lane: "no_personal_data", agentKinds: [], actions: [] }, bookkeeper: { lane: "personal_data", agentKinds: [], actions: [] },
+};
+const MOVES = ["queued claimed", "queued cancelled", "claimed queued", "claimed waiting_approval", "claimed done", "claimed failed",
+  "claimed cancelled", "waiting_approval done", "waiting_approval cancelled"];
+const RETRIES: [TaskFailure, number, number][] = [["lease_expired", 3, 0], ["worker_error", 5, MIN / 2], ["model_error", 5, MIN],
+  ["model_invalid", 2, 0], ["limit_reached", 8, HOUR], ["input_gone", 1, 0], ["refused", 1, 0]];
+let w: Awaited<ReturnType<typeof openFollowUpWorld>>, contactId: string, intakeItemId: string;
 const seat = (s: Seat, tid = w.a) => createSeatSession(w.deps(), tid, s);
 const chief = () => seat("chief_of_staff"), worker = () => seat("assistant");
-const queue = (key: string = uid()) => chief().queue(key, "booking_reply", { contactId }, w.owner);
+const queue = (key: string = uid()) => chief().queue(key, "booking_reply", { contactId, intakeItemId }, w.owner);
 const claimed = async () => worker().claim((await queue()).id, LEASE);
 const row = (id: string) => w.one("SELECT status,attempts,lease_token,failure_counts,last_failure FROM agent_tasks WHERE id=$1", [id]);
 const steps = async (id: string, want: readonly object[]) =>
@@ -32,27 +46,28 @@ const proposal = async () => {
 
 beforeAll(async () => { w = await openFollowUpWorld("2026-10-20T12:00:00.000Z", true); });
 afterAll(() => w?.close());
-beforeEach(async () => { await w.nextEpoch(); contactId = (await w.inquiry()).contactId; });
+beforeEach(async () => { await w.nextEpoch(); ({ contactId, itemId: intakeItemId } = await w.inquiry()); });
 
 describe("seat catalog (G-23)", () => {
-  it("puts each kind in one seat on its lane and gives every task type a seat that can do it", () => {
-    expect(SEATS.flatMap((s) => SEAT_CATALOG[s].agentKinds).sort()).toEqual([...AGENT_KINDS].sort());
-    for (const s of SEATS) for (const k of SEAT_CATALOG[s].agentKinds) expect(AGENT_KIND_LANES[k]).toBe(SEAT_CATALOG[s].lane);
-    for (const t of agentTaskTypeSchema.options) {
-      expect(SEAT_CATALOG[TASK_CATALOG[t].seat].actions).toEqual(expect.arrayContaining([...TASK_WORK_ACTIONS]));
-      expect(SEAT_CATALOG[TASK_CATALOG[t].queuedBy].actions).toContain("agent.task.queue");
-    }
-    // Only booking and order replies are delegated from one seat to another (ADR 0004).
-    expect(agentTaskTypeSchema.options.filter((t) => TASK_CATALOG[t].seat !== TASK_CATALOG[t].queuedBy)).toEqual(["booking_reply", "order_reply"]);
+  it("is the table of the contract, with each kind in one seat on its lane and two delegated types", () => {
+    expect(SEAT_CATALOG).toEqual(CATALOG);
+    expect(SEATS.flatMap((s) => CATALOG[s].agentKinds).sort()).toEqual([...AGENT_KINDS].sort());
+    for (const s of SEATS) for (const k of SEAT_CATALOG[s].agentKinds) expect(AGENT_KIND_LANES[k]).toBe(CATALOG[s].lane);
+    const delegated = { seat: "assistant", queuedBy: "chief_of_staff" }; // ADR 0004: only these two.
+    expect(TASK_CATALOG).toMatchObject({ booking_reply: delegated, order_reply: delegated, inquiry_followup_run: { seat: "assistant", queuedBy: "assistant" } });
+    expect(Object.keys(TASK_CATALOG)).toHaveLength(3);
     expect(new Set(SEATS.map((s) => seatActorId(w.a, s))).size).toBe(SEATS.length);
   });
 
   it("denies a seat every action outside its entry, another seat's principal, and every member", async () => {
-    const all = [...new Set([...Object.keys(ACTION_PERMISSIONS), ...PAYLOAD_PERMISSION_ACTIONS, ...AGENT_ACTIONS, ...TASK_ACTIONS])];
-    expect(all.length).toBeGreaterThan(70);
+    // Every action any exported handler map registers, sends and approvals included.
+    const all = [...new Set(Object.values(core).flatMap((v) => typeof v === "object" && v !== null
+      && Object.values(v).some((x) => typeof (x as { handle?: unknown } | null)?.handle === "function") ? Object.keys(v) : []))];
+    expect(all).toEqual(expect.arrayContaining(["approval.approve", "inbox.reply.send", "booking.create", "suppression.record", ...TASK_ACTIONS]));
+    expect(all.length).toBeGreaterThan(110);
     for (const s of SEATS) {
       const run = directDispatch(w.deps(), w.a, seatActorId(w.a, s), seatAuthorizeFor(s));
-      for (const a of all.filter((x) => !SEAT_CATALOG[s].actions.includes(x)))
+      for (const a of all.filter((x) => !CATALOG[s].actions.includes(x)))
         await expect(run(mkCmd(w.a, a, "agent_task", uid(), {})), `${s} ${a}`).rejects.toBeInstanceOf(TenantDenied);
     }
     const { task, leaseToken } = await claimed();
@@ -86,17 +101,21 @@ describe("durable tasks (G-24..G-26)", () => {
       const { output } = await model.draft(prompt, new AbortController().signal);
       return { drafted: output ? 1 : 0, attempt: c.task.attempt };
     };
-    const first = await worker().claim(t.id, LEASE);
+    const first = await worker().claim(t.id, LEASE), late = async () => {
+      await lost(worker().complete(first, { drafted: 1 })); await lost(worker().fail(first, "worker_error"));
+      await lost(worker().waitForApproval(first, uid()));
+    };
     await work(first); // The process dies here: nothing was completed.
     await expectErr(worker().expire(t.id, 1), "Conflict", "lease_active"); await steps(t.id, []);
     w.clk.add(LEASE);
-    await lost(worker().complete(first, { drafted: 1 })); // At its end a lease is worth nothing, swept or not.
+    await late(); // At its end a lease is worth nothing, swept or not.
     await steps(t.id, [{ step: "expire", tenantId: w.a, seat: "assistant", type: "booking_reply", attempt: 1 }]);
     await match(worker().expire(t.id, 1), { status: "queued", attempt: 1, lastFailure: "lease_expired", leaseExpiresAt: null });
     await steps(t.id, [{ step: "claim", attempt: 1 }]);
     const second = await worker().claim(t.id, LEASE);
-    await lost(worker().complete(first, { drafted: 1 })); await lost(worker().fail(first, "worker_error"));
-    await match(worker().expire(t.id, 1), { status: "queued", attempt: 1 }); // A replay of the first sweep moves nothing.
+    await late();
+    await match(worker().expire(t.id, 1), { status: "queued", attempt: 1 }); // A replay of the first sweep moves nothing,
+    await lost(raw("assistant", "agent.task.expire", t.id, { attempt: 1 })); // and neither does a new sweep that saw claim one.
     await match(row(t.id), { status: "claimed", attempts: 2, lease_token: second.leaseToken });
     await match(worker().complete(second, await work(second)), { status: "done", attempt: 2, result: { drafted: 1, attempt: 2 } });
     expect(model.prompts).toHaveLength(2);
@@ -118,16 +137,30 @@ describe("durable tasks (G-24..G-26)", () => {
       .rejects.toBeInstanceOf(ValidationFailed);
   });
 
-  it.each(Object.entries(TASK_FAILURES).filter(([f]) => f !== "lease_expired"))("retries %s by its own rule", async (failure, rule) => {
+  it("reads the clock after the row lock, so a completion that waited past its lease is late", async () => {
+    const c = await claimed(), held = await holdLock((work) => w.fixture.a.run(work), "SELECT 1 FROM agent_tasks WHERE id=$1 FOR SHARE", [c.task.id]);
+    const done = lost(worker().complete(c)); await waitForLock(w.database.pool, held.pid); w.clk.add(LEASE); held.release(); await held.done;
+    await done; await match(row(c.task.id), { status: "claimed" });
+  });
+
+  it("bounds a lease and lets only the sweep report one that ended", async () => {
+    const t = await queue();
+    await expectAll([() => worker().claim(t.id, 999), () => worker().claim(t.id, HOUR + 1)], ValidationFailed);
+    await match(worker().claim(t.id, HOUR).then((c) => c.task), { leaseExpiresAt: new Date(w.clk.now + HOUR).toISOString() });
+    const c = await claimed(); await expect(worker().fail(c, "lease_expired")).rejects.toBeInstanceOf(ValidationFailed);
+    expect(TASK_FAILURES).toEqual(Object.fromEntries(RETRIES.map(([f, max, delayMs]) => [f, { max, delayMs }])));
+  });
+
+  it.each(RETRIES.slice(1))("retries %s by its own rule", async (failure, max, first) => {
     const t = await queue(); let c = await worker().claim(t.id, LEASE);
-    for (let n = 1; n < rule.max; n += 1) {
-      const wait = Math.min(rule.delayMs * 2 ** (n - 1), 6 * HOUR);
-      await match(worker().fail(c, failure as TaskFailure), { status: "queued", lastFailure: failure,
+    for (let n = 1; n < max; n += 1) {
+      const wait = Math.min(first * 2 ** (n - 1), 6 * HOUR);
+      await match(worker().fail(c, failure), { status: "queued", lastFailure: failure,
         nextAttemptAt: new Date(w.clk.now + wait).toISOString() });
       if (wait) { w.clk.add(wait - 1); await expectErr(worker().claim(t.id, LEASE), "Conflict", "task_not_claimable"); w.clk.add(1); }
       c = await worker().claim(t.id, LEASE);
     }
-    await match(worker().fail(c, failure as TaskFailure), { status: "failed", attempt: rule.max, finishedAt: expect.any(String) });
+    await match(worker().fail(c, failure), { status: "failed", attempt: max, finishedAt: expect.any(String) });
     await steps(t.id, []);
   });
 
@@ -141,16 +174,45 @@ describe("durable tasks (G-24..G-26)", () => {
   });
 
   it("claims nothing while the global switch is off, and closes work after the plan became read-only", async () => {
-    const t = await queue(), c = await claimed();
-    await w.service((tx) => setGlobalAgentSwitch(tx, { killed: true, now: w.clk.clock.now() }));
-    await expectErr(worker().claim(t.id, LEASE), "Conflict", "global_killed");
-    await w.service((tx) => setGlobalAgentSwitch(tx, { killed: false, now: w.clk.clock.now() }));
+    const [t, dead, gone, c] = [await queue(), await queue(), await claimed(), await claimed()];
+    const flip = (killed: boolean) => w.service((tx) => setGlobalAgentSwitch(tx, { killed, now: w.clk.clock.now() }));
+    // A claim that asks while the switch is being flipped waits for it and then sees it.
+    const held = await holdLock(w.service, "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('agent-global-switch', 0))", []);
+    const off = flip(true); await waitForLock(w.database.pool, held.pid);
+    const claim = expectErr(worker().claim(t.id, LEASE), "Conflict", "global_killed");
+    await waitForLock(w.database.pool, held.pid, 2); held.release(); await held.done; await off; await claim;
+    await match(worker().fail(gone, "worker_error"), { status: "queued" }); await match(chief().cancel(dead.id), { status: "cancelled" });
+    await match(worker().complete(c, { drafted: 1 }), { status: "done" });
+    await flip(false); const open = await claimed();
     await w.exec("INSERT INTO tenant_plans (tenant_id,plan,plan_interval,status,read_only_after,created_at,updated_at)"
       + " VALUES ($1,'studio','month','canceled',$2,$2,$2)", [w.a, w.clk.clock.now()]);
     try {
       await expectErr(worker().claim(t.id, LEASE), "Conflict", "plan_read_only"); await expectErr(queue(), "Conflict", "plan_read_only");
-      await match(worker().complete(c), { status: "done" }); await match(chief().cancel(t.id), { status: "cancelled" });
+      await match(worker().complete(open), { status: "done" }); await match(chief().cancel(t.id), { status: "cancelled" });
     } finally { await w.exec("UPDATE tenant_plans SET status='active', read_only_after=NULL WHERE tenant_id=$1", [w.a]); }
+  });
+});
+
+describe("finding work across tenants (G-24)", () => {
+  const find = (limit: number, types?: readonly AgentTaskType[]) =>
+    w.service((tx) => openTaskSteps(tx, w.clk.clock.now(), { limit, ...(types ? { types } : {}) }));
+  it("takes turns between tenants and leaves out claims that would be refused", async () => {
+    w.clk.add(400 * DAY); // Everything the tests above left open is due, and all of it is tenant A's.
+    for (let i = 0; i < 5; i += 1) await queue();
+    const dead = await claimed(); w.clk.add(LEASE);
+    const other = await seat("assistant", w.b).queue(uid(), "inquiry_followup_run", { runId: uid() }, null);
+    expect((await find(2)).map((s) => s.tenantId).sort()).toEqual([w.a, w.b].sort());
+    expect((await find(100, ["inquiry_followup_run"])).filter((s) => s.step === "claim").every((s) => s.type === "inquiry_followup_run")).toBe(true);
+    const only = async (tid: string) => (await find(100)).filter((s) => s.step === "claim" && s.tenantId === tid).length;
+    expect(await only(w.a)).toBeGreaterThan(4);
+    await w.exec("UPDATE tenant_plans SET status='canceled', read_only_after=$2 WHERE tenant_id=$1", [w.a, w.clk.clock.now()]);
+    expect(await only(w.a)).toBe(0); expect(await only(w.b)).toBe(1);
+    expect((await find(100)).filter((s) => s.taskId === dead.task.id)).toMatchObject([{ step: "expire" }]);
+    await w.exec("UPDATE tenant_plans SET status='active', read_only_after=NULL WHERE tenant_id=$1", [w.a]);
+    await w.service((tx) => setGlobalAgentSwitch(tx, { killed: true, now: w.clk.clock.now() }));
+    expect((await find(100)).every((s) => s.step !== "claim")).toBe(true);
+    await w.service((tx) => setGlobalAgentSwitch(tx, { killed: false, now: w.clk.clock.now() }));
+    await match(seat("assistant", w.b).cancel(other.id), { status: "cancelled" });
   });
 });
 
@@ -172,7 +234,10 @@ describe("approvals, cancelling and delegation (G-24, G-27)", () => {
     }
     const mine = await w.o().requestApproval({ action: { actionType: "crm.stage.rename", target: { type: "stage", id: uid() },
       payload: { stageId: uid(), name: "New" } }, summary: "Rename" }, uid());
-    await expect(worker().waitForApproval(await claimed(), mine.result.id)).rejects.toBeInstanceOf(TenantDenied);
+    // Nor another seat's: a review request sits with the front desk.
+    const theirs = uid(); await w.runA(`INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
+      VALUES ($1,$2,'inbox.reply.send','inbox_reply',$2,'{}','Review',$3,now(),now() + interval '1 day')`, [w.a, theirs, agentActorId(w.a, "review_request")]);
+    for (const id of [mine.result.id, theirs]) await expect(worker().waitForApproval(await claimed(), id)).rejects.toBeInstanceOf(TenantDenied);
   });
 
   it("settles as done when the approved send commits while the approval runs out", async () => {
@@ -192,21 +257,27 @@ describe("approvals, cancelling and delegation (G-24, G-27)", () => {
     await expect(raw("assistant", "agent.task.cancel", t.id)).rejects.toBeInstanceOf(TenantDenied);
     await match(chief().cancel(t.id), { status: "cancelled", attempt: 0 }); await match(chief().cancel(c.task.id), { status: "cancelled" });
     await lost(worker().complete(c)); await expectErr(worker().claim(t.id, LEASE), "Conflict", "task_not_claimable");
-    const own = await worker().queue(uid(), "inquiry_followup_run", { runId: uid() });
+    const own = await worker().queue(uid(), "inquiry_followup_run", { runId: uid() }, null);
     await expect(chief().cancel(own.id)).rejects.toBeInstanceOf(TenantDenied);
+    await match(worker().cancel(own.id), { status: "cancelled" });
   });
 
   it("delegates only booking and order replies, about this tenant's records, for a member", async () => {
     const foreign = uid(), at = w.clk.clock.now();
     await w.exec("INSERT INTO crm_contacts (tenant_id,id,display_name,created_at,updated_at) VALUES ($1,$2,'Other',$3,$3)", [w.b, foreign, at]);
-    const q = (s: Seat, type: AgentTaskType, input: Record<string, string>, by: string | null = null) => () => seat(s).queue(uid(), type, input, by);
+    const q = (s: Seat, type: AgentTaskType, input: Record<string, string>, by: string | null = w.owner) => () => seat(s).queue(uid(), type, input, by);
     await expectAll([
-      q("assistant", "booking_reply", { contactId }), q("chief_of_staff", "inquiry_followup_run", { runId: uid() }),
-      q("chief_of_staff", "booking_reply", { contactId: foreign }), q("chief_of_staff", "booking_reply", { contactId, bookingId: uid() }),
+      q("assistant", "booking_reply", { contactId, intakeItemId }), q("chief_of_staff", "inquiry_followup_run", { runId: uid() }),
+      q("chief_of_staff", "booking_reply", { contactId: foreign, intakeItemId }), q("chief_of_staff", "booking_reply", { contactId, bookingId: uid() }),
+      q("chief_of_staff", "booking_reply", { contactId, intakeItemId: uid() }),
       q("chief_of_staff", "order_reply", { contactId, connectionId: uid(), orderId: "1001" }),
-      q("chief_of_staff", "booking_reply", { contactId }, w.ownerB), q("front_desk", "booking_reply", { contactId }),
+      q("chief_of_staff", "booking_reply", { contactId, intakeItemId }, w.ownerB), q("front_desk", "booking_reply", { contactId, intakeItemId }),
     ], TenantDenied);
-    await expectAll([q("chief_of_staff", "booking_reply", { contactId, note: "Call Mira" }), q("chief_of_staff", "booking_reply", {})], ValidationFailed);
+    await expectAll([
+      q("chief_of_staff", "booking_reply", { contactId, intakeItemId, note: "Call Mira" }), q("chief_of_staff", "booking_reply", { intakeItemId }),
+      q("chief_of_staff", "booking_reply", { contactId }), q("chief_of_staff", "booking_reply", { contactId, intakeItemId }, null),
+      q("chief_of_staff", "order_reply", { contactId, connectionId: uid(), orderId: "Mira says it broke" }),
+    ], ValidationFailed);
     const conn = uid();
     await w.exec("INSERT INTO connections (tenant_id,id,tier,toolkit,external_account_id,account_domain,account_label,status,connected_by,"
       + "last_checked_at,created_at,updated_at) SELECT $1,$2,'native','shopify','1','task.myshopify.com','Shop','active',id,$4,$4,$4"
@@ -216,10 +287,29 @@ describe("approvals, cancelling and delegation (G-24, G-27)", () => {
       { seat: "assistant", status: "queued", requestedBy: seatActorId(w.a, "chief_of_staff"), onBehalfOf: w.staff });
   });
 
+  it("lets the database make the moves of the contract and no other", async () => {
+    const { approvalId } = await proposal(), all: AgentTaskStatus[] = ["queued", "claimed", "waiting_approval", "done", "failed", "cancelled"];
+    const to = (s: AgentTaskStatus) => `status='${s}', attempts=attempts+${s === "claimed" ? 1 : 0}, last_failure='refused',
+      lease_token=${s === "claimed" ? "id" : "NULL"}, lease_expires_at=${s === "claimed" ? "now()" : "NULL"},
+      finished_at=${["done", "failed", "cancelled"].includes(s) ? "now()" : "NULL"}${s === "waiting_approval" ? `, approval_id='${approvalId}'` : ""}`;
+    const path: Record<AgentTaskStatus, AgentTaskStatus[]> = { queued: [], claimed: ["claimed"], waiting_approval: ["claimed", "waiting_approval"],
+      done: ["claimed", "done"], failed: ["claimed", "failed"], cancelled: ["cancelled"] };
+    const allowed = new Set<string>(), refused = new Set<string>();
+    for (const from of all) for (const next of all) await w.fixture.a.run(async (tx) => {
+      const go = (set: string) => tx.query(`UPDATE agent_tasks SET ${set} WHERE id=$1`, [contactId]);
+      await tx.query("INSERT INTO agent_tasks (tenant_id,id,seat,task_type,input,requested_by,next_attempt_at,created_at,updated_at)"
+        + " VALUES ($1,$2,'assistant','inquiry_followup_run','{}',$2,now(),now(),now())", [w.a, contactId]);
+      for (const s of path[from]) await go(to(s));
+      await go(to(next)).then(() => allowed.add(`${from} ${next}`), (e: { constraint?: string }) => refused.add(e.constraint!));
+      throw new Error("undo");
+    }).catch(() => undefined);
+    expect([...allowed].sort()).toEqual([...MOVES].sort()); expect([...refused]).toEqual(["agent_tasks_guard"]);
+  });
+
   it("keeps a task inside its tenant and refuses every move the state machine does not name, for raw SQL too", async () => {
     const c = await claimed(), { id } = c.task;
     await expect(seat("assistant", w.b).complete(c)).rejects.toBeInstanceOf(TenantDenied);
-    expect((await w.runB("SELECT 1 FROM agent_tasks")).rowCount).toBe(0);
+    expect((await w.runB("SELECT 1 FROM agent_tasks WHERE tenant_id=$1", [w.a])).rowCount).toBe(0);
     expect((await w.runB("UPDATE agent_tasks SET status='cancelled' WHERE id=$1", [id])).rowCount).toBe(0);
     const bad = (sql: string, e: object) => expect(w.runA(`UPDATE agent_tasks SET ${sql} WHERE id=$1`, [id]), sql).rejects.toMatchObject(e);
     const guard = { code: "23514", constraint: "agent_tasks_guard" }, idle = "lease_token=NULL, lease_expires_at=NULL";
@@ -232,7 +322,8 @@ describe("approvals, cancelling and delegation (G-24, G-27)", () => {
     await worker().complete(c); await bad("status='queued', finished_at=NULL, result=NULL", guard); await bad("result='{}'", guard);
     await expect(w.runA("INSERT INTO agent_tasks (tenant_id,id,seat,task_type,input,status,requested_by,next_attempt_at,created_at,updated_at,"
       + "finished_at) VALUES ($1,$2,'assistant','booking_reply','{}','done',$2,now(),now(),now(),now())", [w.a, uid()])).rejects.toMatchObject(guard);
-    await expect(w.runA("INSERT INTO agent_tasks (tenant_id,id,seat,task_type,input,requested_by,next_attempt_at,created_at,updated_at)"
-      + " VALUES ($1,$2,'sales','booking_reply','{}',$2,now(),now(),now())", [w.a, uid()])).rejects.toMatchObject({ constraint: "agent_tasks_seat_type" });
+    for (const [who, type, constraint] of [["sales", "inquiry_followup_run", "agent_tasks_seat_type"], ["assistant", "booking_reply", "agent_tasks_delegated"]])
+      await expect(w.runA("INSERT INTO agent_tasks (tenant_id,id,seat,task_type,input,requested_by,next_attempt_at,created_at,updated_at)"
+        + " VALUES ($1,$2,$3,$4,'{}',$2,now(),now(),now())", [w.a, uid(), who, type])).rejects.toMatchObject({ constraint });
   });
 });

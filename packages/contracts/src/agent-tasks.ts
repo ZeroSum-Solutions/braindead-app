@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AgentKind, AgentLane } from "./agents.js";
 import {
-  actionOutSchema, idSchema, instantSchema, int, intRange, nonnegInt, obj, oneLinePgText, targetCmd,
+  actionOutSchema, idSchema, instantSchema, int, intRange, nonnegInt, obj, targetCmd,
 } from "./primitives.js";
 
 /** Seats and durable tasks (agents.md G-23..G-27). */
@@ -28,7 +28,7 @@ const seat = (lane: AgentLane, agentKinds: readonly AgentKind[] = [], actions: r
   Object.freeze({ lane, agentKinds: Object.freeze([...agentKinds]), actions: Object.freeze([...actions]) });
 export const SEAT_CATALOG: Readonly<Record<Seat, SeatDefinition>> = Object.freeze({
   chief_of_staff: seat("personal_data", [], [TASK_QUEUE_ACTION, TASK_CANCEL_ACTION]),
-  assistant: seat("personal_data", ["inquiry_followup", "document_intake"], [TASK_QUEUE_ACTION, ...TASK_WORK_ACTIONS]),
+  assistant: seat("personal_data", ["inquiry_followup", "document_intake"], [TASK_QUEUE_ACTION, TASK_CANCEL_ACTION, ...TASK_WORK_ACTIONS]),
   sales: seat("personal_data"),
   front_desk: seat("personal_data", ["appointment_reminder", "review_request", "voice_receptionist"]),
   marketer: seat("no_personal_data"),
@@ -42,9 +42,10 @@ export const TASK_CATALOG: Readonly<Record<AgentTaskType, {
   readonly seat: Seat; readonly queuedBy: Seat; readonly input: z.ZodType<Readonly<Record<string, string | undefined>>>;
 }>> = {
   booking_reply: { seat: "assistant", queuedBy: "chief_of_staff", input: obj({
-    contactId: idSchema, intakeItemId: idSchema.optional(), bookingId: idSchema.optional() }) },
+    contactId: idSchema, intakeItemId: idSchema.optional(), bookingId: idSchema.optional(),
+  }).refine((v) => v.intakeItemId ?? v.bookingId, "Name the request or the booking to answer") },
   order_reply: { seat: "assistant", queuedBy: "chief_of_staff", input: obj({
-    contactId: idSchema, connectionId: idSchema, orderId: oneLinePgText(1, 100) }) },
+    contactId: idSchema, connectionId: idSchema, orderId: z.string().regex(/^[0-9]{1,20}$/) }) },
   inquiry_followup_run: { seat: "assistant", queuedBy: "assistant", input: obj({ runId: idSchema }) },
 };
 
@@ -82,7 +83,9 @@ const claim = { ...byId, leaseToken: idSchema };
 export const queueTaskInputSchema = obj({
   ...byId, type: agentTaskTypeSchema, input: z.record(z.string(), z.string()), onBehalfOf: idSchema.nullable(),
 }).superRefine((v, ctx) => {
-  const parsed = TASK_CATALOG[v.type].input.safeParse(v.input);
+  const { seat: worker, queuedBy, input } = TASK_CATALOG[v.type], parsed = input.safeParse(v.input);
+  if (worker !== queuedBy && v.onBehalfOf === null)
+    ctx.addIssue({ code: "custom", message: "A delegated task names the member who asked", path: ["onBehalfOf"] });
   if (!parsed.success) for (const i of parsed.error.issues) ctx.addIssue({ code: "custom", message: i.message, path: ["input", ...i.path] });
 });
 export const queueTaskCommandSchema = taskCmd(TASK_QUEUE_ACTION, queueTaskInputSchema);

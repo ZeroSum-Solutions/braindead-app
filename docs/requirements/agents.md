@@ -391,7 +391,7 @@ seat, every action the seat's own principal may run, and its model lane (G-18):
 | Seat | Kinds | Actions of its principal | Lane |
 |---|---|---|---|
 | `chief_of_staff` | none | queue, cancel | `personal_data` |
-| `assistant` | `inquiry_followup`, `document_intake` | queue, claim, expire, complete, fail, wait, settle | `personal_data` |
+| `assistant` | `inquiry_followup`, `document_intake` | queue, cancel, claim, expire, complete, fail, wait, settle | `personal_data` |
 | `sales` | none | none | `personal_data` |
 | `front_desk` | `appointment_reminder`, `review_request`, `voice_receptionist` | none | `personal_data` |
 | `marketer` | none | none | `no_personal_data` |
@@ -410,7 +410,9 @@ failure_counts, last_failure, result, created_at, updated_at, finished_at)`, for
 test. `input` and `result` hold record IDs, counts, flags and fixed words, never a customer's text;
 the worker reads the records again when it works. Every change runs on the one action path as
 `agent.task.*`, so it writes one action and one event. The service role may only read the table, to
-find due work across tenants (`openTaskSteps`). The states:
+find due work across tenants (`openTaskSteps`): it takes steps in turn from each tenant and leaves out
+claims that the global switch or a read-only plan would refuse, so one backlog never hides the rest.
+The states:
 
 | From | To | Step |
 |---|---|---|
@@ -454,9 +456,9 @@ good when one type has happened `Most` times; until then it returns to `queued` 
 
 **G-27. Delegation between seats.** One seat may queue work for another only for a type whose
 `TASK_CATALOG` entry says so: today `booking_reply` and `order_reply`, from the chief of staff to the
-assistant (ADR 0004). The input names records of the same tenant (a contact, and an intake item, a
-booking, or a connection and an order), and `on_behalf_of` names the member who asked, who must be an
-active member. A task gives its worker no permission: a reply it drafts is a proposal under
+assistant (ADR 0004). The input names records of the same tenant (a contact, and at least one of an
+intake item and a booking, or a connection and an order number), and `on_behalf_of` is required and names the member who
+asked, who must be an active member. A task gives its worker no permission: a reply it drafts is a proposal under
 `approvals.md`, only an owner approves and sends it, and no agent approves, its own work or
 another's. A worker cannot delegate further.
 

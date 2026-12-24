@@ -34,7 +34,7 @@ const OVER: Record<string, () => Record<string, unknown>> = {
   outreach_campaign_steps: () => ({ step_number: 1, subject: "fixture", delay_business_days: 0 }),
   outreach_prospects: () => ({ email: `fixture-${randomUUID()}@example.com` }),
   outreach_sends: () => ({ status: "not_sent", recipient_address: "fixture@example.com" }),
-  agent_tasks: () => ({ seat: "assistant", task_type: "booking_reply" }),
+  agent_tasks: () => ({ seat: "assistant", task_type: "inquiry_followup_run" }),
   outreach_inbound_events: () => ({ kind: "reply" }),
   inbound_emails: () => ({ provider: "resend", address_id: "fk", from_address: "fixture@example.com" }),
   document_intake_jobs: () => ({ file_sha256: "a".repeat(64), page_count: 1, status: "review",

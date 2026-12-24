@@ -35,6 +35,8 @@ CREATE TABLE public.agent_tasks (
   -- G-23: a type belongs to one seat; a new pair needs a revision of agents.md and a migration.
   CONSTRAINT agent_tasks_seat_type CHECK ((seat, task_type) IN
     (('assistant', 'booking_reply'), ('assistant', 'order_reply'), ('assistant', 'inquiry_followup_run'))),
+  -- G-27: delegated work names the member who asked.
+  CONSTRAINT agent_tasks_delegated CHECK (task_type = 'inquiry_followup_run' OR on_behalf_of IS NOT NULL),
   CONSTRAINT agent_tasks_lease_state CHECK ((status = 'claimed') = (lease_token IS NOT NULL)
     AND (status = 'claimed') = (lease_expires_at IS NOT NULL) AND (status <> 'claimed' OR attempts > 0)),
   CONSTRAINT agent_tasks_approval_state CHECK (CASE status WHEN 'waiting_approval' THEN approval_id IS NOT NULL

@@ -114,12 +114,12 @@ export async function seedBookable(
   });
   return { resourceId, pageId };
 }
-export async function waitForLock(pool: TestDatabase["pool"], holderPid: number, tries = 500) {
+export async function waitForLock(pool: TestDatabase["pool"], holderPid: number, waiters = 1) {
   const q = "SELECT 1 FROM pg_stat_activity WHERE datname=current_database()"
     + " AND wait_event_type='Lock' AND $1::int=ANY(pg_blocking_pids(pid))";
   for (let i = 0; ; i += 1) {
-    if ((await pool.query(q, [holderPid])).rowCount) return;
-    if (i > tries) throw new Error("work never waited on the lock");
+    if (((await pool.query(q, [holderPid])).rowCount ?? 0) >= waiters) return;
+    if (i > 500) throw new Error("work never waited on the lock");
     await new Promise((r) => setTimeout(r, 10));
   }
 }

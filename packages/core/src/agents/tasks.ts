@@ -1,7 +1,7 @@
 // Durable agent tasks (agents.md G-23..G-27). Lock order: global switch -> task row -> approval. The clock is read after the locks.
 import {
   Conflict, SEAT_CATALOG, TASK_CANCEL_ACTION, TASK_CATALOG, TASK_CLAIM_ACTION, TASK_COMPLETE_ACTION, TASK_EXPIRE_ACTION,
-  TASK_FAIL_ACTION, TASK_QUEUE_ACTION, TASK_SETTLE_ACTION, TASK_WAIT_ACTION, TenantDenied, ValidationFailed,
+  TASK_FAIL_ACTION, TASK_QUEUE_ACTION, TASK_SETTLE_ACTION, TASK_WAIT_ACTION, TenantDenied, ValidationFailed, agentTaskTypeSchema,
   cancelTaskCommandSchema, claimTaskCommandSchema, completeTaskCommandSchema, expireTaskCommandSchema, failTaskCommandSchema,
   queueTaskCommandSchema, settleTaskCommandSchema, taskRetryDelay, waitTaskCommandSchema,
   type ActionCommand, type AgentTask, type AgentTaskStatus, type AgentTaskType, type Seat, type TaskFailure,
@@ -9,6 +9,7 @@ import {
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
 import { loadApproval, standing } from "../approvals/records.js";
+import { STANDING_COLUMNS, isReadOnly, type PlanStandingRow } from "../billing/plan-gate.js";
 import { leaseLost } from "../automation/worker-loop.js";
 import { parseOrFail } from "../crm/rows.js";
 import { derivedId } from "../edge/ids.js";
@@ -146,16 +147,27 @@ export interface TaskStep {
   readonly step: "expire" | "settle" | "claim"; readonly tenantId: string; readonly taskId: string;
   readonly seat: Seat; readonly type: AgentTaskType; readonly attempt: number;
 }
-/** What a worker does next, oldest first (service-role read; each step is re-checked under its row lock). */
-export const openTaskSteps = async (tx: Transaction, now: Date, limit = 100): Promise<TaskStep[]> =>
-  (await qRows<{ step: TaskStep["step"]; tenant_id: string; id: string; seat: Seat; task_type: AgentTaskType; attempts: number }>(tx,
-    `SELECT 'claim' AS step, tenant_id, id, seat, task_type, attempts, next_attempt_at AS due FROM agent_tasks
-       WHERE status='queued' AND next_attempt_at <= $1
+/**
+ * What a worker does next (service-role read; each step is re-checked under its row lock). Steps are taken in turn from each tenant,
+ * oldest first, and claims that the global switch or a read-only plan would refuse are left out, so nobody's backlog hides others' work.
+ */
+export async function openTaskSteps(
+  tx: Transaction, now: Date, { limit = 100, types = agentTaskTypeSchema.options }: { limit?: number; types?: readonly AgentTaskType[] } = {},
+): Promise<TaskStep[]> {
+  const claims = !(await readGlobalKilled(tx, false));
+  const readOnly = !claims ? [] : (await qRows<PlanStandingRow & { tenant_id: string }>(tx, `SELECT tenant_id, ${STANDING_COLUMNS} FROM tenant_plans p
+    WHERE EXISTS (SELECT 1 FROM agent_tasks t WHERE t.tenant_id=p.tenant_id AND t.status='queued' AND t.next_attempt_at <= $1)`, [now]))
+    .filter((r) => isReadOnly(r, now)).map((r) => r.tenant_id);
+  return (await qRows<{ step: TaskStep["step"]; tenant_id: string; id: string; seat: Seat; task_type: AgentTaskType; attempts: number }>(tx,
+    `SELECT s.* FROM (SELECT 'claim' AS step, tenant_id, id, seat, task_type, attempts, next_attempt_at AS due FROM agent_tasks
+       WHERE status='queued' AND next_attempt_at <= $1 AND $3 AND tenant_id <> ALL($4::uuid[]) AND task_type = ANY($5::text[])
      UNION ALL SELECT 'expire', tenant_id, id, seat, task_type, attempts, lease_expires_at FROM agent_tasks
        WHERE status='claimed' AND lease_expires_at <= $1
      UNION ALL SELECT 'settle', t.tenant_id, t.id, t.seat, t.task_type, t.attempts, t.updated_at FROM agent_tasks t
        JOIN approvals a ON a.tenant_id=t.tenant_id AND a.id=t.approval_id
        WHERE t.status='waiting_approval' AND (a.status IN ('rejected','revoked') OR a.expires_at <= $1 OR EXISTS (SELECT 1 FROM actions x
-         WHERE x.tenant_id=a.tenant_id AND x.approval_reference IS NOT NULL AND ((x.approval_reference->>'id')::uuid)=a.id))
-     ORDER BY due, id LIMIT $2`, [now, limit]))
+         WHERE x.tenant_id=a.tenant_id AND x.approval_reference IS NOT NULL AND ((x.approval_reference->>'id')::uuid)=a.id))) s
+     ORDER BY row_number() OVER (PARTITION BY s.tenant_id ORDER BY s.due, s.id), s.due, s.id LIMIT $2`,
+    [now, limit, claims, readOnly, types]))
     .map((r) => ({ step: r.step, tenantId: r.tenant_id, taskId: r.id, seat: r.seat, type: r.task_type, attempt: r.attempts }));
+}
