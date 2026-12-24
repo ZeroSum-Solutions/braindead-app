@@ -15,7 +15,8 @@ export const artifactKey = (tenantId: string, runId: string, artifactId: string,
 
 export interface BrowserHooks {
   beforeStep(): Promise<BrowserAdmission>;
-  recordStep(input: BrowserEventInput): Promise<{ readonly seq: number; readonly stop: BrowserStopReason | null }>;
+  /** Reports the step that `beforeStep` admitted last. */
+  recordStep(input: Omit<BrowserEventInput, "step">): Promise<{ readonly seq: number; readonly stop: BrowserStopReason | null }>;
   saveArtifact(input: { readonly kind: "invoice_pdf" | "screenshot"; readonly name: string; readonly bytes: Uint8Array }):
     Promise<{ readonly id: string; readonly duplicate: boolean }>;
 }

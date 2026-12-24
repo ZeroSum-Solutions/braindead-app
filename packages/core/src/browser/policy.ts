@@ -18,10 +18,11 @@ export function underPrefix(path: string, prefix: string): boolean {
   return path === base || path === `${base}/` || path.startsWith(`${base}/`);
 }
 
+/** BT-9: what an event keeps of an address. A step and its bill count more than the address, so one that cannot be stored is left out. */
 export function eventLocation(raw: string): { origin: string; path: string } | null {
   try {
-    const url = new URL(raw);
-    return url.protocol === "https:" || url.protocol === "http:" ? { origin: url.origin, path: url.pathname } : null;
+    const url = new URL(raw), web = url.protocol === "https:" || url.protocol === "http:";
+    return web && url.origin.length <= 200 ? { origin: url.origin, path: url.pathname.slice(0, 500) } : null;
   } catch { return null; }
 }
 
