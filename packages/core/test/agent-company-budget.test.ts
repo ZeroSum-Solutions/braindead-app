@@ -6,7 +6,7 @@ import {
   FAKE_MODEL_ID, FAKE_MODEL_PRICES, VENDOR_MODEL_PRICES, createCerebrasModel, createFakeFollowUpModel as fm, createFakeTextModel,
   createFollowUpAgent, createFollowUpModel, createHangingFollowUpModel, createTemplatedAgents, mapError, priceUsage, setPlanGrant, worstCase, type FollowUpModel, type TextModelResult,
 } from "../src/index.js";
-import { ModelBillOverrun, companySpent, reserveModelCall } from "../src/agents/cost.js";
+import { ModelBillOverrun, companySpent, executeReservedCall, reserveModelCall } from "../src/agents/cost.js";
 import { DAY, HOUR, eq, expectErr, holdLock, match, openFollowUpWorld, rejection, uid, waitForLock } from "./edge-helpers.js";
 
 const BUDGET = companyDailyBudgetMicros("comped");
@@ -223,18 +223,38 @@ describe("runs, suggestions and status at the ceiling (G-22)", () => {
     expect(await reserve(w.a, REV, 1)).toEqual({ status: "company_budget", spent: base + need + bill, capMicros: BUDGET });
   });
 
-  it("settles at the bill when the answer's text is unusable", async () => {
+  it("settles at the bill when the answer's text is unusable, and warns when that bill passes 80% of the kind's cap", async () => {
     await w.dueInquiries(1);
-    const errors: unknown[] = [], base = await total(), usage = { prompt_tokens: 1_000, completion_tokens: 2_000_000 };
+    const errors: unknown[] = [], base = await total(), usage = { prompt_tokens: 1_000, completion_tokens: 12_000_000 };
     const model = createFollowUpModel(createCerebrasModel({ apiKey: "k",
       fetch: async () => ({ ok: true, status: 200, json: async () => ({ id: "req-1", choices: [], usage }) }) }));
-    const billedMicros = priceUsage(VENDOR_MODEL_PRICES, model.model, { inputTokens: 1_000, outputTokens: 2_000_000 });
+    const billedMicros = priceUsage(VENDOR_MODEL_PRICES, model.model, { inputTokens: 1_000, outputTokens: 12_000_000 });
+    const warnings = () => w.cnt("outbox", "tenant_id=$1 AND event_type='agent.cost_warning'", [w.a]), before = await warnings();
     const run = await createFollowUpAgent(w.deps(), { model, modelPrices: VENDOR_MODEL_PRICES, maxCandidatesPerRun: 1,
       report: (e) => { errors.push(e.error); } }).runScheduled(w.a, uid());
     expect(run).toMatchObject({ status: "completed", drafted: 0, skipped: 1 });
     await eq(w.one("SELECT outcome, cost_micros::int AS cost, provider_request_id AS id FROM agent_model_calls WHERE run_id=$1", [run.id]),
       { outcome: "invalid", cost: billedMicros, id: "req-1" });
-    expect([await total(), errors]).toEqual([base + billedMicros, [expect.objectContaining({ billedMicros })]]);
+    expect([await total(), errors, await warnings()]).toEqual([base + billedMicros, [expect.objectContaining({ billedMicros })], before + 1]);
+  });
+
+  it("warns by what is stored when the bills of two open calls pass 80% of the kind's cap only together", async () => {
+    const warned = async (kind: AgentKind, bills: readonly [reserved: number, outputTokens: number][]) => {
+      const open = []; let warnings = 0;
+      await kindCap(w.a, kind, 1_000_000);
+      for (const [costMicros, outputTokens] of bills) {
+        const reserved = await reserve(w.a, kind, costMicros); if (reserved.status !== "reserved") throw new Error(reserved.status);
+        open.push({ reserved, usage: { inputTokens: 0, outputTokens } });
+      }
+      for (const { reserved, usage } of open) await executeReservedCall({
+        read: (work) => w.database.db.tenant(w.a, work), tenantId: w.a, runId: null, prices: FAKE_MODEL_PRICES, model: FAKE_MODEL_ID, reserved,
+        onOverrun: () => undefined, warn: async () => { warnings += 1; }, now: () => w.clk.clock.now(),
+        timeoutMs: 1_000, timeoutError: () => new Error("late"), invoke: async () => ({ model: FAKE_MODEL_ID, output: "x", usage }), validate: String,
+      });
+      return warnings;
+    };
+    expect(await warned(VOICE, [[300, 600_000], [300, 600_000]])).toBe(1); // 450,000 each: the second one passes the line.
+    expect(await warned(REV, [[500_000, 0], [200_000, 400_000]])).toBe(0); // 300,000 in all once the large reservation settled at nothing.
   });
 
   it("counts a bill above the worst case even when the run was closed meanwhile", async () => {
@@ -256,7 +276,7 @@ describe("runs, suggestions and status at the ceiling (G-22)", () => {
       ["browser_runs_stop_reason", BROWSER_STOP_REASONS]] as const) {
       const { def } = await w.one<{ def: string }>("SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname=$1", [name]);
       const stored = [...def.matchAll(/'([a-z_]+)'::text/g)].map((m) => m[1]);
-      expect(stored).toEqual(expect.arrayContaining([...reasons, "company_budget"]));
+      expect(stored).toEqual(expect.arrayContaining([...reasons]));
     }
   });
 });

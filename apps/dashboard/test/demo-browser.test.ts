@@ -28,6 +28,15 @@ describe("demo adapter: website tasks and follow-up agent (BT-3..BT-12, G-2..G-1
     const detail = browserRunDetailSchema.parse(await api.getBrowserRun(run.id));
     expect(run).toMatchObject({ status: "completed", stopReason: null, steps: 5, artifactCount: 2, month: "2026-09" });
     expect(await api.getBrowserStatus()).toMatchObject({ runsToday: 1, costTodayMicros: 50 });
+    // The run's cost is on the shared budget. The next run stops when no step fits, and then none can start.
+    const shared = (await api.getFollowUpStatus()).companyBudget!;
+    expect(shared).toEqual({ spentMicros: 50, capMicros: 1_000_000, warning: false });
+    const short = demoKit(), again = () => short.api.requestBrowserRun({ targetId: target.id, month: "2026-08" }, short.key());
+    short.api.setOtherAgentSpend(shared.capMicros - 29); expect((await short.api.getBrowserStatus()).blockedBy).toBeNull();
+    const halted = browserRunSchema.parse(await again());
+    expect(halted).toMatchObject({ status: "stopped", stopReason: "company_budget", steps: 2, costMicros: 20, artifactCount: 0 });
+    expect((await short.api.getBrowserStatus()).blockedBy).toBe("company_budget");
+    await expectFail(again(), { reason: "company_budget" });
     expect([(await api.requestBrowserRun({ targetId: target.id, month: "2026-09" }, same)).id,
       detail.events.map((e) => e.action), detail.artifacts.map((f) => f.name), (await api.listBrowserRuns()).map((i) => i.id)])
       .toEqual([run.id, ["sign_in", "open", "set_date_filter", "download", "stop"], ["2026-09-001.pdf", "2026-09-002.pdf"], [run.id]]);
@@ -65,12 +74,18 @@ describe("demo adapter: website tasks and follow-up agent (BT-3..BT-12, G-2..G-1
     expect([Object.keys(BROWSER_BLOCKED_WORDS).sort(), stopSentence({ status: "stopped", stopReason: "write_refused" }),
       stopSentence({ status: "completed", stopReason: null }), monthLabel("2026-09"),
       recentMonths(new Date("2026-02-10T00:00:00.000Z"), 4)]).toEqual([
-      ["cost_cap", "daily_cap", "disabled", "global_killed", "tenant_killed"],
+      ["company_budget", "cost_cap", "daily_cap", "disabled", "global_killed", "tenant_killed"],
       "Stopped because the page asked it to change something, and website tasks only read.", null, "September 2026",
       ["2026-02", "2026-01", "2025-12", "2025-11"]]);
     const base = await demoKit().api.getBrowserStatus();
-    const card = (patch: Partial<BrowserStatus> = {}, staff = false) =>
-      renderData(h(BrowserTasksCard), [[keys.browser, { ...base, ...patch }], [keys.browserRuns, []]], { staff });
+    const card = (patch: Partial<BrowserStatus> = {}, staff = false, runs: unknown[] = [], capMicros = 1_000_000) =>
+      renderData(h(BrowserTasksCard), [[keys.browser, { ...base, ...patch }], [keys.browserRuns, runs],
+        [keys.followUp, { companyBudget: { spentMicros: capMicros, capMicros, warning: false } }]], { staff });
+    const full = stripHtml(card({ blockedBy: "company_budget" }, false, [halted]));
+    has(full, "Limit reached", "Your agents and website tasks together used the company's daily limit. They run again as that cost drops.",
+      "Stopped because your agents and website tasks together reached the company's daily limit.");
+    const locked = stripHtml(card({ blockedBy: "company_budget" }, false, [], 0));
+    has(locked, "Your business is read-only until billing is fixed. Open Account, then Plan."); lacks(locked, "They run again");
     has(stripHtml(card()), "It only reads", "Ready", "It can run now.", "Stop website tasks",
       "Save invoices now", "Cascade Dental Supply", "No runs yet");
     const stoppedHtml = card({

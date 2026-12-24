@@ -14,6 +14,7 @@ export const BROWSER_STOP_WORDS: Record<BrowserStopReason, string> = {
   insufficient_funds: "the balance is too low to pay for the run",
   model_error: "the helper that plans the steps failed",
   runner_error: "the computer that runs the task failed",
+  company_budget: "your agents and website tasks together reached the company's daily limit",
 };
 export const BROWSER_RUN_STATUS: Record<BrowserRun["status"], { label: string; tone: "accent" | "success" | "warn" | "neutral" }> = {
   queued: { label: "Waiting", tone: "neutral" }, running: { label: "Running", tone: "accent" },
@@ -29,6 +30,7 @@ export const BROWSER_BLOCKED_WORDS: Record<NonNullable<BrowserStatus["blockedBy"
   tenant_killed: "Website tasks are stopped. An owner can resume them.",
   daily_cap: "Today's limit of runs is used up. It starts again tomorrow.",
   cost_cap: "Today's cost limit is used up. It starts again tomorrow.",
+  company_budget: "Your agents and website tasks together used the company's daily limit. They run again as that cost drops.",
 };
 export const BROWSER_REFUSED_WORDS: Record<string, string> = {
   ...BROWSER_BLOCKED_WORDS,

@@ -5,7 +5,7 @@ import {
   FAKE_MODEL_PRICES, fixturePdf, invoicePlannerAnswer, type TextModelRequest,
 } from "../src/index.js";
 import {
-  CALL_COST, STEP_PRICE, expectAll, expectErr, match, openBrowserEnv, rejection, runnerFor, spyConsole, uid,
+  CALL_COST, STEP_LIMITS, STEP_PRICE, expectAll, expectErr, match, openBrowserEnv, rejection, runnerFor, spyConsole, uid,
 } from "./edge-helpers.js";
 
 const PW = "p4ss-PLANTED-7731-zq", USER = "buyer@clinic.example";
@@ -20,7 +20,7 @@ const trap = (fn: (pg: { forms: unknown[]; elements: unknown[] }) => unknown): A
 };
 let env: Awaited<ReturnType<typeof openBrowserEnv>>;
 
-beforeAll(async () => { env = await openBrowserEnv("2026-10-20T12:00:00.000Z", 100, true); });
+beforeAll(async () => { env = await openBrowserEnv(); });
 afterEach(async () => { await env.closeSites(); vi.restoreAllMocks(); });
 afterAll(() => env?.close());
 
@@ -54,7 +54,7 @@ describe("browser tasks (BT-1..BT-13)", () => {
       .toEqual([`/var/zs-browser/${w.tenantId}/${w.targetId}/profile`, false]);
     const base = { expectedRevision: 0, name: "Other", taskKind: "supplier_invoice_download" as const,
       allowedOrigins: ["https://portal.example"], allowedPaths: ["/invoices"], assetPaths: [], signInPath: "/login", enabled: false };
-    const strict = browserConfig({ stepPrice: STEP_PRICE, modelPrices: FAKE_MODEL_PRICES, stepModelReserveMicros: 100 });
+    const strict = browserConfig({ stepPrice: STEP_PRICE, modelPrices: FAKE_MODEL_PRICES, ...STEP_LIMITS });
     await expectAll([
       () => w.o.saveTarget({ ...base, secretRef: `browser/${uid()}/supplier` }, uid()),
       () => w.sessionFor(w.owner, strict).saveTarget({ ...base, allowedOrigins: [w.site.origin] }, uid()),
@@ -125,7 +125,7 @@ describe("browser tasks (BT-1..BT-13)", () => {
     for (const [opts, runner, exp] of [
       [{ maxSteps: 2 }, runnerFor(), { status: "stopped", stopReason: "step_cap", steps: 2 }],
       [{ deadlineMs: 1000 }, dlR, { status: "stopped", stopReason: "deadline" }],
-      [{ maxCostMicros: 100 }, runnerFor(), { status: "stopped", stopReason: "cost_cap", steps: 1, costMicros: CALL_COST }],
+      [{ maxCostMicros: env.config.stepModelReserveMicros }, runnerFor(), { status: "stopped", stopReason: "cost_cap", steps: 1, costMicros: CALL_COST }],
     ] as const) { await wk.requestRun(opts); expect((await wk.runJob(runner))?.run).toMatchObject(exp); }
     const st = await wk.o.getStatus();
     await wk.o.updateSettings({ expectedRevision: st.revision, enabled: false, maxRunsPerDay: 5, maxCostMicrosPerDay: 1_000_000 }, uid());

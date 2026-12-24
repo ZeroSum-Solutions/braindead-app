@@ -73,7 +73,7 @@ function FollowUpControls({ status, runnable, onUnrunnable }: { status: FollowUp
   });
   const run = useIntentMutation({
     fn: (_: void, req) => api.startFollowUpRun(req), intentOf: () => "run",
-    onSettled: () => inv(keys.followUp, keys.followUpRuns, keys.inboxAll),
+    onSettled: () => inv(keys.followUp, keys.followUpRuns, keys.inboxAll, keys.browser),
     onSuccess: (d) => toast(runToast(d), d.status === "stopped" ? "info" : "success"),
     onError: (e) => { if (isApiError(e, "not_found")) { onUnrunnable(); focusState(); } },
   });

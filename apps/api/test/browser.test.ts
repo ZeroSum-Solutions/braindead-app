@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  browserClaimResponseSchema, browserRunDetailSchema, browserRunListSchema, browserStatusSchema, type BrowserClaim,} from "@zs/contracts";
+  browserAdmissionSchema, browserClaimResponseSchema, browserRunDetailSchema, browserRunListSchema, browserStatusSchema, type BrowserClaim,} from "@zs/contracts";
 import { asService, type Transaction } from "@zs/db";
 import {
   FAKE_MODEL_PRICES, browserConfig, createBrowserRunnerService, createFakeBrowserRunner, createInvoicePlanner,
@@ -14,7 +14,8 @@ import { call, createApiHarness, NOW, ORIGIN, SECRET, signedInMember, type ApiHa
 const clock = { now: () => new Date(NOW) };
 const RUNNER_TOKEN = "runner-token-for-tests-0123456789";
 const PASSWORD = "p4ss-PLANTED-HTTP-5521";
-const config = browserConfig({ stepPrice: 10, modelPrices: FAKE_MODEL_PRICES, allowLoopback: true, stepModelReserveMicros: 100 });
+const config = browserConfig({ stepPrice: 10, modelPrices: FAKE_MODEL_PRICES, allowLoopback: true,
+  stepMaxRequestBytes: 32_000, stepMaxOutputTokens: 300 });
 let h: ApiHarness; let app: App; let site: FixtureSite; let store: MemoryArtifactStore; let staff: MemberSetup;
 const service = <T>(work: (tx: Transaction) => Promise<T>) => asService(h.database.servicePool, work);
 
@@ -27,7 +28,8 @@ beforeAll(async () => {
   const ref = `browser/${h.a.tenantId}/supplier`;
   const runnerService = createBrowserRunnerService({
     service, clock, generateId: randomUUID, newToken: () => `${randomUUID()}${randomUUID()}`, config,
-    credentials: createStaticCredentialResolver({ [ref]: { username: "buyer@clinic.example", password: PASSWORD } }), artifacts: store,});
+    credentials: createStaticCredentialResolver({ [ref]: { username: "buyer@clinic.example", password: PASSWORD } }), artifacts: store,
+    onOverrun: (o) => { throw o.error; },});
   app = createApp({
     verifier: createHs256Verifier(SECRET, { clock }), sessionCheck: createLocalStubSessionCheck(h.database.db, clock),
     clock, db: h.database.db, generateId: randomUUID, config: { allowedOrigins: [ORIGIN] },
@@ -54,7 +56,7 @@ const httpHooks = (c: BrowserClaim): BrowserHooks => {
     return res.body;
   };
   return {
-    beforeStep: async () => (await check("/control", 200)).stop, recordStep: (body) => check("/events", 201, { body }),
+    beforeStep: async () => browserAdmissionSchema.parse(await check("/control", 200)), recordStep: (body) => check("/events", 201, { body }),
     saveArtifact: (i) => check(`/artifacts?kind=${i.kind}&name=${encodeURIComponent(i.name)}`, 201, { raw: i.bytes }),};
 };
 

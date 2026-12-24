@@ -101,7 +101,7 @@ export function inQuietHours(s: { quietStartMinute: number; quietEndMinute: numb
   const { minute } = zonedParts(now, s.timeZone);
   return start < end ? minute >= start && minute < end : minute >= start || minute < end;
 }
-/** agents.md G-22 on the demo's Studio trial: one budget for follow-up drafts and wording suggestions. */
+/** agents.md G-22 on the demo's Studio trial: one budget for follow-up drafts, wording suggestions and website tasks. */
 export const demoCompanyBudget = (spentMicros: number): CompanyBudget => {
   const capMicros = companyDailyBudgetMicros("studio");
   return { spentMicros, capMicros, warning: spentMicros * 5 >= capMicros * 4 };
