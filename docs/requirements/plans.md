@@ -873,9 +873,9 @@ standing of PL-27 decides, at each run and again at each draft:
 
   The count binds first. The one hosted run on record cost 294 micros, so ten such drafts cost less than one cent.
 - **Who pays.** Zero Sum pays the model provider, in a trial and a grant as in a paid plan. The plan includes it: a model
-  call never touches the wallet (S-1). The email that carries an approved reply belongs to the plan's monthly emails
-  (PL-1), so inside that allowance it takes nothing from the wallet either; texts do. **The delivery worker does not do
-  this yet** (Known limits below).
+  call never touches the wallet (S-1). Sending the approved reply is separate: it is a priced message, so the tenant's
+  prepaid wallet pays for it (delivery.md D-5), and an email counts in the plan's emails (PL-1) as well. This rule
+  does not change that (Known limits below).
 - **When it ends**, at the instant itself, for a tenant that signed itself up:
   - a trial cancelled before it converts keeps its drafts until the trial's end, then the tenant is on Free;
   - a trial or renewal whose charge fails keeps them for the 7 grace days (PL-10), then the tenant is on Free;
@@ -945,8 +945,10 @@ of this product approves each batch before its codes exist.
 - **An approved reply does not leave an empty wallet.** The delivery worker takes `DELIVERY_PRICE_EMAIL` from the prepaid
   wallet for every email (delivery.md D-5) and never looks at the plan's allowance. A fresh sign-up has an empty wallet, so
   its approved reply waits and then fails with `insufficient_funds`, unless the owner tops up with a card; a merchant
-  billed by Shopify cannot top up at all (PL-15). The Stage 0 gate cannot pass until a revision of D-5 takes nothing from
-  the wallet for an email inside the plan's allowance.
+  billed by Shopify cannot top up at all (PL-15). So a fresh sign-up cannot pass the Stage 0 gate without a top-up.
+  **Open, for the owner:** no decision says whether a plan's monthly emails are free of the wallet. D-2 and ADR 0005 do
+  not mention it. This file lists wallet usage as "texts, voice, lookups" and sells a number of emails with each plan;
+  delivery.md D-5, booking.md and marketing-email.md M-7 charge every email. Nothing changes until the owner decides.
 - Tester codes (PL-29) are not built: until then an operator can give a tester the same 14 days with the PL-24 script.
 - The plan page does not yet say all of PL-28's disclosures: how to cancel before Checkout; the amount and how to cancel
   during the trial; that nothing is charged when a grant ends; that AI drafts need a plan, on Free. A trial that is
