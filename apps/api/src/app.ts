@@ -58,6 +58,8 @@ export interface AppDependencies {
   readonly activepieces?: AutomationEdgeConfig; readonly browser?: BrowserApiConfig;
   readonly enrichment?: EnrichmentConfigInput; readonly transcription?: TranscriptionConfig & TranscriptionApiConfig;
   readonly documentIntake?: DocumentIntakeConfig & DocumentIntakeApiConfig; readonly outreach?: OutreachAccessInput;
+  /** approvals.md A-18: the public half of the key pair that signs alerts. Absent, no phone can turn them on. */
+  readonly alerts?: { readonly publicKey: string };
   readonly onError?: (error: unknown) => void; readonly ready?: () => Promise<boolean>;
 }
 export interface AppEnv { Variables: { session: Session; signal: AbortSignal; deadline: number } }
@@ -130,6 +132,7 @@ export function createApp(deps: AppDependencies) {
       orderReplies: conn.orderReplies,
     } } : {}),
     ...(sites ? { sites } : {}), ...(images ? { images } : {}), ...(outreach ? { outreach } : {}),
+    ...(deps.alerts ? { alerts: deps.alerts } : {}),
   };
   const requestEdge = (c: Context<AppEnv>) => {
     const timeLeft = () => c.var.deadline - deps.clock.now().getTime();

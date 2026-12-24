@@ -74,11 +74,11 @@ async function drafted(tenant = env.a, shop = tenant === env.a ? SHOP : SHOP_B, 
 }
 const approve = (o: Order, tenant = env.a) => s(tenant).approveReply(o.replyId, {}, `approve-${o.orderId}-${randomUUID()}`);
 const deliver = async (after = 3_600_000) => { env.advance(after); await makeDeliveryWorker(env, provider, { settle: true, report: () => undefined }).runOnce(); };
-/** Every table of the database that still says something about these orders. */
+/** Every table of the database that still says something about these orders. Read as the admin: the service role may not read every column. */
 const holding = async (orders: readonly Order[]) => {
   const pattern = orders.flatMap((o) => [o.track, `#${o.number}\\y`, `"${o.number}"`, `-n${o.number.slice(1)}-`, String(o.orderId)]).join("|");
   const each = tables.map((t) => `SELECT '${t}' AS t WHERE EXISTS (SELECT 1 FROM ${t} x WHERE row_to_json(x)::text ~ $1)`);
-  return (await env.rows<{ t: string }>(`${each.join(" UNION ALL ")} ORDER BY 1`, [pattern])).map((r) => r.t);
+  return (await env.database.pool.query<{ t: string }>(`${each.join(" UNION ALL ")} ORDER BY 1`, [pattern])).rows.map((r) => r.t);
 };
 const send = (topic: string, body: object, o: { id?: string; shop?: string } = {}) => {
   const raw = JSON.stringify(body);

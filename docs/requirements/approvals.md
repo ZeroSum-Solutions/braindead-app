@@ -1,6 +1,6 @@
 # M3b: approval and source records
 
-Status: contract for M3b (2026-10-20), revision 14 (2026-12-24). Revision 2 (review round 1):
+Status: contract for M3b (2026-10-20), revision 15 (2026-12-24). Revision 2 (review round 1):
 A-2, A-6, A-7, A-14, F-5. Revision 3 (audit B1): F-4 limits `observedAt` to UTC years 0001
 through 9999, the range CRM consent (crm.md C-9) and booking instants also apply. Records and
 replays accept any stored UTC ISO instant, and a derived `fresh_until` or a clock outside the
@@ -24,6 +24,7 @@ Revision 13 (2026-12-24, ZSB-30): A-7 refuses to run an action type that can nev
 however its row was written.
 Revision 14 (2026-12-24, ZSB-25): two rules of A-16. A retry of `approveReply` never approves an address that no answer
 has shown, and `inbox.reply.rebind` moves an approval only when the address differs from the one it names.
+Revision 15 (2026-12-24, ZSB-38): adds A-18 to A-20, a push alert on an owner's phone when an approval waits.
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
 
 Scope: two tenant records the rest of M3 builds on.
@@ -332,6 +333,48 @@ every action type, whatever client renders it, so what a card needs comes from t
   and body, the requester and the expiry. Any other card shows the action type, the target and
   the payload (A-12).
 
+**A-18. Alert devices (revision 15).** An owner can ask for an alert on a phone when an approval waits:
+- A device is one browser's push subscription (`alert_devices`): the endpoint address its push service gave it, the two
+  keys that encrypt messages to it (`p256dh`, `auth`), the member who turned alerts on and `enabled_at`. Its ID derives from
+  the tenant and the endpoint, so one subscription has one row in a company, and it belongs to the member who turned alerts on last.
+- `POST /v1/alerts/devices` `{endpoint, keys: {p256dh, auth}}` turns alerts on (action `alert.device.add`) and
+  `DELETE /v1/alerts/devices/:id` turns them off (`alert.device.remove`). Both need `approve`, and neither can be
+  proposed as an approval. Turning on again changes nothing but the keys; for another member it starts over. Turning off
+  a device that is gone or is not the caller's answers `removed: false`.
+- The endpoint must be an `https` address of a known push service (Google, Apple, Mozilla, Microsoft), because our server
+  calls it. Any other address is `ValidationFailed`.
+- The endpoint and its keys never enter the action, its result or the outbox: the action holds the device ID and a digest of
+  the subscription, and the result the device as `GET` shows it. No read returns them.
+- `GET /v1/alerts` (`approve`) answers `{publicKey, devices: [{id, fingerprint, enabledAt}]}`: the caller's own devices,
+  where `fingerprint` is the SHA-256 of the endpoint, so a phone finds itself in the list. `publicKey` is the server's
+  key that a browser subscribes with (`WEB_PUSH_PUBLIC_KEY`). It is null when the server has none: alerts cannot be
+  turned on then, and `POST` answers `NotFound`.
+- A member has at most 10 devices; the oldest goes when an 11th is added. A member who is removed, or whose
+  new role lacks `approve`, loses theirs.
+
+**A-19. One alert per approval (revision 15).** A worker looks for waiting approvals and sends the alerts:
+- A device gets an alert for an approval that is `pending` and unexpired, was requested at or after its `enabled_at`, and
+  was requested by someone else: nobody is alerted to their own request. The device's member must hold
+  `approve` at that moment, so an owner who became staff gets none.
+- `approval_alerts` holds one row per approval and device. It is committed before the push service is called, and a row
+  whose outcome is not known (a timeout, a crash) is never sent again: at most one alert, and Home's count still shows
+  what waits. Only when the push service answered that it did not take the message is it tried again, up to 3 times in all.
+- What arrived together goes in one message, and a device gets at most one message in 5 minutes. What arrives within
+  those 5 minutes waits for the next message. Turning alerts off and on again makes a new device, so its 5 minutes start over.
+- The message holds a count and, when it is about one approval, that approval's ID. It holds nothing else: no
+  customer, address, message text, summary or company name. The phone shows fixed words, so none of these can reach a
+  lock screen. It is also encrypted to the device, so the push service cannot read it.
+- A push service that answers 404 or 410 has dropped the subscription, and the device is deleted.
+
+**A-20. Turning alerts on and opening one (revision 15).** Every owner client follows these:
+- It asks for permission only after the owner taps "Turn on alerts". A refusal changes nothing else: every screen works as
+  before, and Home says that alerts are off.
+- Tapping an alert about one approval opens that approval's card, and one about several opens the queue. A signed-out
+  owner signs in first and then lands there. An approval that no longer waits, or that the signed-in member cannot see,
+  says so.
+- Signing out turns alerts off on that phone. When a session only ended they stay on, because an alert leads back through
+  sign-in. A phone that still takes another member's alerts says so, and whoever is signed in can turn them off there.
+
 ## Source record
 
 **F-1. Table.** `source_records` (migration `20261020100100_source_records.sql`): `tenant_id`,
@@ -394,6 +437,9 @@ recently observed first, each with `fresh`. Same permission as F-2.
   pages and during a wait for a connection, the count, staff and tenant B, the recipient's name
   beside a bound address that has since changed, each kind of requester, another tenant's
   contact never named, and neither field in a stored result.
+- A-18: `packages/core/test/alert-devices.test.ts` under the runtime role (on, off, on again, another member on the same
+  phone, the limit, staff, tenant B, a removed member, refused addresses and keys, nothing secret in the stored action) and
+  `apps/api/test/alerts.test.ts` over HTTP, also with no key set.
 - `packages/core/test/sources.test.ts`: observe, monotonic replays, freshness edges, subject
   ownership, permission per subject, `requireFresh`, lock order that differs from clock order.
 - API and MCP tests cover the routes and tools.

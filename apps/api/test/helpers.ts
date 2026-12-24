@@ -57,7 +57,7 @@ export interface HarnessOptions {
   activepieces?: Partial<AutomationEdgeConfig>; enrichment?: EnrichmentConfigInput; transcription?: boolean; documentIntake?: boolean;
   clock?: { now(): Date }; config?: Pick<AppConfig, "requestTimeoutMs" | "usageWriteTimeoutMs">;
   sites?: { store: SiteObjectStore; compiler: SiteCompiler; syncTimeoutMs?: number };
-  images?: ImageDependencies; outreach?: { tenants: readonly string[] };
+  images?: ImageDependencies; outreach?: { tenants: readonly string[] }; alerts?: { publicKey: string };
 }
 export interface Call { token?: string; body?: unknown; key?: string; headers?: Record<string, string>; socket?: string; }
 export interface PageSetup { pageId: string; key: string; }
@@ -105,7 +105,7 @@ export async function createApiHarness(options: HarnessOptions = {}): Promise<Ap
   const documentIntake = options.documentIntake ? { store: new InMemoryIntakeFileStore() } : undefined;
   const app = mkApp(database.db, appClock, options.config ?? {}, {
     ...opt("enrichment", options.enrichment), ...opt("sites", options.sites),
-    ...opt("images", options.images), ...opt("outreach", options.outreach),
+    ...opt("images", options.images), ...opt("outreach", options.outreach), ...opt("alerts", options.alerts),
     ...opt("publicIntake", options.publicIntake && { keySecrets: { current: KEY_SECRET }, publicBaseUrl: PUBLIC_BASE_URL,
       ...shared, ...options.publicIntake }),
     ...opt("unsubscribe", options.unsubscribe && { tokenSecrets: { current: UNSUBSCRIBE_SECRET }, ...shared, ...options.unsubscribe }),

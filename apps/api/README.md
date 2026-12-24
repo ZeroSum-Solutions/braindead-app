@@ -174,6 +174,7 @@ have held messages: the older API can neither resume them nor stop their agents 
 | `PUBLIC_CLIENT_IP_HEADER` | Optional: a header the host overwrites on every request (Vercel: `x-vercel-forwarded-for`), used for the per-address limits. Only when the API is reachable through that host alone. |
 | `PUBLIC_TRUSTED_PROXIES` | Optional, instead of the header: comma-separated CIDRs whose `X-Forwarded-For` entries count. |
 | `PUBLIC_RATE_ADDRESS_WRITES`, `PUBLIC_RATE_ADDRESS_READS`, `PUBLIC_RATE_TENANT_WRITES` | Optional overrides of the public rate limits. |
+| `WEB_PUSH_PUBLIC_KEY` | Optional: lets an owner turn alerts on (approvals.md A-18): the public half of the key pair that signs them, a P-256 point in base64url (87 characters). Not a secret. Unset, `POST /v1/alerts/devices` is 404 and `GET /v1/alerts` answers `publicKey: null`. |
 | `SITES_STORE` | Optional: turns site publishing on. `r2` stores releases in Cloudflare R2 (needs the four `R2_*` variables); `memory` keeps them in the process, loopback `DATABASE_URL` only. Unset, every `/v1/sites` route answers 404 and nothing is written. |
 | `SITE_COMPILER` | `plain` (the default and only value): the built-in compiler for `{ kind: "plain" }` specs. The server always dispatches on the spec's `kind` (see "Sites", step 1). The Mish publisher is passed to `createServer` in code, not named here. |
 | `R2_ENDPOINT` | `r2` only: `https://<account-id>.r2.cloudflarestorage.com`. https only. |
@@ -303,6 +304,9 @@ The verifiers (`createHs256Verifier`, `createJwksVerifier`) and the steps above 
 | `GET /v1/approvals/:id` | one approval, same fields; 404 for one the caller may not see |
 | `POST /v1/approvals/:id/approve` `{ note? }` | `{ approval, execution }`: records the decision, then runs the exact stored action as this owner (approvals.md A-6, A-7); a same-key retry replays, and a failed run is retried by approving again. 409 `approval_not_pending`, `approval_expired`, or the action's own refusal. For a reply whose customer has a new address: 409 `destination_changed` with the current `destination` and the `approvalId` of the new request to approve (A-16); nothing is sent. Owners only |
 | `POST /v1/approvals/:id/reject` `{ note? }` | the rejected approval; nothing runs. 409 `approval_not_pending` or `approval_expired`. Owners only |
+| `GET /v1/alerts` | `{ publicKey, devices: [{ id, fingerprint, enabledAt }] }`: the caller's own phones with alerts on (approvals.md A-18). `publicKey` is null when this server sends none. Owners only |
+| `POST /v1/alerts/devices` `{ endpoint, keys: { p256dh, auth } }` | 201 the phone, from the browser's push subscription. The address must belong to a known push service (400 otherwise); it is never returned. 404 when this server sends no alerts. Owners only |
+| `DELETE /v1/alerts/devices/:id` | `{ id, removed }`; `removed` is false for a phone that is gone or is not the caller's. Needs an `Idempotency-Key`. Owners only |
 | `GET /v1/home/results?[zone&][weekStart]` | `HomeResults`: leads, bookings, won deals and revenue by source, this week so far against the same span of last week; `zone` an IANA zone (default `UTC`), `weekStart` `monday` (default) or `sunday`; both ranges as UTC instants from the injected clock. Owners only |
 | `GET /v1/me?[include=profile]` | `{ tenantId, userId, memberId, role, permissions }`, any member. `include=profile` adds `businessName` (the tenant's name) and `email` (the membership's own address) (2026-10-22, audit U1-2/U3-1, so the dashboard names the right business and person); without it the shape is unchanged, so an older dashboard keeps working |
 | `POST /v1/exports` | With `Idempotency-Key` and no body: 201 `{ actionId, result: { startedAt, expiresAt, rows } }`, the owner's data export (data-export.md): `actionId` is the export's ID and `rows` counts each file. The same key replays it. Works on a read-only plan. 409 `export_limit` after 5 starts in 24 hours. Owners only |
@@ -1070,6 +1074,7 @@ against the pinned Supabase Root 2021 CA.
    | `FOLLOWUP_AGENT`, `FOLLOWUP_DATABASE_URL`, `FOLLOWUP_SERVICE_DATABASE_URL`, `FOLLOWUP_MODEL`, `FOLLOWUP_SLOT_MINUTES`, `FOLLOWUP_MAX_CANDIDATES`, `FOLLOWUP_MODEL_TIMEOUT_MS`, `FOLLOWUP_RUN_BUDGET_MS`, `FOLLOWUP_INTERVAL_MS`, `AGENT_MODEL_PERSONAL_DATA`, `AGENT_MODEL_NO_PERSONAL_DATA`, `AGENT_TEMPLATED`, `AGENT_TEMPLATED_MAX_CANDIDATES`, `AGENT_STALL_AFTER_MS`, `CEREBRAS_API_KEY`, `CEREBRAS_MODEL`, `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL`, `COMPOSIO_API_KEY` | **no** | yes |
    | `OUTREACH_WORKER`, `OUTREACH_DATABASE_URL`, `OUTREACH_RUNTIME_DATABASE_URL`, `OUTREACH_GOOGLE_CLIENT_ID`, `OUTREACH_GOOGLE_CLIENT_SECRET`, `OUTREACH_TOKEN_PRIVATE_KEY`, `OUTREACH_SEND_ENABLED`, `OUTREACH_GMAIL_BASE_URL`, `OUTREACH_MAILBOX_DAILY_LIMIT`, `OUTREACH_SENDS_PER_TICK`, `OUTREACH_MIN_GAP_MS`, `OUTREACH_PROBE_DELAY_MS`, `OUTREACH_RUN_BUDGET_MS` | **no** | yes |
    | `INTAKE_SWEEP_WORKER`, `INTAKE_SWEEP_DATABASE_URL`, `INTAKE_SWEEP_SERVICE_DATABASE_URL`, `INTAKE_SWEEP_BATCH`, `INTAKE_SWEEP_RUN_BUDGET_MS` (with `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, listed above) | **no** | yes |
+   | `WEB_PUSH_PUBLIC_KEY` (no secret) | yes (lets owners turn alerts on) | no |
    | `OUTREACH_TENANTS` (the tenant allowlist, comma-separated tenant UUIDs; no secret) | yes (turns `/v1/outreach` on) | yes |
    | `ENRICHMENT_WORKER`, `ENRICHMENT_DATABASE_URL`, `ENRICHMENT_WORKER_ID`, `ENRICHMENT_CLAIM_LIMIT`, `ENRICHMENT_MAX_ATTEMPTS`, `ENRICHMENT_PROVIDER_TIMEOUT_MS`, `ENRICHMENT_INTERVAL_MS`, `TREG_TOKEN`, `TREG_BASE_URL` | **no** | no (the Mac's enrichment worker) |
    | `IMAGE_WORKER`, `IMAGE_DATABASE_URL`, `IMAGE_SERVICE_DATABASE_URL`, `IMAGE_INTERVAL_MS` | **no** | no (the Mac's image worker) |
@@ -1081,6 +1086,10 @@ against the pinned Supabase Root 2021 CA.
    | `ORDER_REPLIES` (the switch of order replies; no secret; the same value in both projects) | yes (off: the route is 404) | yes |
    | `CONNECTIONS_WORKER_URL`, `CONNECTIONS_STATE_SECRET`, `CONNECTIONS_STATE_PREVIOUS_SECRET`, `CONNECTIONS_RETURN_URL`, `CONNECTIONS_EMBEDDED_ADDRESS_SECRET` (the API side only; the last one also on the dashboard project) | yes | no |
    | `DELIVERY_CRON_SCHEDULE`, `BILLING_CRON_SCHEDULE`, `CALENDAR_CRON_SCHEDULE`, `ACTIVEPIECES_CRON_SCHEDULE`, `FOLLOWUP_CRON_SCHEDULE`, `CONNECTIONS_CRON_SCHEDULE`, `OUTREACH_CRON_SCHEDULE`, `INTAKE_SWEEP_CRON_SCHEDULE` (build time) | **no** (the API build fails if one is set) | yes (production deployment only) |
+
+   For approval alerts, apply `20261224110000_approval_alerts.sql` first, deploy the new API to every
+   instance, then set `WEB_PUSH_PUBLIC_KEY`. Without the migration, the new API cannot change an owner
+   to staff. An old instance makes the change but leaves that owner's phones registered for alerts.
 
    `CEREBRAS_*`, `DEEPSEEK_*` and `AGENT_MODEL_*` are worker-only because `POST /v1/agents/followup/runs`
    and the template-suggestion route are not wired in `createServer` today. Wiring them into the API

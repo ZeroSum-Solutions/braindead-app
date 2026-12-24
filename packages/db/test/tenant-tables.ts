@@ -3,7 +3,7 @@ import type { Transaction } from "../src/scoped.js";
 
 interface TenantTable { name: string; rls: boolean; forced: boolean; policy: boolean; public_grants: boolean }
 const q = (n: string) => `"${n.replaceAll('"', '""')}"`;
-export const RUNTIME_INSERTED = new Set(["inbound_emails", "agent_tasks", "agent_stops", "agent_send_holds"]);
+export const RUNTIME_INSERTED = new Set(["inbound_emails", "agent_tasks", "agent_stops", "agent_send_holds", "alert_devices", "approval_alerts"]);
 export interface DeferredRow { readonly sql: string; readonly params: unknown[] }
 
 export async function catalogTenantTables(tx: Transaction): Promise<TenantTable[]> {
@@ -36,6 +36,7 @@ const OVER: Record<string, () => Record<string, unknown>> = {
   outreach_sends: () => ({ status: "not_sent", recipient_address: "fixture@example.com" }),
   agent_tasks: () => ({ seat: "assistant", task_type: "inquiry_followup_run" }),
   agent_stops: () => ({ stopped: true }), agent_send_holds: () => ({ decision: null }),
+  alert_devices: () => ({ endpoint: "https://fcm.googleapis.com/fixture", p256dh: "B".repeat(87), auth: "a".repeat(22) }),
   outreach_inbound_events: () => ({ kind: "reply" }),
   inbound_emails: () => ({ provider: "resend", address_id: "fk", from_address: "fixture@example.com" }),
   document_intake_jobs: () => ({ file_sha256: "a".repeat(64), page_count: 1, status: "review",
@@ -43,7 +44,7 @@ const OVER: Record<string, () => Record<string, unknown>> = {
 };
 
 export async function seedTenantTables(tx: Transaction, tenantId: string, tables: TenantTable[]): Promise<DeferredRow[]> {
-  const deferred: DeferredRow[] = [], pending = new Map(tables.map((t) => [t.name, t]));
+  const deferred: DeferredRow[] = [], later = new Map<string, Record<string, unknown>>(), pending = new Map(tables.map((t) => [t.name, t]));
   if (pending.has("message_templates") && pending.has("message_template_revisions")) {
     const tid = randomUUID();
     await tx.query("INSERT INTO public.message_templates (tenant_id,id,agent_kind,current_revision,created_at)"
@@ -107,7 +108,8 @@ export async function seedTenantTables(tx: Transaction, tenantId: string, tables
       for (const k of keys) {
         if (!k.columns.some((c) => c !== "tenant_id" && c in row)) continue;
         const ref = tables.find((c) => `public.${q(c.name)}` === k.table || c.name === k.table || q(c.name) === k.table);
-        const rec = (await tx.query(`select ${k.references.map(q).join(",")} from ${ref ? `public.${q(ref.name)}` : k.table}`
+        // A deferred row is not in its table yet; the rows are inserted in this order.
+        const rec = (ref && later.get(ref.name)) ?? (await tx.query(`select ${k.references.map(q).join(",")} from ${ref ? `public.${q(ref.name)}` : k.table}`
           + ` ${ref ? "where tenant_id=$1" : ""} limit 1`, ref ? [tenantId] : [])).rows[0] as Record<string, unknown> | undefined;
         if (!rec) { ready = false; break; }
         k.columns.forEach((c, i) => { row[c] = rec[k.references[i]!]; });
@@ -116,7 +118,7 @@ export async function seedTenantTables(tx: Transaction, tenantId: string, tables
       const cols = Object.keys(row).map(q);
       const ins = { sql: `insert into ${table}(${cols.join(",")}) select ${cols.join(",")}`
         + ` from jsonb_populate_record(NULL::${table},$1::jsonb)`, params: [JSON.stringify(row)] };
-      if (RUNTIME_INSERTED.has(name)) deferred.push(ins); else await tx.query(ins.sql, ins.params);
+      if (RUNTIME_INSERTED.has(name)) { deferred.push(ins); later.set(name, row); } else await tx.query(ins.sql, ins.params);
       pending.delete(name); progress = true;
     }
     if (!progress) throw new Error(`Cannot resolve fixture dependencies: ${[...pending.keys()].join(", ")}`);
