@@ -1,7 +1,7 @@
 // M6 scheduled runs (agents.md G-13, G-16). Service-role reads.
 import type { AgentKind, TemplatedKind } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
-import { STANDING_COLUMNS, planLimits, type PlanStandingRow } from "../billing/plan-gate.js";
+import { MODEL_AGENT_KINDS, STANDING_COLUMNS, planStanding, type PlanStandingRow } from "../billing/plan-gate.js";
 import { SETTINGS_COLUMNS, controlsFromRow, gate, readGlobalKilled, type SettingsRow } from "./controls.js";
 import { followUpRunId } from "./runner.js";
 import { qRows } from "./shared.js";
@@ -20,11 +20,15 @@ async function dueTenants(tx: Transaction, kind: AgentKind, now: Date, key: stri
       WHERE s.agent_kind = $1 AND s.enabled AND s.killed_at IS NULL
       ORDER BY (SELECT max(r.started_at) FROM agent_runs r WHERE r.tenant_id = s.tenant_id${agentFilter}) ASC NULLS FIRST, s.tenant_id`,
     [kind])).filter((r) => gate(controlsFromRow(r, kind), false, now) === null);
-  if (kind === "inquiry_followup" && rows.length) {
+  if (rows.length) {
     const plans = new Map((await qRows<PlanStandingRow & { tenant_id: string }>(tx,
       `SELECT tenant_id, ${STANDING_COLUMNS} FROM tenant_plans WHERE tenant_id = ANY($1::uuid[])`,
       [rows.map((r) => r.tenant_id)])).map((r) => [r.tenant_id, r]));
-    rows = rows.filter((r) => planLimits(plans.get(r.tenant_id), now)?.modelAgents !== false);
+    // PL-8 refuses every run of a read-only tenant; PL-28 refuses a model-assisted kind on a plan without AI drafting.
+    rows = rows.filter((r) => {
+      const s = planStanding(plans.get(r.tenant_id), now);
+      return !s.readOnly && (s.limits?.modelAgents !== false || !MODEL_AGENT_KINDS.has(kind));
+    });
   }
   if (!rows.length) return { globalKilled: false, tenantIds: [] };
   const ended = new Set((await qRows<{ tenant_id: string }>(tx,

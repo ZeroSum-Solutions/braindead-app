@@ -554,8 +554,8 @@ another's. A worker cannot delegate further.
 ## Known limits (revisions 4 and 5)
 
 - Model cost is recorded and capped per kind (G-15) and per company (G-22) but not charged to the tenant's wallet:
-  `delivery.md` D-11 has no model-call job kind. Whether tenants pay for model usage is an open
-  question.
+  `delivery.md` D-11 has no model-call job kind. The plan includes model usage and Zero Sum
+  pays the provider (`plans.md` PL-28).
 - The worst case assumes that a token is at least one byte of the request and that the provider's
   own framing fits 256 tokens. A provider that breaks this shows as a bill above the reservation
   (G-22). A wrong entry in `modelPrices` does not show: the reservation and the recorded cost use

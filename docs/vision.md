@@ -125,7 +125,7 @@ Verdicts: **Keep** (build it in its stage), **Reshape** (build a safer or cheape
 
 | ID | Idea | Verdict | Today | Next |
 |---|---|---|---|---|
-| V-22 | About $49 to start and try | Reshape | Three sources disagree. Code: Solo $49, Studio $99, Pro $199, a card-required 14-day trial (`packages/contracts/src/plans.ts`, `plans.md`). ZAB: Solo $49, Pro $99, Enterprise $499, no trial, 14-day money back. The recording: "try" for about $49 | One price source (D-2). Solo has no model agents today (ZSB-69) |
+| V-22 | About $49 to start and try | Reshape | Three sources disagree. Code: Solo $49, Studio $99, Pro $199, a card-required 14-day trial (`packages/contracts/src/plans.ts`, `plans.md`). ZAB: Solo $49, Pro $99, Enterprise $499, no trial, 14-day money back. The recording: "try" for about $49 | One price source (D-2). Solo includes AI drafting (`plans.md` PL-28) |
 | V-23 | Unlock fee per phase plus a small monthly price | Defer | Hub plans only | ZSB-78, after the first cohort shows which milestones carry value |
 | V-24 | Revenue share by phase (examples 8, 6, 4, 2 percent) | Defer | No read of the owner's own sales | ZSB-78: counsel and finance. One definition of revenue, refunds, chargebacks, offline sales, audit rights and exit. The example phase ranges overlap |
 | V-25 | Detect several accounts per person under contract | Drop phone-based enforcement; keep abuse controls | Sign-in rate limits, free-tier allowances (PL-27) | Phone numbers are shared and recycled, and one owner may run several real businesses. Cap free usage, allow one owner across tenants, review and appeal (ZSB-78) |
