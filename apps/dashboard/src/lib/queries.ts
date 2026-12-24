@@ -42,7 +42,7 @@ export const keys = {
   browserRun: (id: string) => ["agents", "browser", "run", id] as const,
   agentKind: (kind: TemplatedKind) => ["agents", "kind", kind] as const,
   template: (kind: TemplatedKind) => ["agents", "template", kind] as const,
-  business: ["business"] as const, setup: ["setup"] as const,
+  business: ["business"] as const, setup: ["setup"] as const, setupDraft: ["setupDraft"] as const, // Typed, never fetched.
   sitesAll: ["sites"] as const, sites: ["sites", "list"] as const,
   siteReleases: (siteId: string) => ["sites", "releases", siteId] as const,
   siteRelease: (siteId: string, releaseId: string) => ["sites", "release", siteId, releaseId] as const,

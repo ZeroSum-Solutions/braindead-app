@@ -4,7 +4,7 @@ import { ArrowLeft, ArrowRight, ArrowSquareOut, CalendarBlank, Globe, LinkSimple
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { AppliedSetup, IndustryTemplatePreview, SetupRead } from "@zs/contracts";
+import { GENERAL_TEMPLATE_ID, type AppliedSetup, type IndustryTemplatePreview, type SetupRead } from "@zs/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -17,10 +17,11 @@ import { useToast } from "@/components/ui/toast";
 import { ActionButton, FactList, invalidateAll, LINK_CLS, useIntentMutation } from "@/components/account/shared";
 import { KIND_COPY, timeZoneChoices, zoneName } from "@/lib/agents";
 import { useApi } from "@/lib/api/react";
-import { browserZone, useCalendarConnections, useKeys, useSetup } from "@/lib/queries";
-import { MANAGE_BUSINESS, useCan } from "@/lib/session";
+import { browserZone, useBusinessProfile, useCalendarConnections, useKeys, useSetup } from "@/lib/queries";
+import { MANAGE_BUSINESS, useCan, useSession } from "@/lib/session";
 import { calendarConnected, durationLabel, initialZone } from "@/lib/setup";
 import { formatDay } from "@/lib/time";
+import { GeneralSetup, useSetupDraft } from "./general-setup";
 import { useSetupSteps } from "./setup-steps";
 import { connectionsLine, hoursNodes, PreviewCard, SENDING_OFF, TemplatePreview } from "./template-preview";
 import { setupKeys, useApplyTemplate } from "./use-apply-template";
@@ -28,6 +29,9 @@ import { setupKeys, useApplyTemplate } from "./use-apply-template";
 export { SENDING_OFF };
 
 export const STAFF_SETUP_DESCRIPTION = "Your owner hasn't finished setup yet. These are the templates they can choose from.";
+export const CHOOSE_DESCRIPTION = "Pick the template that fits your business. If none fits, choose General business at the end and enter your own " +
+  "details. A template adds a pipeline, a calendar, a booking page and message wording. Your customers, deals and appointments stay as they are.";
+export const HOURS_YOU_GIVE = "During the hours you give";
 export const OWNER_ONLY_TOGGLE = "Only an owner can take the booking page live or off line.";
 export const CALENDAR_CLASH_ADVICE = "Until it is connected, keep the booking page off line, or watch your calendar for clashes yourself.";
 
@@ -45,7 +49,7 @@ export function SetupView() {
     if (before.current === false && applied) { window.scrollTo(0, 0); void invalidateAll(qc, setupKeys(keys)); }
     before.current = applied;
   }, [applied, qc, keys]);
-  // A failed refresh keeps the last read, so it never closes the preview the owner is reading.
+  // A failed refresh keeps the last read, so it never throws away a form the owner is filling in.
   if (!setup.data) return <><PageHeader title="Setup" />{setup.isError
     ? <ErrorNote error={setup.error} retry={() => void setup.refetch()} /> : <LoadingRows rows={4} label="Loading setup" />}</>;
   return setup.data.applied ? <AppliedView setup={setup.data} applied={setup.data.applied} owner={owner} />
@@ -53,16 +57,16 @@ export function SetupView() {
 }
 
 function Chooser({ setup, owner }: { setup: SetupRead; owner: boolean }) {
-  const [steps, last] = [useSetupSteps(), useRef<string | null>(null)];
+  const [steps, [draft, setDraft], last] = [useSetupSteps(), useSetupDraft(), useRef<string | null>(null)];
   const template = owner ? setup.templates.find((item) => item.id === steps.template) : undefined;
   const open = template?.id ?? null, back = () => steps.back(null);
   useEffect(() => {
     if (open === null && last.current) document.getElementById(openId(last.current))?.focus();
     last.current = open;
   }, [open]);
+  if (template?.id === GENERAL_TEMPLATE_ID) return <GeneralSetup template={template} draft={draft} onDraft={setDraft} onBack={back} />;
   if (template) return <ApplyTemplate template={template} profileZone={setup.timeZone} onBack={back} />;
-  const desc = owner ? "Pick the template closest to your business. It adds a pipeline, a calendar, a booking page and message wording. " +
-    "It changes nothing you already have." : STAFF_SETUP_DESCRIPTION;
+  const desc = owner ? CHOOSE_DESCRIPTION : STAFF_SETUP_DESCRIPTION;
   return (
     <>
       <PageHeader title="Setup" description={desc} />
@@ -76,10 +80,11 @@ function Chooser({ setup, owner }: { setup: SetupRead; owner: boolean }) {
 }
 
 function TemplateCard({ template: t, onChoose }: { template: IndustryTemplatePreview; onChoose: (() => void) | null }) {
-  const titleId = `template-${t.id}-title`;
+  const [titleId, general] = [`template-${t.id}-title`, t.id === GENERAL_TEMPLATE_ID];
   const rows: [string, ReactNode][] = [
     ["Pipeline stages", t.pipeline.stages.map((s) => s.name).join(", ")],
-    ["Appointments", <>{t.resource.name}, {durationLabel(t.resource.slotLengthMinutes)}{hoursNodes(t.resource.weekly)}</>],
+    ["Appointments", <>{t.resource.name}, {durationLabel(t.resource.slotLengthMinutes)}
+      {general ? <span className="block">{HOURS_YOU_GIVE}</span> : hoursNodes(t.resource.weekly)}</>],
     ["Booking page", t.bookingPage.title], ["Recommended connections", connectionsLine(t)],
   ];
   return (
@@ -89,7 +94,7 @@ function TemplateCard({ template: t, onChoose }: { template: IndustryTemplatePre
       <FactList rows={rows} className="mt-4 flex-1 divide-y divide-border-soft" />
       {onChoose ? (
         <Button id={openId(t.id)} variant="secondary" className="mt-4 self-start" onClick={onChoose} aria-describedby={titleId}>
-          See the full preview<ArrowRight aria-hidden />
+          {general ? "Enter your details" : "See the full preview"}<ArrowRight aria-hidden />
         </Button>
       ) : null}
     </Card>
@@ -102,7 +107,7 @@ export function ApplyTemplate({ template, profileZone, onBack }: {
   const [zone, setZone] = useState(() => initialZone(profileZone, browserZone()));
   const [zones, heading] = [useMemo(() => timeZoneChoices(zone), [zone]), useRef<HTMLHeadingElement>(null)];
   useEffect(() => heading.current?.focus(), []);
-  const apply = useApplyTemplate(template.label);
+  const apply = useApplyTemplate(template);
   const submit = (e: FormEvent) => { e.preventDefault(); apply.mutate({ templateId: template.id, timeZone: zone }); };
   return (
     <>
@@ -134,6 +139,9 @@ export function ApplyTemplate({ template, profileZone, onBack }: {
 
 function AppliedView({ setup, applied, owner }: { setup: SetupRead; applied: AppliedSetup; owner: boolean }) {
   const template = setup.templates.find((item) => item.id === applied.templateId);
+  const [{ setBusinessName }, profile] = [useSession(), useBusinessProfile()], name = profile.isStale ? undefined : profile.data?.displayName;
+  // `general` renames the business, and the answer that said so may have been lost on the way.
+  useEffect(() => { if (name) setBusinessName(name); }, [name, setBusinessName]);
   const when = formatDay(applied.appliedAt, setup.timeZone ?? browserZone(), "long");
   return (
     <>

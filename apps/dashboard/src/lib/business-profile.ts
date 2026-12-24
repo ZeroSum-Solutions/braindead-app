@@ -94,7 +94,8 @@ export function toBusinessForm(profile: BusinessProfile): BusinessForm {
     tone: profile.tone ?? "", policies: profile.policies.map(({ title, text }) => ({ title, text })),
   };
 }
-const parseServices = (text: string) => text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+/** One per line. A tab inside a line, like from a spreadsheet, becomes a space. */
+export const parseServices = (text: string) => text.split(/\r?\n/).map((line) => line.replace(/\p{Cc}+/gu, " ").trim()).filter(Boolean);
 const servicesValid = (names: string[]) =>
   names.length <= BUSINESS_SERVICES_MAX && names.every((n) => len(n) <= BUSINESS_SERVICE_NAME_MAX) && uniqueLower(names);
 

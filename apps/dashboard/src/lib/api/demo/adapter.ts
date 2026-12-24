@@ -131,7 +131,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     const hours = r.hours[weekdayOf(dateKey)];
     if (!hours) return [];
     const [y, m, d] = dateKey.split("-").map(Number) as [number, number, number], starts: number[] = [];
-    for (let min = hours[0]; min + r.slotLengthMinutes <= hours[1]; min += r.slotStepMinutes) {
+    for (let min = Math.ceil(hours[0] / r.slotStepMinutes) * r.slotStepMinutes; min + r.slotLengthMinutes <= hours[1]; min += r.slotStepMinutes) {
       starts.push(...wallTimeInstants(y, m, d, min, r.timeZone));
     }
     return starts.sort((a, b) => a - b);
@@ -244,6 +244,9 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const calendar = createDemoCalendar({ ...ctx, resources });
   const setup = createDemoSetup({
     ...ctx, profileTimeZone: () => profile.timeZone, confirmTimeZone: (zone) => applyBusiness({ timeZone: zone }, false),
+    confirmFacts: ({ expectedRevision, ...facts }, timeZone) => {
+      S.checkRevision(profile.revision, expectedRevision); applyBusiness({ ...facts, timeZone });
+    },
     seedWording, resources, bookingPages, addPipeline: (p) => { pipelines = [...pipelines, p]; },
   });
   const managedConnections = createDemoManagedConnections(ctx);

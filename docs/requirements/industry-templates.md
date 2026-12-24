@@ -1,8 +1,8 @@
 # Industry templates
 
 Status: contract, revision 5 (2026-12-24, ZSB-26). Revision 5 adds the `general` template and the facts an
-owner confirms with it (IT-12), under the plan `docs/plans/2026-12-23-cloud-run.md`; until the
-phone screen lands, `/setup` follows revision 4. Approved by delegation: the owner asked for an autonomous
+owner confirms with it (IT-12), under the plan `docs/plans/2026-12-23-cloud-run.md`; Go live
+(IT-13) is still owed. Approved by delegation: the owner asked for an autonomous
 overnight build "suitable for all of the 4 starting industries" (2026-11-07) after naming them on
 2026-11-06; the owner confirms or revises this file on review. Code follows this file; a change to a
 numbered rule needs a new revision first. Revision 2 applies the spec review by GPT-6.1 Sol and

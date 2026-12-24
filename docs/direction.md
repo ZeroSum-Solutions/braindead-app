@@ -115,7 +115,7 @@ waits for a named gate. "Park" means stop adding to it until a stage calls for i
 | `agents.md` | Foundation | Good controls. Seats and durable tasks are G-23 to G-27; no hosted entry point queues or works a task yet |
 | `inbox-home.md` | Foundation | Inbox is where triage lands; Home becomes Today |
 | `business-profile.md` | Foundation, needs a revision | Holds name, description and services. Hours, tone, policies and provenance are missing |
-| `industry-templates.md` | Foundation, needs a general template | Four types only; a business outside them has no path |
+| `industry-templates.md` | Foundation | Four trades and a general template, applied with the facts the owner confirms. Go live still owes the publish step |
 | `crm.md`, `booking.md`, `booking-customer.md`, `booking-self-service.md`, `public-intake.md` | Foundation | Built. The seats work on these records |
 | `delivery.md`, `resend.md` | Foundation | Every send goes through consent, suppression and the outbox |
 | `connections.md`, `google-calendar.md` | Foundation | The owner connects accounts once; agents use scoped access |
@@ -148,8 +148,9 @@ waits for a named gate. "Park" means stop adding to it until a stage calls for i
 4. **Approvals are scattered and do not bind the address.** The API lists approvals
    (`approvals.md` A-11) but the dashboard shows them inside Inbox, Agents, Customers and Site,
    B03 (ZSB-41) now binds the address and rechecks it before the send.
-5. **No setup for a new business.** Setup today is "pick one of four templates". Nothing
-   interviews the owner, and nothing tracks the human steps (registration, bank, payments).
+5. **No setup for a new business.** Setup today is "pick a template", or one short form for
+   any other business. Nothing interviews the owner, and nothing tracks the human steps (registration,
+   bank, payments).
 6. **Pilot-machine workers.** Transcription, browser tasks and the receptionist are designed
    to run on one Mac (`docs/integrations.md`). That cannot serve any business.
 7. **Breadth before base.** Recent work went to the Shopify listing, billing edge cases, site

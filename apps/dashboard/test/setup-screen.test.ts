@@ -2,7 +2,7 @@
 const viewerZone = process.env.TZ;
 process.env.TZ = "Asia/Tokyo";
 
-import { GENERAL_TEMPLATE_ID, INDUSTRY_TEMPLATE_IDS, INDUSTRY_TEMPLATES, industryTemplatePreview, type SetupRead } from "@zs/contracts";
+import { INDUSTRY_TEMPLATE_IDS, INDUSTRY_TEMPLATES, industryTemplatePreview, type SetupRead } from "@zs/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import { createElement as h } from "react";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -10,9 +10,10 @@ import { ConnectionsView } from "../src/components/account/connections-view";
 import {
   createDealWithValue, dealValueFor, NewDealButton, NO_OPEN_STAGE_REASON, NO_PIPELINE_REASON, PIPELINES_NOT_LOADED, SETUP_NOT_LOADED,
 } from "../src/components/customers/new-deal-dialog";
+import { GeneralSetup } from "../src/components/setup/general-setup";
 import { SetupLine } from "../src/components/home/setup-line";
 import {
-  ApplyTemplate, CALENDAR_CLASH_ADVICE, OWNER_ONLY_TOGGLE, SENDING_OFF, SetupView, STAFF_SETUP_DESCRIPTION,
+  ApplyTemplate, CALENDAR_CLASH_ADVICE, CHOOSE_DESCRIPTION, HOURS_YOU_GIVE, OWNER_ONLY_TOGGLE, SENDING_OFF, SetupView, STAFF_SETUP_DESCRIPTION,
 } from "../src/components/setup/setup-view";
 import { ApiError } from "../src/lib/api";
 import { createDemoAdapter } from "../src/lib/api/demo/adapter";
@@ -27,7 +28,7 @@ afterAll(() => { if (viewerZone === undefined) delete process.env.TZ; else proce
 const [PAGE, RESOURCE, PIPELINE] = [
   "7c9e1b3d-5f7a-4b9c-8d1e-0000000000aa", "0b7e5c1a-9d2f-4a3b-8c6d-0000000000aa", "2a4c6e80-1b3d-4f5a-9c7e-0000000000aa", ];
 const err = () => new ApiError("server", "Something went wrong on our side. Try again.");
-const templates = INDUSTRY_TEMPLATE_IDS.filter((id) => id !== GENERAL_TEMPLATE_ID).map((id) => industryTemplatePreview(INDUSTRY_TEMPLATES[id]));
+const templates = INDUSTRY_TEMPLATE_IDS.map((id) => industryTemplatePreview(INDUSTRY_TEMPLATES[id]));
 const fresh: SetupRead = { applied: null, timeZone: null, templates };
 const applied = (templateId: (typeof INDUSTRY_TEMPLATE_IDS)[number], published = false, pipelineId = PIPELINE): SetupRead => ({
   applied: { templateId, templateVersion: 1, appliedAt: "2026-11-07T10:00:00.000Z", pipelineId, resourceId: RESOURCE,
@@ -57,10 +58,15 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
     }
     has(owner, "Consultation, 45 minutes", "Mon–Fri 9:00 AM–5:00 PM", "Sat 10:00 AM–4:00 PM", "Shopify, Google Calendar");
     expect(owner.match(/See the full preview/g)).toHaveLength(4);
+    const own = owner.slice(owner.indexOf('data-testid="template-general"'));
+    has(own, "General business", HOURS_YOU_GIVE, "Enter your details");
+    has(owner, CHOOSE_DESCRIPTION);
+    expect([owner.match(/Enter your details/g)?.length, own.includes("9:00 AM")]).toEqual([1, false]);
     const staff = sv((c) => c.setQueryData(keys.setup, fresh), true);
     expect([
       staff.includes(STAFF_SETUP_DESCRIPTION), staff.match(/data-testid="template-/g)?.length, staff.includes("See the full preview"),
-    ]).toEqual([true, 4, false]);
+      staff.includes("Enter your details"),
+    ]).toEqual([true, 5, false, false]);
     expect(sv((c) => failQuery(c, keys.setup, err()))).toContain("Something went wrong on our side");
     const prev = (zone: string | null, tpl = templates[3]!) =>
       render(h(ApplyTemplate, { template: tpl, profileZone: zone, onBack: () => undefined }), () => undefined);
@@ -76,12 +82,27 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
     has(sms, "1 hour before the appointment, by text message", "1 hour after the appointment, by text message");
   });
 
+  it("asks for the details on one screen, prefilled from the profile and never guessed", async () => {
+    const business = await createDemoAdapter().getBusiness(), general = templates.find((t) => t.id === "general")!;
+    const form = (fill: (c: QueryClient) => void) => render(h(GeneralSetup, { template: general, draft: null, onDraft: () => undefined, onBack: () => undefined }), fill);
+    const html = form((c) => c.setQueryData(keys.business, { ...business, services: ["Tuning", "Repairs"], hours: {
+      mon: { open: "09:00", close: "24:00" }, tue: null, wed: null, thu: null, fri: null, sat: null, sun: null } }));
+    has(html, "About your business", `value="${business.displayName.replace("&", "&")}"`, "Tuning\nRepairs", 'value="09:00"', 'value="00:00"',
+      "Check the result");
+    expect([html.match(/data-testid="hours-/g)?.length, html.match(/type="time"/g)?.length, html.includes("details-changed")])
+      .toEqual([7, 2, false]);
+    expect(html).toMatch(/<option value="Asia\/Tokyo" selected="">/);
+    expect(form((c) => c.setQueryData(keys.business, business))).not.toContain('type="time"');
+    has(form((c) => c.setQueryData(keys.business, { ...business, timeZone: "EST5EDT" })), '<option value="" selected="">Choose a time zone</option>');
+    has(form((c) => failQuery(c, keys.business, err())), "Something went wrong on our side", "All templates");
+  });
+
   it("keeps the templates on screen when a refresh fails", () => {
     const html = sv((c) => {
       c.setQueryData(keys.setup, fresh);
       c.getQueryCache().find({ queryKey: keys.setup })!.setState({ status: "error", fetchStatus: "idle", error: err() });
     });
-    expect([html.includes('data-testid="template-jewelry"'), html.includes("Something went wrong")]).toEqual([true, false]);
+    expect([html.includes('data-testid="template-general"'), html.includes("Something went wrong")]).toEqual([true, false]);
   });
 
   it("renders applied view, switch, Google status, staff view, Home line, and recommended order", () => {
