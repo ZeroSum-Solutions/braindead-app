@@ -911,7 +911,8 @@ standing of PL-27 decides, at each run and again at each draft:
   during a tester grant, its end date and that nothing is charged when it ends; on Free, that AI drafts need a plan.
 
 **PL-29. Tester codes** (revision 18: the table, the database function, the action and its route are built; the operator
-script, the page's field for a code and the erasing of expired codes' addresses are not). A tester code lets one invited
+script, the page's field for a code, the erasing of expired codes' addresses and the rule that a plan bought during the
+grant wins are not). A tester code lets one invited
 person give their own new company the Solo plan for 14 days (`TESTER_GRANT` in `packages/contracts`), with no card and no operator step at redemption. The owner
 of this product approves each batch before its codes exist. D-2 decides those points, the single use and the bound email.
 The rest of this rule is the builder's, for the owner to change; the two calls that change what a tester gets are marked.
@@ -934,7 +935,7 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
   or used code and another person's code all get the same answer. A tenant has 10 tries an hour, wrong ones and replays
   included (429 after that). The refusals are 409 with one of four reasons, decided in this order, so what the tenant
   itself is comes before anything about the code: `tester_code_used` (this tenant already redeemed one), `plan_not_free`,
-  `checkout_open` and `tester_code_invalid`.
+  `checkout_open` and `tester_code_invalid`. A read-only tenant gets PL-8's `plan_read_only` before any of them.
 - **One database function does the write**, and it trusts nothing the caller says about the code. It checks for itself that
   the caller is an owner of the tenant, that the owner's verified email is exactly the bound one, that the code is open
   and not expired, that this tenant never redeemed one, and that the tenant is Free (below). It sets the plan

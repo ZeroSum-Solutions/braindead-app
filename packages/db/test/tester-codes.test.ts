@@ -124,6 +124,9 @@ describe("tester codes (PL-29)", () => {
       await tx.query("SELECT set_config($1,$2,true)", [claim, `{"sub":"${c.user}"}`]);
       return tx.query(SQL, [c.tid, c.user, code.hash, NOW]);
     }), "42501");
+    // An administrator's login that takes the runtime role is not the API either.
+    await expectCode(withTx(t.db.pool, (tx) => tx.query(SQL, [c.tid, c.user, code.hash, NOW]), { rollback: true, tenantId: c.tid,
+      setup: "SET LOCAL ROLE authenticated" }), "42501");
     for (const now of [null, "infinity"]) await expectCode(redeem(c, code.hash, now as string), "22023");
     expect(await codeRow(code.id)).toMatchObject({ redeemed_at: null, bound_email: c.email });
     // The email that counts is the one on the owner's own row, spelled exactly.
@@ -164,6 +167,14 @@ describe("tester codes (PL-29)", () => {
     for (const [set, name] of [["bound_email='other@example.test'", "guard"], ["redeemed_at=now()", "email_erased"], ["revoked_at=now(), bound_email=NULL", "revoked"],
       [`redeemed_by_tenant='${other.tid}'`, "redeemed"], ["revoked_at=now(), revoked_by='Dana'", "email_erased"]] as const)
       await expectCode(asOwner(`UPDATE tester_codes SET ${set} WHERE id=$1`, [left.id]), "23514", `tester_codes_${name}`, set);
+    // The indexes hold even against a writer that goes past the function.
+    await expectCode(asOwner(`INSERT INTO tester_codes (${COLS}) SELECT gen_random_uuid(),code_hash,NULL,batch,expires_at,approved_by,created_by,created_at
+      FROM tester_codes WHERE id=$1`, [code.id]), "23505", "tester_codes_hash_once");
+    await expectCode(asOwner("UPDATE tester_codes SET redeemed_at=now(), redeemed_by_tenant=$2, bound_email=NULL WHERE id=$1", [left.id, c.tid]),
+      "23505", "tester_codes_tenant_once");
+    await expectCode(asOwner(`UPDATE tenant_plans p SET granted_plan=s.granted_plan, granted_until=s.granted_until, grant_note=s.grant_note,
+      granted_at=s.granted_at, granted_by=s.granted_by, tester_code_id=s.tester_code_id FROM tenant_plans s WHERE p.tenant_id=$1 AND s.tenant_id=$2`,
+    [other.tid, c.tid]), "23505", "tenant_plans_tester_code");
     await expectCode(asOwner("DELETE FROM tester_codes WHERE id=$1", [code.id]), "23514", "tester_codes_guard");
     await expectCode(asOwner("UPDATE tenant_plans SET tester_code_id=$2 WHERE tenant_id=$1", [other.tid, left.id]),
       "23514", "tenant_plans_tester_grant");

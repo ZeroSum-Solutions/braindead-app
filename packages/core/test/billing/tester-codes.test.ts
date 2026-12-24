@@ -84,7 +84,9 @@ describe("redeeming a tester code (PL-29)", () => {
     await p.b.svc("UPDATE plan_checkouts SET status='expired' WHERE id=$1", [started.checkout.id]);
     const until = p.b.plus(DAY);
     await p.b.h.service((tx) => setPlanGrant(tx, { tenantId: mine.tid, plan: "pro", until, note: "gift", by: "Dana", now: p.b.now() }));
-    await expect(redeem(mine.tid, code)).rejects.toMatchObject(conflict("plan_not_free"));
+    const notFree = await redeem(mine.tid, code).catch((x: unknown) => x);
+    expect(notFree).toMatchObject(conflict("plan_not_free"));
+    expect(mapError(notFree)).toMatchObject({ status: 409, body: { error: { details: { reason: "plan_not_free" } } } });
     await p.b.h.service((tx) => clearPlanGrant(tx, { tenantId: mine.tid, now: p.b.now() }));
     for (const bad of ["", "short", `${code}A`, code.replace(/.$/, "0"), 7]) {
       const e = await (await session(mine.tid)).redeemTesterCode({ code: bad }, randomUUID()).catch((x: unknown) => x);
@@ -126,7 +128,8 @@ describe("redeeming a tester code (PL-29)", () => {
 
   it("reads the clock only after it holds the plan lock, and lets one of two tries at once win", async () => {
     const { tid, email } = await signUp(), { code } = await issue(email, 1);
-    const late = p.waitForPlanLock(tid, () => redeem(tid, code), { whileLocked: async () => { p.b.adv(DAY); } });
+    // The code expires while the redemption waits for the lock.
+    const late = p.waitForPlanLock(tid, () => { const tried = redeem(tid, code); setTimeout(() => p.b.adv(DAY), 75); return tried; });
     await expect(late).rejects.toMatchObject(conflict("tester_code_invalid"));
     const again = await signUp(), two = await issue(again.email);
     const both = await Promise.allSettled([redeem(again.tid, two.code), redeem(again.tid, two.code)]);
