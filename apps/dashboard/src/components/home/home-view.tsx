@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, CalendarBlank, ChatCircleDots, CheckCircle, Clock, Globe, MinusCircle, WarningCircle } from "@phosphor-icons/react";
+import { ArrowRight, CalendarBlank, ChatCircleDots, CheckCircle, Clock, Globe, MinusCircle, SealCheck, WarningCircle } from "@phosphor-icons/react";
 import Link from "next/link";
 import { type ReactNode, useMemo, useState } from "react";
 import { Avatar } from "@/components/ui/avatar";
@@ -15,9 +15,9 @@ import { useConnectionChecklist, type ChecklistStatus } from "@/lib/connection-c
 import { greetingLine } from "@/lib/greeting";
 import { ORIGIN_LABELS, revenueSourceLabel } from "@/lib/lead-sources";
 import { plural } from "@/lib/plural";
-import { useBookings, useDisplayZone, useInboxCount, useResources, useResults, useThreads, useWallet } from "@/lib/queries";
+import { useApprovalCount, useBookings, useDisplayZone, useInboxCount, useResources, useResults, useThreads, useWallet } from "@/lib/queries";
 import { bookingTitle, resourceLabel } from "@/lib/resources";
-import { READ_BILLING, READ_RESULTS, useCan } from "@/lib/session";
+import { APPROVE_REPLIES, READ_BILLING, READ_RESULTS, useCan } from "@/lib/session";
 import { addDays, formatDateKey, formatDay, formatRange, formatTime, weekdayOf, zonedDateKey } from "@/lib/time";
 import { cn, currencyDigits, formatMinor, formatNumber, weekChange } from "@/lib/utils";
 import {
@@ -307,19 +307,20 @@ function NextAppointments({ needs, className }: { needs: Needs; className?: stri
 
 function useNeeds() {
   const [waiting, threads, checklist] = [useInboxCount(), useThreads(), useConnectionChecklist()];
+  const canApprove = useCan(APPROVE_REPLIES), approvals = useApprovalCount(canApprove);
   const [now, zone] = [useNowMinute(), useDisplayZone()];
   const [cutoff, setCutoff] = useState(() => new Date().toISOString());
   const from = nextCutoff(cutoff, now, zone);
   if (from !== cutoff) setCutoff(from);
   const [bookings, resources] = [useBookings({ from, limit: 4 }), useResources()];
-  const reads = [threads, checklist, bookings, resources];
-  const today = now ?? Date.parse(from);
+  const reads = [threads, ...(canApprove ? [approvals] : []), checklist, bookings, resources];
+  const today = now ?? Date.parse(from), toApprove = canApprove ? approvals.data?.pending ?? 0 : 0;
   const model = needsModel({
-    waiting, statuses: reads.map(readStatus), checklist: checklist.data,
+    waiting, approvals: toApprove, statuses: reads.map(readStatus), checklist: checklist.data,
     threads: threads.data?.pages[0]?.items, bookings: bookings.data?.items, now: today, zone,
   });
   const retry = () => { for (const r of reads) if (r.isError || isPaused(r)) void r.refetch(); };
-  return { ...model, clock: now, now: today, waiting, threads, checklist, bookings, resources, retry };
+  return { ...model, clock: now, now: today, waiting, canApprove, toApprove, approvals, threads, checklist, bookings, resources, retry };
 }
 type Needs = ReturnType<typeof useNeeds>;
 
@@ -342,7 +343,7 @@ const readFail = (q: { isPending: boolean; isError: boolean; fetchStatus: string
     : q.isError ? { title: "Couldn't check", detail: "Open to try again" } : null;
 
 function NeedsYou({ needs, className }: { needs: Needs; className?: string }) {
-  const { waiting, threads, checklist, bookings, resources, next, now, zone, actions, people, count, state } = needs;
+  const { waiting, canApprove, toApprove, approvals, threads, checklist, bookings, resources, next, now, zone, actions, people, count, state } = needs;
   const open = actions.length;
   const [inbox, calendar] = [readFail(threads), readFail(bookings) ?? (next ? readFail(resources) : null)];
   const connections = open > 0 ? null : readFail(checklist);
@@ -358,6 +359,7 @@ function NeedsYou({ needs, className }: { needs: Needs; className?: string }) {
   const connDetail = connections?.detail ?? (open > 0
     ? (checklist.isError ? "Couldn't check the others. Open Connections to try again." : "Open Connections to fix them.")
     : settledConnections(checklist.data ?? []));
+  const approve = readFail(approvals);
   const badgeCls = "tabular inline-flex size-[22px] items-center justify-center rounded-pill bg-ink text-xs font-extrabold text-ink-on";
 
   return (
@@ -384,6 +386,13 @@ function NeedsYou({ needs, className }: { needs: Needs; className?: string }) {
               </span>
             ) : undefined} />
         </Link>
+        {canApprove ? (
+          <Link href="/approvals" className={LINK_CARD}>
+            <NeedsRow icon={<SealCheck size={22} />} tone={approve ? "neutral" : toApprove > 0 ? "accent" : "success"}
+              title={approve?.title ?? (toApprove > 0 ? `${plural(toApprove, "approval", "approvals")} waiting` : "Nothing to approve")}
+              detail={approve?.detail ?? (toApprove > 0 ? "Nothing is sent or changed until you approve it" : "New requests show in Approvals")} />
+          </Link>
+        ) : null}
         <Link href="/calendar" className={LINK_CARD}>
           <NeedsRow icon={<CalendarBlank size={22} />} tone={calendar ? "neutral" : "accent"}
             title={calendarTitle} detail={calendarDetail}

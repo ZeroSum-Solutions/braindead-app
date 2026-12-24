@@ -14,7 +14,7 @@ import { useClearToasts, useToast } from "@/components/ui/toast";
 import { ApiError, defaultMessage, isApiError } from "@/lib/api";
 import { useApi } from "@/lib/api/react";
 import type { ReturnNotice } from "@/lib/calendar-sync";
-import { useIntentKey } from "@/lib/intent-key";
+import { useIntentKey, type IntentKeys } from "@/lib/intent-key";
 import { useKeys } from "@/lib/queries";
 import { formatDay, formatTime } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -138,11 +138,16 @@ export function useIntentMutation<TIn, TOut>(opts: {
   onMutate?: (input: TIn) => Promise<unknown> | void;
   onSuccess?: (result: TOut, input: TIn) => Promise<unknown> | void;
   onError?: (error: unknown, input: TIn) => Promise<unknown> | void;
+  /** Keys that outlive the screen, so a retry after coming back is still the same request. */
+  intents?: IntentKeys;
+  /** Fail at once while offline instead of sending later, when the person may have changed their mind. */
+  failOffline?: boolean;
 }) {
-  const [qc, intents] = [useQueryClient(), useIntentKey()];
+  const [qc, own] = [useQueryClient(), useIntentKey()], intents = opts.intents ?? own;
   const key = (input: TIn) => (opts.keyOf ? opts.keyOf(input) : input);
   return useMutation({
     mutationFn: (input: TIn) => opts.run(input, { idempotencyKey: intents.keyFor(key(input)) }),
+    ...(opts.failOffline ? { networkMode: "always" as const } : {}),
     onSettled: async (_res, err, input) => { intents.settle(key(input), err); await invalidateAll(qc, opts.invalidate(input)); },
     ...(opts.onMutate ? { onMutate: opts.onMutate } : {}),
     ...(opts.onSuccess ? { onSuccess: opts.onSuccess } : {}),

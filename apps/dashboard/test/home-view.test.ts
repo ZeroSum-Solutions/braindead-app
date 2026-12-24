@@ -7,7 +7,7 @@ import {
 } from "../src/components/home/home-model";
 import { NY } from "./fixture-kit";
 
-const quiet = { waiting: 0, statuses: ["success" as const], checklist: [], threads: [] };
+const quiet = { waiting: 0, approvals: 0, statuses: ["success" as const], checklist: [], threads: [] };
 const thursday = { startsAt: "2026-10-22T13:00:00.000Z" };
 const at = (startsAt: string) => ({ startsAt }) as BookingView;
 const DAYS = ["2026-10-19", "2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23", "2026-10-24", "2026-10-25"];
@@ -56,6 +56,7 @@ describe("home model", () => {
     [["success", "pending", "success", "success", "success"], "checking", 0, null],
     [["success", "success", "success", "success", "success"], "settled", 0, "Nothing needs you right now."],
     [["success", "success", "success", "success", "success"], "settled", 2, "Two things need you today."],
+    [["success", "success", "success", "success", "success"], "settled", 4, "Four things need you today."],
     [["error", "success", "success", "success", "success"], "unknown", 0, "Couldn't check everything."],
     [["pending", "error", "success", "success", "success"], "unknown", 0, "Couldn't check everything."],
   ] as const)("needsState %j -> %s (%i)", (statuses, state, count, line) => {
@@ -66,12 +67,12 @@ describe("home model", () => {
     const model = needsModel({ ...quiet, bookings: [{ startsAt: "2026-10-22T06:00:00.000Z" }], now: "2026-10-22T02:00:00.000Z", zone: NY });
     const cutoff = "2026-10-21T19:00:00.000Z";
     expect([model.zone, model.count,
-      needsModel({ ...quiet, bookings: [thursday], now: Date.parse("2026-10-22T04:00:00.000Z"), zone: NY }).count,
+      needsModel({ ...quiet, approvals: 12, bookings: [thursday], now: Date.parse("2026-10-22T04:00:00.000Z"), zone: NY }).count,
       nextCutoff(cutoff, null, NY), nextCutoff(cutoff, Date.parse("2026-10-22T03:59:00.000Z"), NY),
       nextCutoff(cutoff, Date.parse("2026-10-22T04:00:00.000Z"), NY), readStatus({ status: "pending", fetchStatus: "paused" }),
       readStatus({ status: "pending", fetchStatus: "fetching" }), readStatus({ status: "success", fetchStatus: "paused" }),
       needsState([readStatus({ status: "pending", fetchStatus: "paused" }), "success"])])
-      .toEqual([NY, 0, 1, cutoff, cutoff, "2026-10-22T04:00:00.000Z", "error", "pending", "success", "unknown"]);
+      .toEqual([NY, 0, 2, cutoff, cutoff, "2026-10-22T04:00:00.000Z", "error", "pending", "success", "unknown"]);
   });
 
   it("builds week strip query/counts and formats appointment, change, tone, and wallet copy", () => {

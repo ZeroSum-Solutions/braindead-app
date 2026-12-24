@@ -5,6 +5,7 @@ import { newId as defaultNewId } from "../../id";
 import { addDays, localIso, wallTimeInstants, weekdayOf, weekRanges, zonedDateKey } from "../../time";
 import { contactNotFound, demoError, threadNotFound } from "../errors";
 import * as T from "../types";
+import { createDemoApprovals } from "./approvals";
 import { createDemoAgents, type DemoActor, type DemoAgentControls, type DemoRole } from "./agents";
 import { createDemoBilling } from "./billing";
 import { createDemoBrowser, type DemoBrowserControls } from "./browser";
@@ -32,14 +33,14 @@ export interface DemoControls extends
   failNextBookingLink(): void; raceNextBookingLink(): void; writeLog(): DemoWrite[]; expireSession(): void;
   delayNextWrite(ms: number): void; failDealReads(failing: boolean): void; failBookingReads(failing: boolean): void;
   setPipelines(pipelines: C.PipelineSummary[]): void; setOpenHours(weekday: number, hours: [number, number] | null): void;
-  approveReplyElsewhere(replyId: string): C.ReplyRecord;
+  approveReplyElsewhere(replyId: string): C.ReplyRecord; changeEmailElsewhere(contactId: string, email: string): void;
 }
 export type DemoApi = Pick<T.ZsApi, Exclude<keyof T.ZsApi,
   | "listActions" | "getAction" | "listTranscriptions" | "getTranscription" | "listIntakeJobs" | "getIntakeJob"
   | "proposeIntakeApply" | "approveIntakeApply" | "discardIntakeJob" | "listSites" | "createSite" | "listSiteReleases"
   | "getSiteRelease" | "previewSite" | "publishSite" | "activateSiteRelease" | "syncSite" | "listMediaAssets" | "uploadMediaAsset"
   | "getMediaAssetContent" | "listImageVariants" | "getImageVariant" | "getImageVariantContent" | "generateImageVariant"
-  | "requestVariantApproval" | "rejectImageVariant" | "approveApproval">> & DemoControls;
+  | "requestVariantApproval" | "rejectImageVariant">> & DemoControls;
 export interface DemoWrite { operation: string; idempotencyKey: string; payload: unknown; outcome: "applied" | "replayed" | "rejected" }
 
 const PREVIEW_LENGTH = 140;
@@ -241,6 +242,17 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     contactName: (id) => contacts.get(id)?.displayName ?? null,
     contactDomain: (id) => contacts.get(id)?.email?.split("@")[1] ?? null,
   });
+  const approveDraft = (replyId: string, expected?: string | null) => {
+    S.requireOwner(ctx.actor);
+    const draft = draftOrThrow(replyId), email = contacts.get(draft.contactId)?.email;
+    if (!email) throw S.conflict("no_email");
+    if (expected && expected !== email) throw S.conflict("destination_changed");
+    return setReply(draft, "approved", { approvedBy: DEMO_OWNER, approvedAt: nowIso() });
+  };
+  const approvals = createDemoApprovals({
+    ...ctx, enrichment, drafts: () => [...replies.values()].filter((r) => r.status === "draft"),
+    contact: (id) => contacts.get(id), sendDraft: approveDraft,
+  });
   const calendar = createDemoCalendar({ ...ctx, resources });
   const setup = createDemoSetup({
     ...ctx, profileTimeZone: () => profile.timeZone, confirmTimeZone: (zone) => applyBusiness({ timeZone: zone }, false),
@@ -268,7 +280,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   });
 
   return {
-    ...agents, ...templates, ...browser, ...stages, ...enrichment, ...calendar, ...setup, ...managedConnections, ...billing,
+    ...agents, ...templates, ...browser, ...stages, ...enrichment, ...approvals, ...calendar, ...setup, ...managedConnections, ...billing,
     getBusiness: async () => { await wait(); return S.clone(profile); },
     async updateBusiness(input, opts) {
       await S.ensureOwner(ctx);
@@ -478,13 +490,8 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
       });
       replies.set(reply.id, reply); return reply;
     }),
-    approveReply: (replyId, opts, dest) => idempotent("inbox.reply.approve", { replyId, destination: dest ?? null }, opts, () => {
-      S.requireOwner(ctx.actor);
-      const draft = draftOrThrow(replyId), email = contacts.get(draft.contactId)?.email;
-      if (!email) throw S.conflict("no_email");
-      if (dest && dest !== email) throw S.conflict("destination_changed");
-      return setReply(draft, "approved", { approvedBy: DEMO_OWNER, approvedAt: nowIso() });
-    }),
+    approveReply: (replyId, opts, dest) => idempotent("inbox.reply.approve", { replyId, destination: dest ?? null }, opts,
+      () => approveDraft(replyId, dest)),
     discardReply: (replyId, opts) => idempotent("inbox.reply.discard", { replyId }, opts,
       () => setReply(draftOrThrow(replyId), "discarded", { discardedAt: nowIso() })),
     async getResults(query) {
@@ -532,6 +539,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     editDealElsewhere: (dealId, details = {}) => toDealRec(S.clone(saveDeal(S.findOwned(deals, dealId, S.forbidden), details))),
     approveReplyElsewhere: (replyId) =>
       S.clone(setReply(draftOrThrow(replyId), "approved", { approvedBy: DEMO_OWNER, approvedAt: nowIso() })),
+    changeEmailElsewhere(id, email) { contacts.set(id, { ...S.findOwned(contacts, id), email, updatedAt: nowIso() }); },
     loseNextResponse(opts = {}) { loseNext = { goOffline: opts.goOffline ?? false }; },
     setOffline(v) { offline = v; }, failNextBookingLink() { nextLinkFails = true; }, raceNextBookingLink() { nextLinkRaced = true; },
     writeLog: () => S.clone(writes), expireSession() { expired = true; }, delayNextWrite(ms) { delayNext = ms; },

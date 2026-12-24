@@ -95,7 +95,7 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   variant_not_staged: "This image is no longer waiting for a decision. Someone may have decided already.",
   variant_expired: "This image waited too long and was removed. Make it again if you still want it.",
   approval_not_pending: "Someone already decided this. The list now shows what is left.",
-  approval_expired: "This expired before anyone decided it. Look up the company again for fresh details.",
+  approval_expired: "This expired before anyone decided it. If you still need it, ask for it again.",
   template_already_applied: "This business already has a setup. It cannot be changed here.",
   plan_price_hold: "Your plan is being checked with our billing provider. Try again later or contact support.",
   plan_read_only: READ_ONLY_MESSAGE,

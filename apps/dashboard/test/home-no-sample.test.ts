@@ -33,6 +33,19 @@ const seed = (c: QueryClient, cs: CalendarConnection[] = [CAL], ms: ManagedConne
 };
 
 describe("Home without sample data", () => {
+  it("counts pending approvals in the headline, and does not claim all is well before it knows (A-17)", () => {
+    vi.useFakeTimers({ now: new Date("2026-11-06T15:00:00.000Z"), toFake: ["Date"] });
+    try {
+      const line = (count?: (c: QueryClient) => void) => /(One thing needs|Nothing needs|Couldn't check everything)[^.]*\./.exec(homeTxt((c) => {
+        seed(c); c.setQueryData(keys.threads, { pages: [{ items: [], nextCursor: null }], pageParams: [null] });
+        c.setQueryData(keys.bookings({ from: new Date().toISOString(), limit: 4 }), { items: [] }); count?.(c);
+      }))?.[0];
+      expect([line((c) => c.setQueryData(keys.approvalCount, { pending: 3 })), line((c) => c.setQueryData(keys.approvalCount, { pending: 0 })),
+        line((c) => failQuery(c, keys.approvalCount, SRV)), line()])
+        .toEqual(["One thing needs you today.", "Nothing needs you right now.", "Couldn't check everything.", undefined]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("renders real wallet/connections and handles empty, loading, failed, polling, sync, and disconnect", () => {
     const html = home((c) => seed(c)), body = plainText(html);
     expectLacks(html, ['data-testid="sample-badge"', 'role="meter"']);

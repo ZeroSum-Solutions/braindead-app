@@ -272,6 +272,29 @@ The pipeline board shows each deal's value, lead source and won date, and "Detai
 currency (USD by default) and lead source with the deal's revision; a stale one reloads the
 deal as a stage move does.
 
+Approvals (`/approvals`; `docs/requirements/approvals.md` A-11, A-12, A-16, A-17) lists what still
+waits for a decision, newest first, 20 at a time ("Show older"), from
+`/v1/approvals?status=pending`. A send card shows the customer's name and the address the send is
+bound to, the channel, the whole subject and message, who asked and when it expires. Any other
+card shows the action type, the record and every field of the payload that will run. Only a type whose
+card shows everything that will happen gets "Approve" (A-12, `SHOWN_WHOLE`): today that is a send. Any
+other type, known or new, gets "Reject" and says where to approve it: company details on
+`/customers/enrichment`, an edited image on `/site`, a price list and message wording on `/agents`. An
+outreach campaign, and an action asked for over the API or by an outside tool, have no such screen
+yet, and the card says so. The server
+decides what is pending, who sees it and what an approval runs; the screen only words it
+(`src/components/approvals/approvals-model.ts`). Members with `approve` (owners) get the
+buttons; staff see their own requests with none. Each decision sends one key per approval
+and choice, so repeating it after a lost answer is safe. A decision that failed keeps its
+card and says why until it is tried again or dismissed; when the customer's address changed
+(409 `destination_changed`), nothing was sent and the new address waits as a card of its own.
+A send that was approved and then refused has left the pending list: its card says that it is
+approved and has not run, offers "Retry approval" (also when a later "Reject" came too late), and stays through a
+trip to Customers or Plan, until the page is reloaded or the person signs out. Offline, a decision
+fails at once and is never sent later. The list reloads on every visit, after each decision and when
+the connection comes back, never on a timer. Home shows owners a row with the count from
+`/v1/approvals/summary` that links here, and counts it under "needs you today".
+
 Agents (`docs/requirements/agents.md` G-11) reads the inquiry follow-up agent from
 `/v1/agents/followup`: on or off, stopped (by you or a team member, when, and the note), the
 operator's stop for every business, and why it cannot draft right now (`blockedBy`), all in
