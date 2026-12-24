@@ -21,7 +21,9 @@ export const priceUsage = (prices: ModelPrices, model: string, u: ModelUsage) =>
 export const PROVIDER_FRAMING_TOKENS = 256;
 /** G-15: upper bound of one call. A token is at least one byte, so the complete body bounds the input. */
 export function worstCase(prices: ModelPrices, model: Pick<TextModel, "model" | "requestBytes">, req: TextModelRequest) {
-  const u = { inputTokens: model.requestBytes(req) + PROVIDER_FRAMING_TOKENS, outputTokens: req.maxOutputTokens };
+  const bytes = model.requestBytes(req);
+  if (!Number.isSafeInteger(bytes) || bytes < 0) throw new ValidationFailed(`The model ${model.model} gave no valid request size`);
+  const u = { inputTokens: bytes + PROVIDER_FRAMING_TOKENS, outputTokens: req.maxOutputTokens };
   return { ...u, costMicros: priceUsage(prices, model.model, u) };
 }
 export const atWarningLine = (spent: number, cap: number) => cap > 0 && spent * 5 >= cap * 4;

@@ -28,7 +28,8 @@ Build state (checked against the code on 2026-11-22, ZSB-45; this note changes n
 - Not built: G-21. `document_intake` cannot be turned on (`Conflict` `kind_not_available`).
 - G-22 (2026-12-24): the amounts and the complete-request worst case are built. The shared
   reservation, the stop reason, the status figures, the plan page (`plans.md` PL-26) and the
-  browser steps are not built yet.
+  browser steps are not built yet. Neither is recording and reporting a bill above the worst case
+  when it arrives after its run closed: that call keeps its worst case today.
 - Hosted: the workers project sets `FOLLOWUP_AGENT`, `AGENT_MODEL_PERSONAL_DATA=cerebras` and
   `CEREBRAS_API_KEY` for both preview and production. On 2026-11-22 a scheduled preview run for
   the demo tenant drafted a reply through Cerebras `gpt-oss-120b` and recorded its model call
@@ -256,9 +257,10 @@ run guard apply to every kind, each on its own settings row.
 row (`tenant_id, id, call_key, run_id, agent_kind, subject_id, lane, model, input_tokens,
 output_tokens, cost_micros, provider_request_id, outcome, created_at`), forced RLS, with
 `UNIQUE (tenant_id, call_key)` so a replay writes nothing twice. `run_id` and `subject_id` are
-null for calls outside a run. `call_key` is `agent:<kind>:model:<runId>:<subjectId>` in a run,
-`agent:<kind>:suggestion:<idempotencyKey>` for a G-19 suggestion and
-`voice:<CallSid>:model:<n>` for the receptionist (`voice-receptionist.md` V-12). It is append-only
+null for calls outside a run. `call_key` is `agent:<kind>:model:<runId>:<subjectId>:<n>` in a run,
+`agent:<kind>:suggestion:<idempotencyKey>:<n>` for a G-19 suggestion and
+`voice:<CallSid>:model:<n>` for the receptionist (`voice-receptionist.md` V-12). `<n>` counts the
+calls already made for that subject, from 0, so a retry is a new row (G-22). It is append-only
 apart from one move of `outcome` from `started` to `ok`, `error` or `invalid`.
 `cost_micros` is USD millionths from the injected price table (`modelPrices`); the server
 refuses to start when a configured lane's model has no price. `agent_runs` gains `model`,

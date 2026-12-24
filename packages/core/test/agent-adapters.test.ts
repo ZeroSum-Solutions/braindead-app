@@ -149,6 +149,17 @@ describe("worst case of the complete request (G-15, G-17)", () => {
     }
   });
 
+  it("covers the framing a provider bills on top of a body where every byte is a token", async () => {
+    const { body: answer } = JSON.parse(readFileSync(fileURLToPath(
+      new URL("./fixtures/model/cerebras-ok.json", import.meta.url)), "utf8")) as { body: Record<string, unknown> };
+    const model = createCerebrasModel({ apiKey: "k", fetch: async (_url, init) => ({ ok: true, status: 200, json: async () =>
+      ({ ...answer, usage: { prompt_tokens: Buffer.byteLength(init.body, "utf8") + 200, completion_tokens: 600 } }) }) });
+    const { usage } = await model.complete(req), worst = worstCase(VENDOR_MODEL_PRICES, model, req);
+    expect(usage.inputTokens).toBe(model.requestBytes(req) + 200);
+    expect(worst.inputTokens).toBeGreaterThanOrEqual(usage.inputTokens);
+    expect(worst.costMicros).toBeGreaterThanOrEqual(priceUsage(VENDOR_MODEL_PRICES, model.model, usage));
+  });
+
   it("the follow-up port measures the request of its own text model", () => {
     const text = createCerebrasModel({ apiKey: "k", fetch: replay("cerebras-ok").fetch }), fu = createFollowUpModel(text);
     const r = fu.request({ customerName: "K" } as never);
@@ -174,6 +185,8 @@ describe("lanes (G-18)", () => {
     const fake = createFakeTextModel("personal_data", () => ({ ok: true })), ac = new AbortController();
     expect(worstCase(prices, fake, small)).toEqual({ inputTokens: 7 + PROVIDER_FRAMING_TOKENS, outputTokens: 10, costMicros: 283 });
     expect(() => worstCase({}, fake, small)).toThrow(ValidationFailed);
+    for (const size of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, undefined as never, "7" as never])
+      expect(() => worstCase(prices, { ...fake, requestBytes: () => size }, small), String(size)).toThrow(ValidationFailed);
     expect(await fake.complete(req)).toMatchObject({ output: { ok: true }, usage: { inputTokens: 120, outputTokens: 60 } });
     ac.abort(new Error("stop"));
     await expect(fake.complete(req, ac.signal)).rejects.toThrow("stop");
