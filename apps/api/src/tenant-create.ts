@@ -85,10 +85,29 @@ function refuseUnsafe(input: Checked, existing: Existing, found: { tenantId: str
   ]);
 }
 
-/** Holds session advisory locks on one dedicated connection; destroys it on unlock failure. */
-export async function withSessionLocks<T>(pool: Pool, names: readonly string[], work: () => Promise<T>): Promise<T> {
+const LOCKS_ANSWER_MS = 2000;
+/** A connection that says nothing counts as lost. Without a limit a dead one would hold up the transaction that asked. */
+async function answered(query: Promise<unknown>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("The lock connection does not answer")), LOCKS_ANSWER_MS);
+  });
+  try { await Promise.race([query, late]); } finally { clearTimeout(timer); }
+}
+
+/**
+ * Holds session advisory locks on one dedicated connection, and destroys it when it is lost or cannot be unlocked.
+ * `work` gets a check to call before each write: it throws once the locks are gone. It asks the connection itself,
+ * because the driver may hear of the loss only later.
+ */
+export async function withSessionLocks<T>(
+  pool: Pool, names: readonly string[], work: (checkLocks: () => Promise<void>) => Promise<T>,
+): Promise<T> {
   const client = await pool.connect();
-  let clean = false;
+  let clean = false, lost: Error | undefined;
+  // The connection idles while the work runs. pg-pool does not listen on it then, and an unheard error ends the process.
+  const onLost = (error: Error) => { lost ??= error; };
+  client.on("error", onLost);
   try {
     await client.query("SELECT set_config('lock_timeout', $1, false)", ["30s"]);
     for (const name of names) {
@@ -97,25 +116,38 @@ export async function withSessionLocks<T>(pool: Pool, names: readonly string[], 
         throw error;
       }
     }
-    return await work();
+    const result = await work(async () => {
+      if (lost === undefined) try { await answered(client.query("SELECT 1")); } catch (error) { lost ??= error as Error; }
+      if (lost) throw lost;
+    });
+    // Without the locks nothing stopped another run, so the caller must look again.
+    if (lost) throw lost;
+    return result;
   } finally {
-    try { await client.query("SELECT pg_advisory_unlock_all()"); await client.query("RESET lock_timeout"); clean = true; }
-    catch { /* destroy client so session locks are dropped */ }
-    client.release(!clean);
+    if (lost === undefined) try {
+      await answered(client.query("SELECT pg_advisory_unlock_all(); RESET lock_timeout")); clean = true;
+    } catch { /* destroy client so session locks are dropped */ }
+    client.off("error", onLost);
+    client.release(!clean || lost !== undefined);
   }
 }
 
+export interface TenantCreateHooks {
+  readonly createOwnerUser?: () => Promise<void>;
+  /** Runs in the transaction that inserts the tenant, and only when it is inserted (sign-up.md SU-6). */
+  readonly onCreated?: (tx: Transaction, tenantId: string) => Promise<void>;
+}
 export async function createTenant(
-  deps: ProvisionOwnerDeps, raw: TenantCreateInput, hooks: { readonly createOwnerUser?: () => Promise<void> } = {},
+  deps: ProvisionOwnerDeps, raw: TenantCreateInput, hooks: TenantCreateHooks = {},
 ): Promise<TenantCreateSummary> {
   const input = checkTenantCreateInput(raw);
   return raw.dryRun ? execute(deps, input, true)
     : withSessionLocks(deps.service, [`tenant-create:email:${input.email}`, `tenant-create:key:${input.tenantId}`],
-      () => execute(deps, input, false, hooks));
+      (checkLocks) => execute({ ...deps, checkLocks }, input, false, hooks));
 }
 
 async function execute(
-  deps: ProvisionOwnerDeps, input: Checked, dryRun: boolean, hooks: { readonly createOwnerUser?: () => Promise<void> } = {},
+  deps: ProvisionOwnerDeps, input: Checked, dryRun: boolean, hooks: TenantCreateHooks = {},
 ): Promise<TenantCreateSummary> {
   let found = await deps.auth.findUser(input.email);
   if (!dryRun && hooks.createOwnerUser) {
@@ -129,9 +161,11 @@ async function execute(
     const timeZoneStep: TenantCreateSummary["timeZoneStep"] = input.timeZone === null
       ? "none" : existing.zone === input.timeZone ? "unchanged" : dryRun ? "would-set" : "set";
     if (!dryRun) {
-      if (tenant === "created")
+      await deps.checkLocks?.();
+      if (tenant === "created") {
         await tx.query("INSERT INTO tenants (tenant_id,name,provisioning_owner_email) VALUES ($1,$2,$3)", [input.tenantId, input.name, input.email]);
-      else if (existing.intendedOwner === null)
+        await hooks.onCreated?.(tx, input.tenantId);
+      } else if (existing.intendedOwner === null)
         await tx.query("UPDATE tenants SET provisioning_owner_email=$2 WHERE tenant_id=$1 AND provisioning_owner_email IS NULL",
           [input.tenantId, input.email]);
       if (timeZoneStep === "set") {
