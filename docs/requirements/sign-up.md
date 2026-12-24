@@ -156,7 +156,7 @@ its member row: that person then gets the operator's tenant, and the free one st
 | SU-7 | A failure at every Auth call, then a retry; two completions at once; two users for one address, together and one after the other; a lost or silent lock connection; the worker's own pool at its limit | same |
 | SU-3 | Under the runtime role: a signed-up tenant cannot read or change another one, and the role can neither create a tenant, bind an owner nor write the free mark | same |
 | SU-10 | Unsigned, wrong secret, wrong path, stale, replayed; the port against the routes | same |
-| SU-8, SU-9 | Each limit, the same answer for every address, a token with no claim, a dead session | with the API routes |
+| SU-8, SU-9 | Each limit, the same answer for every address, a token with no claim, a dead session | `apps/api/test/sign-up-routes.test.ts` |
 | SU-11 | Sign-up through the general setup, in a phone-size browser | with the dashboard |
 
 ## Known limits (revision 2)
