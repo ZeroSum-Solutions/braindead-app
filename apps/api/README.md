@@ -143,7 +143,8 @@ roll back the API and the workers only: keep the dashboard and the migration, be
 
 The tenant stop (agents.md G-28) too: its migration (`..._agent_tenant_stop.sql`), the dashboard, the
 workers, then the API. An older worker ignores holds and would send a held message, so the workers never
-go after the API. To roll back, roll back the API only.
+go after the API. To roll back, roll back the API only, and first settle the tenants that are stopped or
+have held messages: the older API can neither resume them nor stop their agents (G-28 has the steps).
 
 ## Environment
 
