@@ -135,7 +135,7 @@ const build = (shopify: ShopifyPort | null, shopifyAppHandle?: string,
     config: { allowedOrigins: [ORIGIN] },
     ...(shopify === null ? {} : { connections: {
       connector: {} as never, stateSecrets: { current: ["conn", "state", "e".repeat(32)].join("-") },
-      returnUrl: "https://app.haldenrowe.example/account/connections", limiter, shopify, ...edge } }),
+      returnUrl: "https://app.haldenrowe.example/account/connections", limiter, shopify, orderReplies: false, ...edge } }),
   });
 
 beforeEach(async () => {

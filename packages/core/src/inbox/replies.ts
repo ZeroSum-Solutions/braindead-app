@@ -8,7 +8,7 @@ import type { Transaction } from "@zs/db";
 import { pgErrCode, qFirst } from "../common.js";
 import { actionHandler, createTarget, idInUse, ownedTarget, rowOwned } from "../crm/rows.js";
 import { channelDestination } from "../delivery/policy.js";
-import { derivedId } from "../edge/ids.js";
+import { orderReplyApprovalId } from "../edge/ids.js";
 import { loadReply } from "../reads/inbox.js";
 
 export const DRAFT_REPLY_ACTION = "inbox.reply.draft", SEND_REPLY_ACTION = "inbox.reply.send"; // I-6: approval-gated.
@@ -25,8 +25,6 @@ export async function requireEmail(tx: Transaction, t: string, contactId: string
   if (email === null) throw new Conflict("The customer has no email address to reply to", { reason: "no_email" });
   return email;
 }
-/** connections.md C-33: the ID of a matched order reply's first proposal. No caller can choose an approval ID, so only that draft writes it. */
-export const orderReplyApprovalId = (t: string, replyId: string) => derivedId(t, replyId, "order-reply-approval");
 type OrderReplyLock = { readonly destination: string | null } | undefined;
 export const orderReplyLock = (tx: Transaction, t: string, replyId: string): Promise<OrderReplyLock> =>
   qFirst<{ destination: string | null }>(tx,

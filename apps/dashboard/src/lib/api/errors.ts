@@ -72,7 +72,7 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   destination_changed:
     "The customer's address changed since you opened this reply. Nothing was sent. Check the new address, then approve again.",
   order_reply_address:
-    "This reply can go only to the address the order was placed from. The customer has a different address now.",
+    "This reply can go only to the address the order was placed from. The customer has a different address now. For a new reply, the order must be looked up again.",
   store_not_connected: "No store is connected, so we cannot look up orders.",
   store_needs_reconnect: "Your store needs to be connected again before we can look up orders.",
   order_access_denied: "Your store does not let us check who placed an order.",

@@ -7,6 +7,7 @@ import {
 import type { Transaction } from "@zs/db";
 import { qAll, qFirst } from "../common.js";
 import { usableEmail } from "../delivery/policy.js";
+import { orderReplyApprovalId } from "../edge/ids.js";
 import { joinedBooking, type JoinedBookingCols } from "./booking.js";
 import { cursorAfter, decodeCursor, indexBy, microsToTimestamp, pageWithCursor, timestampToMicros } from "./cursor.js";
 
@@ -159,10 +160,15 @@ export async function getThread(
   const replies = kind === "visitor" ? [] : await qAll<ReplyRow>(tx,
     `${REPLY_SELECT} WHERE r.tenant_id=$1 AND r.contact_id=$2 AND r.status <> 'discarded'
       ORDER BY r.created_at DESC, r.id DESC LIMIT $3`, [tenantId, key, limit]);
+  // connections.md C-33: a reply with this proposal can go only to the address its order was placed from.
+  const locks = new Set(replies.length === 0 ? [] : (await qAll<{ id: string }>(tx,
+    "SELECT id FROM approvals WHERE tenant_id=$1 AND id = ANY($2::uuid[])", [tenantId, replies.map((r) => orderReplyApprovalId(tenantId, r.id))]))
+    .map((a) => a.id));
   const entries: ThreadEntry[] = [
     ...requests.map((r): ThreadEntry => ({ type: "request", id: r.id, at: r.created_at.toISOString(),
       channel: r.channel, status: r.status, name: r.submitted_name, notes: r.notes, booking: joinedBooking(r) })),
-    ...replies.map((r): ThreadEntry => ({ type: "reply", at: r.created_at.toISOString(), reply: replyRecord(r) })),
+    ...replies.map((r): ThreadEntry => ({ type: "reply", at: r.created_at.toISOString(), reply: replyRecord(r),
+      ...(locks.has(orderReplyApprovalId(tenantId, r.id)) ? { addressLocked: true } : {}) })),
     // A reply drafted in the same ms as a request answers it, so it sorts newer.
   ].sort((a, b) => a.at < b.at ? 1 : a.at > b.at ? -1
     : a.type !== b.type ? (a.type === "reply" ? -1 : 1) : entryId(a) < entryId(b) ? 1 : -1);

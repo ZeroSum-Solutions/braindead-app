@@ -15,7 +15,8 @@ import { sealToken } from "../../../packages/core/src/shopify/seal.js";
 
 const HOST = "worker.haldenrowe.example", INTERNAL = ["conn", "internal", "f".repeat(32)].join("-");
 const KEYS = parseSealKeys({ current: Buffer.alloc(32, 7).toString("base64"), currentId: "k1" }), PATH = "/v1/inbox/order-replies";
-let staff: MemberSetup, fake: FakeShopify, limited: boolean, deadline: AbortSignal | undefined, on: App, off: App, none: App;
+let staff: MemberSetup, fake: FakeShopify, limited: boolean, deadline: AbortSignal | undefined;
+let on: App, off: App, workerOff: App, none: App;
 const getH = useHarness({ clock }, async (h) => {
   staff = await signedInMember(h.database, h.fixture, h.a.tenantId, "staff");
   const [member] = await rows<{ id: string }>(h, "SELECT id FROM tenant_members WHERE tenant_id=$1 LIMIT 1", [h.a.tenantId]);
@@ -31,14 +32,14 @@ const getH = useHarness({ clock }, async (h) => {
 }, 120_000);
 
 const limiter: ConnectionLimiter = { take: async (_charges, o) => (deadline = o?.signal, limited ? { ok: false, retryAfterSeconds: 31 } : { ok: true }) };
-const app = (shopify: ShopifyPort | null) => createApp({
+const app = (shopify: ShopifyPort | null, orderReplies = true) => createApp({
   verifier: createHs256Verifier(SECRET, { clock }), sessionCheck: createLocalStubSessionCheck(getH().database.db, clock), clock,
   db: getH().database.db, generateId: randomUUID, config: { allowedOrigins: [ORIGIN] },
   ...(shopify === null ? {} : { connections: { connector: {} as never, stateSecrets: { current: "s".repeat(40) },
-    returnUrl: "https://app.haldenrowe.example/account/connections", limiter, shopify } }),
+    returnUrl: "https://app.haldenrowe.example/account/connections", limiter, shopify, orderReplies } }),
 });
-/** The API and the worker as two apps, with only the signed request between them. */
-const build = (orderReplies: boolean) => {
+/** The API and the worker as two apps, with only the signed request between them. Each has its own switch. */
+const build = (inApi: boolean, orderReplies: boolean) => {
   const native = createShopifyNativeWorker({
     service: (w) => asService(getH().database.servicePool, w), clock, hub: {} as HubPort, newId: randomUUID,
     client: createShopifyClient({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, apiVersion: "2026-10", timeoutMs: 1000,
@@ -48,10 +49,10 @@ const build = (orderReplies: boolean) => {
   const worker = connectionsInternalRoutes({
     worker: { takeNonce: async () => true } as never, native, env: "preview", secrets: { current: INTERNAL }, clock });
   return app(createHttpShopifyPort({ workerUrl: `https://${HOST}`, env: "preview", secrets: { current: INTERNAL }, clock,
-    fetch: async (i, init) => worker.request(String(i), init) }));
+    fetch: async (i, init) => worker.request(String(i), init) }), inApi);
 };
 beforeEach(() => {
-  [fake, limited, on, off, none] = [new FakeShopify(), false, build(true), build(false), app(null)];
+  [fake, limited, on, off, workerOff, none] = [new FakeShopify(), false, build(true, true), build(false, true), build(true, false), app(null)];
   fake.currentAccess.add("shpat_test"); fake.tokenShop.set("shpat_test", SHOP);
 });
 
@@ -110,13 +111,15 @@ describe("order replies over HTTP (C-33)", () => {
     stock(email);
     const start = await drafts(), status = async (...p: Parameters<typeof ask>) => (await ask(...p)).status;
     expect([await status(good, { token: "nope" }), await status(good, { to: none }), await status(good, { to: off }),
-      await status(good, { token: h.b.token }), await status({ contactId: randomUUID(), orderNumber: "1" })]).toEqual([401, 404, 404, 403, 403]);
+      await status(good, { to: workerOff }), await status(good, { token: h.b.token }), await status({ contactId: randomUUID(), orderNumber: "1" })])
+      .toEqual([401, 404, 404, 404, 403, 403]);
     for (const bad of [{ contactId }, { ...good, orderNumber: "1 OR 2" }, { ...good, replyEmail: email }, { ...good, matched: true }])
       expect(await status(bad), JSON.stringify(bad)).toBe(400);
     expect((await call(on, "POST", PATH, { token: staff.token, body: good })).status).toBe(400);
     limited = true;
     const slow = await ask(good);
     expect([slow.status, slow.headers.get("retry-after"), fake.calls.length]).toEqual([429, "31", 0]);
+    expect(await status(good, { to: off })).toBe(404); // Off answers the same with the limit used up.
     limited = false;
     const conflict = async () => { const res = await ask(good); return [res.status, errorOf(res).details]; };
     fake.graphqlErrors = [{ message: "x", extensions: { code: "ACCESS_DENIED" } }];

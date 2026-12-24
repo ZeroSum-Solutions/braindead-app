@@ -19,6 +19,7 @@ type Ask = Parameters<ShopifyPort["orderLookup"]>[0];
 let env: TestEnv, owner: string, staff: string, connId: string, provider: FakeProvider;
 let phone = 1000, asked: Ask[], charged: string[], limited: boolean, during: (() => Promise<unknown>) | null, answer: ShopifyOrderLookupResponse | Error;
 const extra = (): Partial<EdgeDependencies> => ({ connections: {
+  orderReplies: true,
   connector: {} as ConnectorPort, stateSecrets: { current: "s".repeat(40) },
   limiter: { take: async (c) => {
     charged = [...charged, ...c.map((x) => x.key)];
@@ -55,6 +56,9 @@ const worker = () => makeDeliveryWorker(env, provider, { settle: true, report: (
 const approveOnly = (approvalId: string, by = owner) =>
   memberDispatch(env.deps(extra()), { tenantId: env.a, actorId: by })(mkCmd(env.a, "approval.approve", "approval", approvalId, { approvalId }));
 const LOCKED = { reason: "order_reply_address" };
+/** What the thread says about each reply. The field is left out, not false, for a reply that is no order reply. */
+const entriesOf = async (contactId: string) => (await s(owner).getThread(`c_${contactId}`)).entries.flatMap((e) =>
+  e.type === "reply" ? [{ id: e.reply.id, reason: e.reply.deliveryReason, locked: "addressLocked" in e ? e.addressLocked : "left out" }] : []);
 
 beforeAll(async () => {
   env = await createTestEnv(START);
@@ -153,6 +157,19 @@ describe("drafting an order reply (C-33)", () => {
     await clearE(contactId);
     await expectErr(draft(contactId), "Conflict", { reason: "no_email" });
     expect([asked, charged]).toEqual([[], []]);
+  });
+
+  it("answers 404 when switched off or without the store port, even with the limit used up: it charges nothing and asks nobody", async () => {
+    const { contactId } = await customer(), key = randomUUID(), first = await draft(contactId, key), before = await counts();
+    limited = true; asked = []; charged = [];
+    const { orderReplies: _, ...unset } = extra().connections!, { shopify: _s, ...noStore } = extra().connections!;
+    for (const connections of [{ ...unset, orderReplies: false }, unset, noStore]) {
+      const session = env.session(env.a, staff, { connections });
+      await expectErr(session.draftOrderReply({ contactId, orderNumber: "1001" }, randomUUID()), "NotFound");
+      // A repeated key still gets its first answer.
+      expect(await session.draftOrderReply({ contactId, orderNumber: "#1001" }, key)).toEqual(first);
+    }
+    expect([asked, charged, await counts()]).toEqual([[], [], before]);
   });
 
   it("reads no store for a business whose plan is read-only, but still answers a repeated key", async () => {
@@ -299,6 +316,7 @@ describe("the address lock (C-33, A-16)", () => {
     env.advance(60_000);
     await worker().runOnce();
     expect([(await replyOf(m.replyId)).status, provider.calls.length]).toEqual(["failed", 0]);
+    expect(await entriesOf(m.contactId)).toEqual([{ id: m.replyId, reason: "destination_changed", locked: true }]);
     const before = await counts();
     await expectErr(approve(m.replyId), "Conflict", LOCKED);
     await setE(m.contactId, m.email);
@@ -312,6 +330,7 @@ describe("the address lock (C-33, A-16)", () => {
     await setE(m.contactId, m.next);
     const err = await catchActionError(approve(m.replyId));
     expect(err.details).toMatchObject({ reason: "destination_changed", destination: m.next });
+    expect(await entriesOf(m.contactId)).toEqual([{ id: m.replyId, reason: null, locked: "left out" }]);
     expect((await approve(m.replyId)).result.status).toBe("approved");
   });
 });
@@ -348,7 +367,12 @@ describe("the fixed text (C-33)", () => {
     const none = { carrier: null, trackingNumber: null, trackingUrl: null };
     expect(words({ shipments: [{ status: "shipped", parcels: [{ ...none, carrier: "Royal Mail" }, { ...none, trackingNumber: "AB1" },
       { ...none, trackingUrl: "https://track.example.com/1" }] }] }))
-      .toBe(`${head}\n\nShipment 1: shipped.\nRoyal Mail\ntracking number AB1\nTrack it: https://track.example.com/1${close}`);
+      .toBe(`${head}\n\nShipment 1: shipped.\n\nParcel 1:\nRoyal Mail\n\nParcel 2:\ntracking number AB1\n\nParcel 3:\nTrack it: https://track.example.com/1${close}`);
+    // The link of one parcel never stands under the number of another. A parcel that we know nothing about has no number of its own.
+    const two = [{ carrier: "Royal Mail", trackingNumber: "AB1", trackingUrl: null }, none, { ...none, trackingNumber: "AB2", trackingUrl: "https://track.example.com/2" }];
+    expect(words({ shipments: [{ status: "shipped", parcels: two }, { status: "delivered", parcels: [none, two[0]!] }] }))
+      .toBe(`${head}\n\nShipment 1: shipped.\n\nParcel 1:\nRoyal Mail, tracking number AB1\n\nParcel 2:\ntracking number AB2\nTrack it: https://track.example.com/2`
+        + `\n\nShipment 2: delivered.\nRoyal Mail, tracking number AB1${close}`);
   });
 
   const MORE = "There may be more to this order than this email shows. Write to us if something is missing.";

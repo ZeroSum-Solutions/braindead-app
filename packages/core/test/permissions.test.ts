@@ -61,7 +61,7 @@ let env: TestEnv, hour = 9, shade = 1, pubSlot = 0, custSlot = 0, startSlot = 0,
 let t: { tenantId: string; resourceId: string; pipelineId: string; stages: [string, string]; ownerId: string;
   dealId: string; contactId: string; pageId: string; publicResourceId: string; siteId: string; releaseId: string };
 /** Every lookup answers `not_matched`: the matrix is about who may ask. */
-const connections = { connector: {} as ConnectorPort, stateSecrets: { current: "s".repeat(32) }, limiter: { take: async () => ({ ok: true as const }) },
+const connections = { orderReplies: true, connector: {} as ConnectorPort, stateSecrets: { current: "s".repeat(32) }, limiter: { take: async () => ({ ok: true as const }) },
   shopify: { orderLookup: async () => ({ outcome: "not_matched" as const }) } as unknown as ShopifyPort };
 const extra = () => ({ connections, bookingKeys, billing: { stripe, plans: stubPlans() }, calendar: cal, sites, images });
 const sFor = (actor: string, tid = t.tenantId): Session => env.session(tid, actor, extra());

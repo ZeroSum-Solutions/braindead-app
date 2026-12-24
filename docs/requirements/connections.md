@@ -1177,8 +1177,9 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     from another address is answered by a person.
 - **C-32 The order lookup.** Worker operation `order_lookup` (`POST /internal/shopify/order_lookup`),
   body `{tenantId, orderNumber, replyEmail}`, native tier only.
-  - **Off by default.** Worker variable `ORDER_REPLIES` (`on` or `off`, default `off`). Off
-    answers `off` and reads nothing; a worker without the native tier has no such route (404). The buyer email needs protected customer data Level 2, so
+  - **Off by default.** `ORDER_REPLIES` (`on` or `off`, default `off`), in the worker project and in the API project. The worker, when
+    off, answers `off` and reads nothing; a worker without the native tier has no such route (404). The API, when off, answers C-33's
+    route 404 before it charges a limit or asks the worker. Turn it on in the worker first, and off in the API first. The buyer email needs protected customer data Level 2, so
     production turns it on only after (1) Shopify has granted Level 2 to the app, (2) the listing's data
     answers and the privacy page name order replies, and (3) C-34 is built.
   - **The tenant's own store.** It loads the connection by `tenant_id`, tier `native`, toolkit `shopify` and
@@ -1213,12 +1214,13 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
   - **Logs.** One `order_lookup` line: tenant, connection ID, code and timing. `matched` and `not_matched` are both
     logged as `answered`, and a lookup that our own database broke as `failed`, a warning (the caller gets an error).
     Never the number, either address or the order.
-  - Deploy order: the workers first, then the API (C-33 calls it).
+  - Deploy order: the workers first, then the API (C-33 calls it). The dashboard comes before the switch is turned on in the API: one
+    from before `addressLocked` (C-33) cannot read a thread that has it.
 - **C-33 The drafted reply.** `POST /v1/inbox/order-replies {contactId, orderNumber}` with an
   `Idempotency-Key`, permission `inbox.drafts`. It runs one action, `inbox.order-reply.draft`, target the new reply, and
-  answers 201 `{replyId, approvalId, matched, connectionId, orderId}` (the last two null when not matched). Members only: no
+  answers 201 `{actionId, result: {replyId, approvalId, matched, connectionId, orderId}}` (the last two null when not matched). Members only: no
   automation token has a scope for it, and it can never be a proposal (`approvals.md` A-5).
-  - The API reads the contact's address (409 `no_email` without one) and the plan (409 `plan_read_only`, PL-8), charges
+  - The API checks that it is switched on (404, C-32), reads the contact's address (409 `no_email` without one) and the plan (409 `plan_read_only`, PL-8), charges
     C-12's two buckets, asks the worker, and only then opens the action's transaction. No transaction is held while Shopify answers. A retry with the
     same key returns the first draft and asks nobody; the same key for another order is refused.
   - **When the store cannot be read** nothing is written. `off`, and an API without the native tier: 404. `not_connected`: 409
@@ -1234,7 +1236,8 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     - Matched: the order's name and date (in the business's time zone), its progress in plain words, and each shipment's
       status, carrier, tracking number and link. Beside shipments, the order's progress is told only as far as it is about
       the rest of the order ("Part of it has not shipped yet"): Shopify calls an order fulfilled as soon as a label is made, and
-      "it has shipped" above "being prepared" would be two answers. A cancelled order says so in place of its progress.
+      "it has shipped" above "being prepared" would be two answers. When a shipment has more than one parcel, each stands apart under
+      its own number ("Parcel 2:"), so no link reads as the one of the number above it. A cancelled order says so in place of its progress.
       A status that we do not know is said to be not available. The text stays within a reply's 5000 characters: a shipment
       that does not fit is left out whole. When one was left out, or the lookup answered `truncated`, the text says that there may be more.
     - Not matched: "We could not match that order number to this email address, so we cannot share any order
@@ -1246,7 +1249,9 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     an approval (from the Inbox or by its ID) and a send are refused (409 `order_reply_address`) and write nothing. The new
     proposal and the new draft that A-16 makes for a changed address never happen for it. The way forward is a new lookup.
     A reply that is no longer a draft, or that another owner approved, says that first. An unmatched draft names no order
-    and keeps A-16 as it is.
+    and keeps A-16 as it is. A thread marks a matched draft with `addressLocked: true` (`inbox-home.md` I-3): when delivery stopped it
+    because the address changed, the Inbox says that the order must be looked up again and does not offer "Draft again". For a customer without an address it
+    asks for the address the order was placed from, not for any address.
   - The action's payload, result and event hold IDs, the number that was asked for and the outcome, never the text.
   - A drafted order reply is a reply like any other once it exists: whoever can read the thread can read it, an
     `inbox:read` token included (`hub-access.md` H-2).
@@ -1304,9 +1309,7 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
   number exists and nothing else. A customer cannot: they see only what an owner later approves.
 - Staff with `inbox.drafts` can ask about an order whose buyer is one of the business's own contacts and read the draft. So can
   whoever holds an `inbox:read` token, once it is drafted.
-- An approver sees the bound address and the text. The dashboard does not mark the draft as an order reply.
-- When delivery stopped an order reply because the customer's address changed, the Inbox still offers "Draft again for the
-  new address". It answers `order_reply_address`. It goes when the dashboard gets its own order lookup.
+- An approver sees the bound address and the text. The dashboard does not mark the draft as an order reply until delivery stops it.
 - The address lock and the erasure (C-34) cover the drafted reply. Words that a member copies out of it into another
   reply are an ordinary reply: only the owner who approves that one checks where it goes.
 
@@ -1387,6 +1390,6 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
   `CONNECTIONS_CRON_SCHEDULE`.
 - API project: `CONNECTIONS_WORKER_URL`, `CONNECTIONS_ENV`, `CONNECTIONS_INTERNAL_SECRET`,
   `CONNECTIONS_INTERNAL_PREVIOUS_SECRET` (optional), `CONNECTIONS_STATE_SECRET`,
-  `CONNECTIONS_STATE_PREVIOUS_SECRET` (optional), `CONNECTIONS_RETURN_URL`. The four secrets,
+  `CONNECTIONS_STATE_PREVIOUS_SECRET` (optional), `CONNECTIONS_RETURN_URL`, `ORDER_REPLIES` (optional, C-32). The four secrets,
   previous ones included, must all differ; the API refuses to start otherwise.
 - Dashboard project: nothing new beyond its existing API address.

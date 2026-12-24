@@ -13,7 +13,7 @@ A-11 reads gain the `send` view. A-1..A-15 are otherwise unchanged.
 Revision 7 (2026-12-24, ZSB-25): `status=pending` in A-11 leaves out expired requests, and
 A-17 adds what the approvals queue shows and counts. The rest is unchanged.
 Revision 9 (2026-12-24, ZSB-73): A-16 names one exception, an order reply (`connections.md` C-33), and A-5 lists the
-action that drafts one among those that can never be proposed. (Revision 8 is reserved for ZSB-25.)
+action that drafts one among those that can never be proposed.
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
 
 Scope: two tenant records the rest of M3 builds on.

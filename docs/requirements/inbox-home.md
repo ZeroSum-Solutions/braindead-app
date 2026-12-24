@@ -11,7 +11,7 @@ earlier check. Revision 5 (2026-11-22, inbound-email.md IE-24, slice 1): sender 
 received email. I-1 adds the sender thread, I-2 the `e_` ID, I-3 the metadata-only `email` entry
 and I-8 its summary; member sessions only. Slice 3 extends these rules to customer threads.
 The I-6 notes of 2026-11-22 (ZSB-41) follow `approvals.md` A-16 and `delivery.md`
-revision 6: the proposal and the send event bind the customer's address. Revision 6 (ZSB-73): I-5 and I-6 name
+revision 6: the proposal and the send event bind the customer's address. Revision 6 (ZSB-73): I-3, I-5 and I-6 name
 the order reply (`connections.md` C-33).
 
 Scope: the owner's Inbox (one thread per customer, built from what people send through the
@@ -60,7 +60,8 @@ with no thread, is a 404 with the fixed `NotFound` body.
   channel (`booking_page` or `widget`), review status, and the booking it made (resource and
   times) when it has one. The notes are the form message; the booking is the booking message.
 - `reply`: one per reply that is not discarded: text, status (`draft`, `approved`, `sent`,
-  `failed`), who drafted it and when, who approved it and when, and when delivery settled.
+  `failed`), who drafted it and when, who approved it and when, and when delivery settled. A reply about a matched
+  order also has `addressLocked: true`; any other reply has no such field (revision 6, `connections.md` C-33).
 - `email` (revision 5, sender threads only): one per shown received email: sender address and
   name (null until the content worker reads it), subject (one line, or null), received time and
   `contentPending` (true while the row is `received`). No text yet (inbound-email.md slice 2).
@@ -124,7 +125,8 @@ Nothing in M3c sends. The delivery worker (M3d) reads the event, takes the addre
 contact at delivery time (and stops the send `destination_changed` when it is no longer the
 bound one; the reply read then shows `deliveryReason`, and an owner sees "Not sent: the customer's
 address changed after approval" with a "Draft again for the new address" button that calls
-`approveReply` on it and reloads the thread with the new draft to approve; the approve button
+`approveReply` on it and reloads the thread with the new draft to approve, or, for a reply with `addressLocked`,
+that the order must be looked up again and no button; the approve button
 sends the address the thread showed, so a stale screen gets 409 `destination_changed`), re-checks the approval (A-10), consent and suppression, and settles the reply
 once through its settle hook, `settleReplyDelivery(tx, tenantId, messageId, outcome, at)`
 (`approved` to `sent` or `failed`; a no-op for any other message or a settled reply). Whatever

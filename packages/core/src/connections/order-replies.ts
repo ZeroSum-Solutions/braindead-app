@@ -13,9 +13,9 @@ import { pgErrCode, qHit } from "../common.js";
 import { actionHandler, createTarget, idInUse, rowOwned } from "../crm/rows.js";
 import { keyedEnvelope, parseInput, parseKey } from "../edge/dispatch-util.js";
 import { ConnectionsRefused } from "../edge/errors.js";
-import { derivedId } from "../edge/ids.js";
+import { derivedId, orderReplyApprovalId } from "../edge/ids.js";
 import type { EdgeDependencies } from "../edge/session.js";
-import { SEND_REPLY_ACTION, currentEmail, orderReplyApprovalId, requireEmail } from "../inbox/replies.js";
+import { SEND_REPLY_ACTION, currentEmail, requireEmail } from "../inbox/replies.js";
 import { runCharges } from "./limits.js";
 import { chargeLimiter, tryConnector, withDeadline } from "./shared.js";
 
@@ -54,12 +54,13 @@ export function orderReplyBody(order: OrderStatus | null, business: string, time
   const room = MAX_REPLY_LENGTH - close.length - MORE_TEXT.length - 2;
   let more = order.truncated;
   for (const [i, s] of order.shipments.entries()) {
-    const lines = [`Shipment ${i + 1}: ${SHIPMENT[s.status]}.`, ...s.parcels.flatMap((p) => [
-      ...(p.carrier === null && p.trackingNumber === null ? []
-        : [[p.carrier, p.trackingNumber && `tracking number ${p.trackingNumber}`].filter(Boolean).join(", ")]),
-      ...(p.trackingUrl === null ? [] : [`Track it: ${p.trackingUrl}`])])];
+    const parcels = s.parcels.map((p) => [
+      [p.carrier, p.trackingNumber && `tracking number ${p.trackingNumber}`].filter(Boolean).join(", "),
+      p.trackingUrl && `Track it: ${p.trackingUrl}`].filter(Boolean).join("\n")).filter(Boolean);
+    // Each of several parcels under its own number, so a link is never read as the one of the number above it.
+    const lines = parcels.length < 2 ? parcels.map((p) => `\n${p}`) : parcels.map((p, j) => `\n\nParcel ${j + 1}:\n${p}`);
     // Whole shipments only: a cut link or number would be wrong.
-    const next = `${body}\n\n${lines.join("\n")}`;
+    const next = `${body}\n\nShipment ${i + 1}: ${SHIPMENT[s.status]}.${lines.join("")}`;
     if (next.length > room) { more = true; break; }
     body = next;
   }
@@ -128,7 +129,8 @@ export function createOrderReplyDraft(host: {
       await runWith(config)({ actionType: ORDER_REPLY_DRAFT_ACTION, ...rest, payload: { replyId: id, ...req } }), "result");
     const first = await read("inbox.drafts", async (tx) => {
       if (await qHit(tx, "SELECT 1 FROM actions WHERE tenant_id=$1 AND idempotency_key=$2", [tenantId, rest.idempotencyKey])) return "replay";
-      if (!deps.connections?.shopify) throw new NotFound();
+      // Off is checked before anything is charged: a switched-off feature must not use up the business's limit.
+      if (!deps.connections?.orderReplies || !deps.connections.shopify) throw new NotFound();
       if (!(await rowOwned(tx, "SELECT 1 FROM crm_contacts WHERE tenant_id=$1 AND id=$2", [tenantId, req.contactId])))
         throw new TenantDenied("Contact is not owned by this tenant");
       // The dispatcher checks the plan again. Here it saves a read of the store for a draft that cannot be written.
