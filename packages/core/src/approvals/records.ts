@@ -1,7 +1,7 @@
 // Approval rows and shared checks (approvals.md A-3, A-7, A-10, A-15, A-16). The A-11 reads are in reads.ts.
 import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
-import { asObj, qFirst } from "../common.js";
+import { asObj, qFirst, readLocked } from "../common.js";
 import { deliveryContentDigest } from "../delivery/policy.js";
 import { sendDigest } from "../templates/render.js";
 
@@ -42,9 +42,11 @@ export const approvalRecord = (r: ApprovalRow, now: Date): Omit<C.ApprovalRecord
   revokedBy: r.revoked_by, revokedAt: iso(r.revoked_at), revokeNote: r.revoke_note,
   executedActionId: r.executed_action_id, send: sendView(r),
 });
-export const loadApproval = async (tx: Transaction, tId: string, id: string, lock?: "update" | "share") =>
-  (await qFirst<ApprovalRow>(tx, `SELECT ${APPROVAL_COLUMNS} FROM ${APPROVAL_FROM}
-    WHERE a.tenant_id=$1 AND a.id=$2${lock ? ` FOR ${lock.toUpperCase()} OF a` : ""}`, [tId, id])) ?? null;
+export const loadApproval = async (tx: Transaction, tId: string, id: string, lock?: "update" | "share") => {
+  const read = () => qFirst<ApprovalRow>(tx, `SELECT ${APPROVAL_COLUMNS} FROM ${APPROVAL_FROM}
+    WHERE a.tenant_id=$1 AND a.id=$2${lock ? ` FOR ${lock.toUpperCase()} OF a` : ""}`, [tId, id]);
+  return (await (lock ? readLocked(read) : read())) ?? null;
+};
 export const approvedBinding = (r: ApprovalRow): C.ActionBinding | null =>
   r.status !== "approved" || r.decided_by === null ? null : {
     tenantId: r.tenant_id, actorId: r.decided_by, actionType: r.action_type,

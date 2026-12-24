@@ -1,6 +1,6 @@
 # M3b: approval and source records
 
-Status: contract for M3b (2026-10-20), revision 9 (2026-12-24). Revision 2 (review round 1):
+Status: contract for M3b (2026-10-20), revision 10 (2026-12-24). Revision 2 (review round 1):
 A-2, A-6, A-7, A-14, F-5. Revision 3 (audit B1): F-4 limits `observedAt` to UTC years 0001
 through 9999, the range CRM consent (crm.md C-9) and booking instants also apply. Records and
 replays accept any stored UTC ISO instant, and a derived `fresh_until` or a clock outside the
@@ -15,6 +15,7 @@ A-17 adds what the approvals queue shows and counts. The rest is unchanged.
 Revision 8 (2026-12-24, ZSB-29): A-17 names a seat as requester (`agents.md` G-23).
 Revision 9 (2026-12-24, ZSB-73): A-16 names one exception, an order reply (`connections.md` C-33), and A-5 lists the
 action that drafts one among those that can never be proposed.
+Revision 10 (2026-12-24, ZSB-73): A-16, nothing more is proposed about an order reply that is no longer a draft (`connections.md` C-34).
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
 
 Scope: two tenant records the rest of M3 builds on.
@@ -255,8 +256,11 @@ message to one address, not to whatever address the contact has when the worker 
 - Order replies (revision 9, `connections.md` C-33). A reply that tells a customer about a matched order may go only
   to the address the order was placed from. It is never proposed or drafted again for another address: while the
   contact's address is not the matched one, the proposal, the approval (`approveReply` or by its ID) and the send answer
-  409 `order_reply_address` and write nothing: no proposal is withdrawn and none is made. An approval that was decided
-  before the address changed stays `approved` and runs only once the address is the matched one again.
+  409 `order_reply_address` and write nothing: no proposal is withdrawn and none is made. (An address that is saved at the
+  same moment as an approval or a send: `connections.md` C-33.) An approval that was decided
+  before the address changed stays `approved` and runs only once the address is the matched one again. Once such a reply is
+  no longer a draft, `approval.request` for any action on it answers 409 `not_draft` (revision 10), so that nobody's words about the
+  order are stored after its erasure (C-34).
 - Read. A-11 records of `inbox.reply.send` carry `send: {contactId, channel, destination,
   subject, body}`: the bound address from the stored payload and the reply's words, so the
   queue shows what the owner approves. Other action types carry `send: null`.

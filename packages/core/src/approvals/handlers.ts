@@ -4,7 +4,7 @@ import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
 import { pgErrCode, pgErrConstraint } from "../common.js";
 import { idInUse, parseOrFail, tenantVisible } from "../crm/rows.js";
-import { SEND_REPLY_ACTION, replySendPayload } from "../inbox/replies.js";
+import { SEND_REPLY_ACTION, holdOrderReply, replySendPayload } from "../inbox/replies.js";
 import { PUBLIC_REQUEST_ACTION } from "../intake/public-request.js";
 import { requireMember } from "../members/access.js";
 import { cannotBeApproved } from "./policy.js";
@@ -32,9 +32,10 @@ export const requestApprovalHandler: ActionHandler = {
     const { payload: p } = parseOrFail(C.requestApprovalCommandSchema, command), { action } = p;
     if (cannotBeApproved(action.actionType) || action.actionType === PUBLIC_REQUEST_ACTION)
       throw new C.ValidationFailed("That action cannot be approved");
+    const aboutReply = action.target.type === "inbox_reply";
+    if (aboutReply) await holdOrderReply(tx, t, action.target.id);
     // A-16: bind server-read destination address; requester cannot name one.
-    const proposed = action.actionType === SEND_REPLY_ACTION && action.target.type === "inbox_reply"
-      ? await replySendPayload(tx, t, action.target.id) : action.payload;
+    const proposed = action.actionType === SEND_REPLY_ACTION && aboutReply ? await replySendPayload(tx, t, action.target.id) : action.payload;
     await tx.query(
       `INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
