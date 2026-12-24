@@ -187,7 +187,7 @@ an open task (`agent.task.expire`, `.complete`, `.fail`, `.wait`, `.settle`, `.c
 `outreach.campaign.pause`, `outreach.prospect.stop`) and the
 removals (`member.remove`, `connection.disconnect`, `calendar.google.disconnect`,
 `automation.token.revoke`, `approval.reject`, `approval.revoke`, `inbox.reply.discard`,
-`outreach.mailbox.disconnect`) and the customer's own cancel (`booking.self_cancel`). The list
+`outreach.mailbox.disconnect`, `alert.device.remove`) and the customer's own cancel (`booking.self_cancel`). The list
 is `READ_ONLY_ALLOWED_ACTIONS` in `packages/core/src/billing/plan-gate.ts`. Anything
 else is refused with 409 `plan_read_only`. Reads always work, so an owner can see and export the
 data. **Limits** (PL-1) apply to a tenant whose record names a plan, or a free tenant (PL-27): before `member.invite`,

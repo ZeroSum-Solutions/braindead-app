@@ -106,7 +106,7 @@ export async function createServer(
           warn("Twilio webhook not applied", { kind: e.kind, messageSid: e.messageSid, reason: e.outcome.reason });
       },
     } }),
-    ...(env.outreach === null ? {} : { outreach: env.outreach }),
+    ...(env.outreach === null ? {} : { outreach: env.outreach }), ...(env.alerts === null ? {} : { alerts: env.alerts }),
     ...(ap === null ? {} : { activepieces: { keySecrets: ap.keySecrets, urlPolicy: { allowLoopback: ap.allowLoopback } } }),
     onError: (error) => console.error("Unhandled API error", error), ready: () => checkDatabase(pool),
   });

@@ -80,6 +80,11 @@ export const CORE_V1_ROUTES = [
     ...(["approve", "reject", "revoke"] as const).map((op): RouteDef => ["post", `/:id/${op}`, async (c) =>
       s(c)[`${op}Approval`](pid(c), await body(c), key(c))]),
   ])],
+  ["/v1/alerts", routes([
+    ["get", "/", (c) => s(c).getAlerts()],
+    ["post", "/devices", async (c) => s(c).addAlertDevice(await body(c), key(c)), 201],
+    ["delete", "/devices/:id", (c) => s(c).removeAlertDevice(pid(c), key(c))],
+  ])],
   ["/v1/sources", routes([
     ["get", "/", (c) => s(c).listSources(c.req.query())],
     ["post", "/", async (c) => s(c).observeSource(await body(c), key(c))],
