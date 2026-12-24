@@ -10,6 +10,8 @@ export interface AuthStore {
   sessionIsLive(sessionId: string): Promise<boolean>;
   endSession(sessionId: string): Promise<void>;
   endUserSessions(userId: string, keep?: string): Promise<void>;
+  createUser(email: string, appMetadata: Record<string, unknown>): Promise<FakeUser>;
+  setAppMetadata(id: string, changes: Record<string, unknown>): Promise<FakeUser | null>;
 }
 export function memoryAuthStore(users: FakeUser[]): AuthStore & { sessions: Map<string, string> } {
   const sessions = new Map<string, string>();
@@ -23,10 +25,22 @@ export function memoryAuthStore(users: FakeUser[]): AuthStore & { sessions: Map<
     endUserSessions: async (userId, keep) => {
       for (const [id, owner] of sessions) if (owner === userId && id !== keep) sessions.delete(id);
     },
+    createUser: async (email, appMetadata) => {
+      const user = { id: randomUUID(), email, appMetadata };
+      users.push(user);
+      return user;
+    },
+    setAppMetadata: async (id, changes) => {
+      const user = users.find((u) => u.id === id);
+      if (user) user.appMetadata = { ...user.appMetadata, ...changes };
+      return user ?? null;
+    },
   };
 }
 export interface FakeGoTrueOptions {
   jwtSecret: string; issuer: string; anonKey: string; store: AuthStore; ttlSeconds?: number; now?: () => number;
+  /** Opens the admin API for users (find, create, change app metadata) to this key. Closed when unset. */
+  serviceKey?: string;
 }
 export interface FakeGoTrue {
   handle(request: Request): Promise<Response>;
@@ -73,6 +87,21 @@ export function createFakeGoTrue(options: FakeGoTrueOptions): FakeGoTrue {
       return payload as { sub: string; session_id: string };
     } catch { return null; }
   }
+  async function admin(req: Request, url: URL): Promise<Response> {
+    const key = options.serviceKey;
+    if (!key || req.headers.get("apikey") !== key || req.headers.get("authorization") !== `Bearer ${key}`) return err(401, "no_authorization", "No");
+    const id = url.pathname.split("/")[5];
+    const body = (await req.json().catch(() => ({}))) as { email?: string; app_metadata?: Record<string, unknown> };
+    if (id) {
+      const user = req.method === "PUT" ? await options.store.setAppMetadata(id, body.app_metadata ?? {})
+        : req.method === "GET" ? await options.store.userById(id) : null;
+      return user ? json(200, userJson(user)) : err(404, "user_not_found", "User not found");
+    }
+    const user = await options.store.userByEmail(body.email ?? url.searchParams.get("filter") ?? "");
+    if (req.method === "GET") return json(200, { aud: "authenticated", users: user && url.searchParams.get("page") === "1" ? [userJson(user)] : [] });
+    if (req.method !== "POST" || !body.email) return err(405, "unsupported", "Not supported");
+    return user ? err(422, "email_exists", "Email exists") : json(200, userJson(await options.store.createUser(body.email, body.app_metadata ?? {})));
+  }
   async function handle(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const [method, path] = [req.method, url.pathname];
@@ -81,6 +110,7 @@ export function createFakeGoTrue(options: FakeGoTrueOptions): FakeGoTrue {
       const link = lastLinks.get((url.searchParams.get("email") ?? "").toLowerCase());
       return link ? json(200, { link }) : json(404, { error: "no_link" });
     }
+    if (path.startsWith("/auth/v1/admin/users")) return admin(req, url);
     if (req.headers.get("apikey") !== options.anonKey) return err(401, "no_api_key", "Invalid API key");
     const body = method === "POST" ? ((await req.json().catch(() => ({}))) as Record<string, unknown>) : {};
     if (path === "/auth/v1/otp" && method === "POST") {
@@ -143,7 +173,10 @@ export function createFakeGoTrue(options: FakeGoTrueOptions): FakeGoTrue {
   };
 }
 
-export async function serveFakeGoTrue(fake: FakeGoTrue): Promise<{ url: string; close(): Promise<void> }> {
+export const serveFakeGoTrue = (fake: FakeGoTrue) => serveOnLoopback(fake.handle);
+export async function serveOnLoopback(
+  handle: (request: Request) => Response | Promise<Response>,
+): Promise<{ url: string; close(): Promise<void> }> {
   const server: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => chunks.push(c));
@@ -151,13 +184,13 @@ export async function serveFakeGoTrue(fake: FakeGoTrue): Promise<{ url: string; 
       const headers = new Headers();
       for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string") headers.set(k, v);
       const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
-      fake.handle(new Request(`http://${req.headers.host}${req.url}`, { method: req.method ?? "GET", headers, ...(body ? { body } : {}) }))
+      Promise.resolve(handle(new Request(`http://${req.headers.host}${req.url}`, { method: req.method ?? "GET", headers, ...(body ? { body } : {}) })))
         .then(async (r) => { res.writeHead(r.status, Object.fromEntries(r.headers)).end(Buffer.from(await r.arrayBuffer())); },
           () => res.writeHead(500).end());
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const addr = server.address();
-  if (!addr || typeof addr === "string") throw new Error("fake GoTrue did not get a port");
+  if (!addr || typeof addr === "string") throw new Error("a loopback server did not get a port");
   return { url: `http://127.0.0.1:${addr.port}`, close: () => new Promise((r) => server.close(() => r())) };
 }

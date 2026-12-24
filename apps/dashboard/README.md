@@ -47,18 +47,22 @@ loopback only). Its global setup (`e2e/live/global-setup.ts`):
    answers the GoTrue endpoints the dashboard uses (`/otp`, `/verify`, `/token`, `/logout`,
    `/user`), signs access tokens with the run's secret and keeps sessions in the run's
    `auth.sessions` stub (`e2e/live/pg-auth-store.ts`).
-   It sends no email: it keeps the last link per address at `GET /__test/last-link`;
-4. starts `@zs/api` on port 8798 as `zs_runtime` with `JWT_ISSUER` set,
+   It sends no email: it keeps the last link per address at `GET /__test/last-link`. With
+   the run's service key it also answers the admin users API, for the sign-up worker;
+4. serves the real sign-up worker of `apps/api` on another free loopback port
+   (`e2e/live/sign-up-worker.ts`), against the run's database and the fake. A test takes it
+   down and up with `GET /__test/down?is=1` or `0`;
+5. starts `@zs/api` on port 8798 as `zs_runtime` with `JWT_ISSUER` set,
    `JWT_MAX_TTL_SECONDS=3600` and `JWT_CLOCK_SKEW_SECONDS=60`, the production defaults, and
    `SESSION_CHECK=supabase` against the fake's `/user` with no cache, so the API sees a
-   sign-out on the next request, as hosted;
-5. builds the dashboard into `.next-live/` with `ZS_API_URL`, `SUPABASE_URL` (the fake) and
+   sign-out on the next request, as hosted. Its three `SIGN_UP_*` values point at that worker;
+6. builds the dashboard into `.next-live/` with `ZS_API_URL`, `SUPABASE_URL` (the fake) and
    a random `SUPABASE_ANON_KEY` (all server-only), with the sign-in limits raised for the
-   run, and serves it on `127.0.0.1:3218`. It fails if the build output holds any token,
-   the JWT secret or the anon key. Every test's `page` signs in the way a person does: it
+   run and `DASHBOARD_SIGN_UP=on`, and serves it on `127.0.0.1:3218`. It fails if the build output holds any token,
+   the JWT secret, the anon key, the service key or another secret of the run. Every test's `page` signs in the way a person does: it
    asks for a link at `/sign-in` and opens it (`e2e/live/fixtures.ts`); `anonymousPage` and
    the bare `request` context never sign in;
-6. snapshots the seeded bookings, contacts and deals into a `zs_e2e` schema. Before each
+7. snapshots the seeded bookings, contacts and deals into a `zs_e2e` schema. Before each
    test the `seededRows` fixture (`e2e/live/fixtures.ts`, `e2e/live/reset.ts`) deletes
    rows added since and restores every deal's stage and revision, so tests do not depend
    on order. It refuses any database that is not a loopback `zs_e2e_*` one.
@@ -84,6 +88,12 @@ proxy refuses a cross-site POST and a forged `X-Forwarded-Host`, that a failed r
 a deal conflict keeps the move off, that slots for an unknown calendar answer 403 with the
 same body the demo adapter sends, and that a booking whose answer was dropped is retried
 with the same `Idempotency-Key` and replayed by the API.
+
+`e2e/live/sign-up.spec.ts` follows a new address from `/sign-up` through its email link to
+`/setup`, and reads the new tenant, membership, profile and allowances from the database. It
+also covers a sign-up finished later from the page, a person who already has a business, an
+address invited elsewhere, and the hourly limit. Those limits are the real ones, so each test
+first empties the run's `rate_limit_buckets`.
 
 `e2e/live/body-limits.spec.ts` (desktop only) starts the live build (`.next-live/`) a second
 time on a free port, with its own in-process fake Supabase Auth and a stand-in API that only

@@ -24,6 +24,19 @@ export function pgAuthStore(pool: pg.Pool): AuthStore {
       );
       return rows.length > 0;
     },
+    async createUser(email, appMetadata) {
+      const { rows } = await pool.query<UserRow>(
+        `INSERT INTO auth.users (id, email, raw_app_meta_data) VALUES (gen_random_uuid(), $1, $2::jsonb)
+         RETURNING id, email, raw_app_meta_data`, [email.toLowerCase(), JSON.stringify(appMetadata)],
+      );
+      return toUser(rows[0])!;
+    },
+    async setAppMetadata(id, changes) {
+      return toUser((await pool.query<UserRow>(
+        `UPDATE auth.users SET raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || $2::jsonb WHERE id::text = $1
+         RETURNING id, email, raw_app_meta_data`, [id, JSON.stringify(changes)],
+      )).rows[0]);
+    },
     async endSession(id) { await pool.query("DELETE FROM auth.sessions WHERE id::text = $1", [id]); },
     async endUserSessions(userId, keep) {
       await pool.query("DELETE FROM auth.sessions WHERE user_id::text = $1 AND id::text IS DISTINCT FROM $2", [userId, keep ?? null]);

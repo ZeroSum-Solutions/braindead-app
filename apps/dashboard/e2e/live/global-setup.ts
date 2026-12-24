@@ -14,6 +14,7 @@ import { bindPort, stopChild } from "./helpers";
 import { pgAuthStore } from "./pg-auth-store";
 import { redactingLog } from "./redact";
 import { SNAPSHOT_SQL } from "./reset";
+import { serveSignUpWorker } from "./sign-up-worker";
 
 const ISSUER = "https://zs-e2e-live.local/auth/v1";
 const MAX_TTL = 3600;
@@ -76,8 +77,8 @@ export default async function globalSetup() {
   const database = `zs_e2e_${Date.now().toString(36)}_${randomBytes(3).toString("hex")}`;
   const databaseUrl = Object.assign(new URL(admin), { pathname: `/${database}` });
   const runtimeUrl = Object.assign(new URL(databaseUrl), { username: "zs_runtime", password: "" });
-  const [jwtSecret, bookingKeySecret, signInLimiterSecret, googleStateSecret, googleChannelSecret] =
-    [hex32(), hex32(), hex32(), hex32(), hex32()];
+  const [jwtSecret, bookingKeySecret, signInLimiterSecret, googleStateSecret, googleChannelSecret, signUpSecret, serviceKey] =
+    [hex32(), hex32(), hex32(), hex32(), hex32(), hex32(), hex32()];
   const sealPair = generateKeyPairSync("x25519");
   const sealKeys = {
     publicKey: sealPair.publicKey.export({ type: "spki", format: "der" }).toString("base64"),
@@ -132,8 +133,10 @@ export default async function globalSetup() {
     const [staffId, outsiderId] = [await addUser("staff@example.com", "staff"), await addUser("outsider@example.com")];
     await addUser(SECOND_COMPANY.email, "owner", secondTenantId, null);
     const anonKey = randomBytes(24).toString("base64url");
-    const auth = await serveFakeGoTrue(createFakeGoTrue({ jwtSecret, issuer: ISSUER, anonKey, store, ttlSeconds: MAX_TTL }));
+    const auth = await serveFakeGoTrue(createFakeGoTrue({ jwtSecret, issuer: ISSUER, anonKey, serviceKey, store, ttlSeconds: MAX_TTL }));
     closers.push(auth.close);
+    const signUp = await serveSignUpWorker({ databaseUrl: databaseUrl.href, authUrl: auth.url, serviceKey, secret: signUpSecret });
+    closers.push(signUp.close);
     const google = await createFakeGoogle({ clock: { now: () => new Date() } });
     closers.push(google.close);
 
@@ -166,6 +169,7 @@ export default async function globalSetup() {
         SUPABASE_URL: auth.url, SUPABASE_ANON_KEY: anonKey, SESSION_CACHE_SECONDS: "0", PORT: String(LIVE.apiPort),
         PUBLIC_BOOKING_KEY_SECRET: bookingKeySecret, SIGN_IN_LIMITER_SECRET: signInLimiterSecret,
         PUBLIC_BASE_URL: LIVE.apiUrl, SITES_STORE: "memory",
+        SIGN_UP_WORKER_URL: signUp.url, SIGN_UP_ENV: "preview", SIGN_UP_INTERNAL_SECRET: signUpSecret,
         GOOGLE_CLIENT_ID: google.clientId, GOOGLE_CLIENT_SECRET: google.clientSecret,
         GOOGLE_OAUTH_BASE_URL: google.baseUrl, GOOGLE_TOKEN_BASE_URL: google.baseUrl, GOOGLE_API_BASE_URL: google.baseUrl,
         GOOGLE_REDIRECT_URL: `${LIVE.webUrl}/api/calendar/google/callback`, GOOGLE_RETURN_URL: `${LIVE.webUrl}/account/connections`,
@@ -178,12 +182,12 @@ export default async function globalSetup() {
     const webEnv = envFor({
       NEXT_DIST_DIR: ".next-live", ZS_API_URL: LIVE.apiUrl, SUPABASE_URL: auth.url, SUPABASE_ANON_KEY: anonKey,
       DASHBOARD_SIGN_IN_PER_ADDRESS: "10000", DASHBOARD_SIGN_IN_GLOBAL: "10000",
-      DASHBOARD_SIGN_IN_LIMITER_SECRET: signInLimiterSecret, NEXT_TELEMETRY_DISABLED: "1",
+      DASHBOARD_SIGN_IN_LIMITER_SECRET: signInLimiterSecret, DASHBOARD_SIGN_UP: "on", NEXT_TELEMETRY_DISABLED: "1",
     });
     await run("build", "pnpm", ["exec", "next", "build", "--webpack"], { cwd: dashboardDir, env: webEnv });
     const leaks = findBundleLeaks(path.join(dashboardDir, ".next-live"), [
       ownerToken, otherToken, outsiderToken, token, jwtSecret, anonKey,
-      bookingKeySecret, signInLimiterSecret, googleStateSecret, googleChannelSecret, sealKeys.privateKey,
+      bookingKeySecret, signInLimiterSecret, googleStateSecret, googleChannelSecret, sealKeys.privateKey, signUpSecret, serviceKey,
     ]);
     if (leaks.length > 0) {
       throw new Error(`The dashboard build ships a token or secret: ${leaks.map((l) => `${l.kind} in ${l.file}`).join(", ")}`);
@@ -196,7 +200,7 @@ export default async function globalSetup() {
 
     Object.assign(process.env, {
       ZS_LIVE_TOKEN: ownerToken, ZS_LIVE_OTHER_TOKEN: otherToken, ZS_LIVE_OUTSIDER_TOKEN: outsiderToken,
-      ZS_LIVE_REFUSED_TOKENS: JSON.stringify(refusedTokens), ZS_LIVE_AUTH_URL: auth.url,
+      ZS_LIVE_REFUSED_TOKENS: JSON.stringify(refusedTokens), ZS_LIVE_AUTH_URL: auth.url, ZS_LIVE_SIGN_UP_WORKER_URL: signUp.url,
       ZS_LIVE_OWNER_EMAIL: owner.email, ZS_LIVE_RESET_DB_URL: databaseUrl.href,
     });
   } catch (error) {
