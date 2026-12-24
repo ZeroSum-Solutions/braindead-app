@@ -19,6 +19,10 @@ describe("plans catalog, grants, and features", () => {
         modelAgents: true, voice: true, agentDailyCapCents: 300, emailsPerMonth: 15_000 },
     ]);
     expect(C.TESTER_GRANT).toEqual({ plan: "solo", days: 14 });
+    // agents.md G-22: a company starts from its plan's allowance, so no plan can spend more than one agent kind could.
+    expect(C.COMPANY_DAILY_BUDGET_CENTS).toEqual({ free: 5, solo: 100, studio: 100, pro: 300, comped: 300 });
+    expect(C.COMPANY_DAILY_BUDGET_CENTS).toMatchObject({ free: C.FREE_PLAN_LIMITS.agentDailyCapCents,
+      solo: cat.solo.limits.agentDailyCapCents, studio: cat.studio.limits.agentDailyCapCents, pro: cat.pro.limits.agentDailyCapCents });
     expect([C.EXTRA_CONNECTION_PRICE, C.MAX_EXTRA_CONNECTIONS, C.ALL_PLAN_PRICE_KEYS.includes(C.PLAN_ADDON_LOOKUP_KEY)])
       .toEqual([1_000, 20, true]);
     expect(C.ALL_PLAN_PRICE_KEYS).toEqual([

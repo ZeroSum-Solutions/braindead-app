@@ -20,8 +20,8 @@ export {
   setFoundingInvite, shopifyPricingUrl, startPlanCheckout,
 } from "./plans.js";
 export {
-  activeGrant, assertSitePublishRoom, emailAllowanceGate, emailsQueued, isReadOnly, lockTenantPlan, planGate, planLimits, planModelCap,
-  planStanding, READ_ONLY_ALLOWED_ACTIONS, SITE_PUBLISH_ACTION, sitePublishLimit, type PlanSource, type PlanStanding,
+  activeGrant, assertSitePublishRoom, companyBudgetMicros, emailAllowanceGate, emailsQueued, isReadOnly, lockTenantPlan, planGate,
+  planLimits, planModelCap, planStanding, READ_ONLY_ALLOWED_ACTIONS, SITE_PUBLISH_ACTION, sitePublishLimit, type PlanSource, type PlanStanding,
 } from "./plan-gate.js";
 export {
   clearPlanGrant, markSelfSignup, PLAN_GRANT_BY_MAX, PLAN_GRANT_NOTE_MAX, readPlanGrant, setPlanGrant,

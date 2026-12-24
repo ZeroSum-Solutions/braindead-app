@@ -1,6 +1,6 @@
 # M6: agents (inquiry follow-up and agent kinds)
 
-Status: contract for M6 (2026-10-20), revision 4 (2026-10-22). Code follows this file; a change to a
+Status: contract for M6 (2026-10-20), revision 5 (2026-12-24). Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Revision 2 (2026-10-22 audit, B5-01,
 B5-02): G-8 adds the skip reason `superseded`, for an inquiry the customer followed with a newer
 request before its draft committed (the draft action re-checks G-7's latest-request condition
@@ -11,6 +11,9 @@ model port, real model adapters per lane, templated reminder and review kinds un
 template approval (`approvals.md` A-15), and a document intake kind. G-1..G-13 are unchanged,
 and so are `agent_followups` and the M6 tests; where a new rule replaces part of an old one
 (G-9's port, G-13's `FOLLOWUP_MODEL`), it says so and takes effect when it is built.
+Revision 5 (2026-12-24, ZSB-28): adds G-22, one model budget per company that every agent kind
+shares, above the per-kind caps of G-15, which stay. G-15's worst case covers the complete
+provider request, G-17's port measures it, and the stop reason `company_budget` joins G-16's check.
 
 Build state (checked against the code on 2026-11-22, ZSB-45; this note changes no rule):
 - Built: G-14 (kinds, per-kind settings, kills and actors; `agent_decisions`), G-15
@@ -23,6 +26,10 @@ Build state (checked against the code on 2026-11-22, ZSB-45; this note changes n
   route exists, but no hosted entry point passes a suggestion model, so it answers 404 on
   preview and production (`apps/api/README.md`).
 - Not built: G-21. `document_intake` cannot be turned on (`Conflict` `kind_not_available`).
+- G-22 (2026-12-24): the amounts and the complete-request worst case are built. The shared
+  reservation, the stop reason, the status figures, the plan page (`plans.md` PL-26) and the
+  browser steps are not built yet. Neither is recording and reporting a bill above the worst case
+  when it arrives after its run closed: that call keeps its worst case today.
 - Hosted: the workers project sets `FOLLOWUP_AGENT`, `AGENT_MODEL_PERSONAL_DATA=cerebras` and
   `CEREBRAS_API_KEY` for both preview and production. On 2026-11-22 a scheduled preview run for
   the demo tenant drafted a reply through Cerebras `gpt-oss-120b` and recorded its model call
@@ -250,16 +257,19 @@ run guard apply to every kind, each on its own settings row.
 row (`tenant_id, id, call_key, run_id, agent_kind, subject_id, lane, model, input_tokens,
 output_tokens, cost_micros, provider_request_id, outcome, created_at`), forced RLS, with
 `UNIQUE (tenant_id, call_key)` so a replay writes nothing twice. `run_id` and `subject_id` are
-null for calls outside a run. `call_key` is `agent:<kind>:model:<runId>:<subjectId>` in a run,
-`agent:<kind>:suggestion:<idempotencyKey>` for a G-19 suggestion and
-`voice:<CallSid>:model:<n>` for the receptionist (`voice-receptionist.md` V-12). It is append-only
+null for calls outside a run. `call_key` is `agent:<kind>:model:<runId>:<subjectId>:<n>` in a run,
+`agent:<kind>:suggestion:<idempotencyKey>:<n>` for a G-19 suggestion and
+`voice:<CallSid>:model:<n>` for the receptionist (`voice-receptionist.md` V-12). `<n>` counts the
+calls already made for that subject, from 0, so a retry is a new row (G-22). It is append-only
 apart from one move of `outcome` from `started` to `ok`, `error` or `invalid`.
 `cost_micros` is USD millionths from the injected price table (`modelPrices`); the server
 refuses to start when a configured lane's model has no price. `agent_runs` gains `model`,
 `input_tokens`, `output_tokens` and `cost_micros`, summed from its calls when the run closes.
 Each kind's settings hold `maxCostMicrosPerDay` (0..100000000, default 1000000):
 - before a model call, under the settings lock, the run adds the kind's cost in the 24 hours
-  before now to the call's worst case (its input plus `maxOutputTokens`, priced). Above the cap
+  before now to the call's worst case: the complete provider request (G-17 `requestBytes`, one
+  token per byte), 256 tokens for the framing the provider adds itself, and `maxOutputTokens`,
+  priced. Above the cap
   the run ends `stopped` with `stopReason` `cost_cap` and the call is not made. Otherwise it
   inserts the call's row as `started` at the worst case, so concurrent runs count it, and after
   the call records the reported usage; a call that fails or is aborted (G-17) with no reported
@@ -271,7 +281,7 @@ Each kind's settings hold `maxCostMicrosPerDay` (0..100000000, default 1000000):
   template suggestion (G-19) that crosses the line commits it the same way. G-11's
   status read shows `costSpentMicros`, `costCapMicros` and `costWarning`.
 Templated kinds make no calls at run time; their only cost is wording suggestions (G-19). Model cost is recorded and capped, not
-charged to the wallet (Known limits).
+charged to the wallet (Known limits). The company budget of G-22 holds above every kind's cap.
 
 **G-16. Stalled runs.** The scheduler (G-13) closes a run that is still `running` when
 `started_at` is more than `AGENT_STALL_AFTER_MS` before now: `agent.run.stall {runId}`, key
@@ -281,13 +291,15 @@ decisions that committed. Config refuses a value no larger than the run's worst 
 Each decision locks the run row (G-7) and is refused with `Conflict` `run_closed` once the run
 is closed, so a late step of a stalled run writes nothing. A retry with the stalled run's key
 replays the closed run; undecided candidates go to the next run. The stop reasons `cost_cap`
-and `stalled` join the `agent_runs_stop_reason` check.
+and `stalled` join the `agent_runs_stop_reason` check, and since revision 5 `company_budget` (G-22).
 
 **G-17. The model port takes an abort signal and returns usage.** The shared port is
 `TextModel.complete({system, input, schema, maxOutputTokens}, signal)`, which returns
 `{output, usage: {inputTokens, outputTokens}, model, providerRequestId?}`. `system` is fixed
-text owned by the kind; tenant data goes only in `input`, as JSON. `FollowUpModel.draft(prompt,
-signal)` wraps it and keeps G-9's inputs and limits. The runner passes a signal that aborts at
+text owned by the kind; tenant data goes only in `input`, as JSON. `requestBytes(request)` returns
+the size of the exact body the adapter would send for that request, schema text and wrapping
+included; `complete` and `requestBytes` build it with the same code, so they cannot differ.
+`FollowUpModel.draft(prompt, signal)` wraps the port and keeps G-9's inputs and limits. The runner passes a signal that aborts at
 `FOLLOWUP_MODEL_TIMEOUT_MS` by the injected timer, and on G-3 kills: the adapter stops its HTTP
 request, and the decision is `model_error`, recorded within the timeout. `output` must pass
 `schema`, or the decision is `model_invalid`. The fakes take the signal, honour an abort, and
@@ -376,6 +388,65 @@ nothing is applied before an owner approves it. Text in a document that asks for
 admitted. Caps: `maxDocumentsPerDay` (1..500, default 50), `maxPagesPerDocument` (1..50,
 the `document-intake.md` DL-8 limit, default 20; a longer document is skipped `too_long`), and G-15's cost cap.
 
+**G-22. One model budget per company.** A company (tenant) has one budget for model calls that all
+its agents share. It holds above the per-kind caps of G-15: a call must fit both.
+- Unit and window: USD millionths (`cost_micros`), spent in the 24 hours before now. The window
+  rolls; it does not restart at midnight. Now is the injected clock, read after the locks below. The
+  sum has no upper time bound, as in G-4.
+- What counts: every `agent_model_calls` row of the tenant, whatever its kind, lane, run or outcome,
+  and the model cost of browser task steps, settled and reserved. Browser steps join last, with a
+  revision of `browser-tasks.md` BT-9 that sets a step's upper bound, its place in the lock order
+  and its status field; until then they keep only their own caps and do not count here. A new caller
+  of a model, in or out of a run, reserves through the same function or it may not call:
+  `voice_receptionist` stays off until V-4, V-6 and V-12 reserve every call and say what the caller
+  hears when one is refused.
+- The amount follows the plan standing (`plans.md` PL-27), read at every reservation, so an upgrade,
+  a downgrade, a lapse or the end of a grant decides the next call. The table is
+  `COMPANY_DAILY_BUDGET_CENTS` in `packages/contracts`:
+
+  | Standing | USD cents in 24 hours |
+  |---|---|
+  | Free (`free_tier`, also after its paid plan lapsed) | 5 |
+  | Solo | 100 |
+  | Studio | 100 |
+  | Pro | 300 |
+  | Active grant | the granted plan's amount |
+  | Comped (no plan, not free) | 300 |
+  | Read-only (PL-8) | 0 |
+
+  Each plan's amount is its PL-1 agent daily model cap, so no plan can spend more than one agent
+  kind could before this rule. A comped tenant gets Pro's amount, because it has no plan to read
+  one from and must still have a ceiling. No member sets the budget: an owner can only lower one
+  kind's cap (G-15). An operator raises a Free, Solo or Studio company with a plan grant (PL-24). 300
+  cents is the most any company gets, whatever its kinds' caps say; more needs a new revision of this
+  table. After a downgrade the spend already made still counts, so a company above its new budget
+  makes no call until enough of it leaves the window.
+- Reservation: in one transaction, the call's worst case (G-15) is added to the company's spend.
+  Above the budget nothing is written and the call is not made. Otherwise its row is inserted as
+  `started` at the worst case, so every other kind counts it at once.
+- One lock order for every reservation: the plan lock (shared, PL-27), the company budget lock (an
+  exclusive transaction advisory lock per tenant), the kind's settings row, the run row; then the
+  clock is read. A caller that writes the settings row first (G-19's suggestion) takes the first two
+  locks before that write. Settling a call takes none of the first three.
+- After the call: the reported usage replaces the worst case. A failed, aborted or timed-out call,
+  one with no usable usage, one whose worker died and one whose run was closed meanwhile keep the
+  worst case for the whole window, because the provider may still bill them. Every retry is a new
+  call with its own reservation. A bill above the worst case is recorded in full, never cut to
+  the reservation, and reported as an error; the next reservation counts it. That holds for a call
+  whose run was closed meanwhile too; the closed run's own totals do not change. Apart from a budget
+  that falls (a downgrade, a lapse, the end of a grant), such a bill is the only way the recorded
+  total can pass the budget.
+- Refusal: when both refuse, the kind's cap decides the reason (`cost_cap`). When only the budget
+  refuses, a follow-up run ends `stopped` with `stopReason` `company_budget`, and one that starts
+  with nothing left is recorded `stopped` with the same reason. A wording suggestion is refused with
+  `Conflict` `company_budget`. A browser run stops with `company_budget`. The runs of templated
+  kinds (reminders, review requests) make no model call, so the budget never stops them.
+- Reading it: the status reads of G-11 and G-14 add `companyBudget: {spentMicros, capMicros, warning}`,
+  the same for every kind; `warning` is true from 80%. `blockedBy` can be `company_budget`, except
+  for a templated kind, which neither limit blocks. The key and the reason are new to a strict response schema, so the dashboard that reads them deploys
+  before the API that sends them (`plans.md` PL-22). The plan page shows either limit as `no_budget`
+  (PL-26).
+
 ## Known limits (revision 1)
 
 - `POST /runs` runs inside one HTTP request and its deadline. If the deadline fires mid-run the
@@ -386,11 +457,18 @@ the `document-intake.md` DL-8 limit, default 20; a longer document is skipped `t
 - Every run that has room left after the undecided inquiries records a skip again for an
   inquiry that is still suppressed, without an address or capped.
 
-## Known limits (revision 4)
+## Known limits (revisions 4 and 5)
 
-- Model cost is recorded and capped per kind (G-15) but not charged to the tenant's wallet:
-  `delivery.md` D-11 has no model-call job kind. The plan includes model usage and Zero Sum pays the
-  provider (`plans.md` PL-28).
+- Model cost is recorded and capped per kind (G-15) and per company (G-22) but not charged to the tenant's wallet:
+  `delivery.md` D-11 has no model-call job kind. The plan includes model usage and Zero Sum
+  pays the provider (`plans.md` PL-28).
+- The worst case assumes that a token is at least one byte of the request and that the provider's
+  own framing fits 256 tokens. A provider that breaks this shows as a bill above the reservation
+  (G-22). A wrong entry in `modelPrices` does not show: the reservation and the recorded cost use
+  the same table, so only the provider's invoice reveals it.
+- The kinds share the budget first come, first served: a busy kind can use all of it. An owner
+  keeps room for the others by lowering that kind's cap. No amount is held back per kind.
+- The 80% warning of G-22 is a figure in the status read; only G-15's warning has an event.
 - No vision lane is approved. No kind reads images, and any task that needs vision waits for a
   business-billed lane (`docs/integrations.md`, open question 2).
 - Templated kinds queue only for `confirmed` bookings, and a review request only for one marked
@@ -435,3 +513,7 @@ start; templated sends refused before the grant, covered after it, and stopped b
 revision (`approvals.md` A-15); a review request skipped `consent_missing` without a grant;
 two-tenant isolation over the new tables. Not yet written, with G-21: a document whose text asks
 for a send yielding only a diff proposal.
+Revision 5 adds: the size and price of the complete request for each adapter, the budget of every
+plan standing, and, with the shared reservation, concurrent kinds, retries, failed calls and a bill
+above the estimate against one ceiling, a downgrade between two calls, and two tenants with
+separate budgets.

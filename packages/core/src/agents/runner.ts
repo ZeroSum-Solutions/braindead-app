@@ -89,7 +89,7 @@ export async function runFollowUps(
       const res = await read((tx) => reserveModelCall(tx, tenantId, {
         callKeyBase: `agent:${KIND}:model:${runId}:${c.intakeItemId}`, runId, kind: KIND,
         subjectId: c.intakeItemId, lane: deps.model.lane, model: deps.model.model,
-      }, worstCase(prices, deps.model.model, deps.model.request(prompt)), now));
+      }, worstCase(prices, deps.model, deps.model.request(prompt)), now));
       if (res.status === "run_closed") return null;
       if (res.status === "cost_cap") {
         if (atWarningLine(res.spent, res.capMicros)) await warn(now());

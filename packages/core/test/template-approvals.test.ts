@@ -432,7 +432,7 @@ describe("templated agents & standing approvals (G-15..G-21, A-15, A-16, B-43..B
       call_key: `agent:${REM}:suggestion:member:${owner}:${mk}:0`, run_id: null, lane: "no_personal_data",
       outcome: "ok", cost_micros: String(Math.ceil((120 * 350_000 + 60 * 750_000) / 1_000_000)), model: FAKE_MODEL_ID }]);
     await expectErr(sug(REM, mk), "Conflict", { reason: "suggestion_used" });
-    const worst = worstCase(FAKE_MODEL_PRICES, FAKE_MODEL_ID, suggestionRequest(await cp(), REV, "email")).costMicros;
+    const worst = worstCase(FAKE_MODEL_PRICES, createFakeTextModel("no_personal_data"), suggestionRequest(await cp(), REV, "email")).costMicros;
     await enable(REV, { cost: worst + 5 });
     modelCalls.length = 0;
     await sug(REV);
