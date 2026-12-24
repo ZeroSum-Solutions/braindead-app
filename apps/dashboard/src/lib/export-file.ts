@@ -85,8 +85,11 @@ function fields(list: readonly (readonly [2 | 4, number])[]): Bytes {
   return new Uint8Array(view.buffer);
 }
 const bytesIn = (parts: readonly Bytes[]) => parts.reduce((n, p) => n + p.byteLength, 0);
+/** Every size and offset in a plain ZIP has 32 bits, so a larger file would carry wrong ones. */
+const ZIP_LIMIT = 0xffff_ffff;
+const TOO_LARGE = "Your records are too large for one ZIP file, so none was made.";
 /** A plain ZIP with stored (uncompressed) entries and UTF-8 names. */
-export function zip(files: readonly { name: string; text: string }[], at: Date): Bytes[] {
+export function zip(files: readonly { name: string; text: string }[], at: Date, limit = ZIP_LIMIT): Bytes[] {
   const encoder = new TextEncoder(), body: Bytes[] = [], index: Bytes[] = [];
   const time = (at.getUTCHours() << 11) | (at.getUTCMinutes() << 5) | (at.getUTCSeconds() >> 1);
   const date = ((at.getUTCFullYear() - 1980) << 9) | ((at.getUTCMonth() + 1) << 5) | at.getUTCDate();
@@ -97,6 +100,7 @@ export function zip(files: readonly { name: string; text: string }[], at: Date):
     body.push(fields([[4, 0x04034b50], ...shared]), name, data);
     index.push(fields([[4, 0x02014b50], [2, 20], ...shared, [2, 0], [2, 0], [2, 0], [4, 0], [4, offset]]), name);
   }
+  if (bytesIn(body) + bytesIn(index) > limit) throw new ApiError("invalid_response", TOO_LARGE);
   const end = fields([[4, 0x06054b50], [2, 0], [2, 0], [2, files.length], [2, files.length],
     [4, bytesIn(index)], [4, bytesIn(body)], [2, 0]]);
   return [...body, ...index, end];

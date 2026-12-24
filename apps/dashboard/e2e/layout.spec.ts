@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { btn, dlg, expectHidden, expectIdle, expectUnobscured, openAccountItem } from "./helpers";
+import { btn, dlg, expectHidden, expectIdle, expectUnobscured, openAccountItem, openAccountMenu } from "./helpers";
 
 test.describe("sheets", () => {
   for (const [name, path, trigger, dialogName] of [
@@ -18,6 +18,18 @@ test.describe("sheets", () => {
       await expect(opener).toBeFocused();
     });
   }
+});
+
+test("scrolls the account menu on a phone on its side", async ({ page }) => {
+  await page.setViewportSize({ width: 667, height: 320 });
+  await page.goto("/");
+  await openAccountMenu(page);
+  // It slides in, so wait until it stands still inside the screen.
+  const edges = async () => { const b = (await page.getByRole("menu").boundingBox())!; return b.y >= 0 && b.y + b.height <= 312; };
+  await expect.poll(edges).toBe(true);
+  const last = page.getByRole("menuitem", { name: "Sign out" });
+  await last.scrollIntoViewIfNeeded();
+  await expectUnobscured(last, "Sign out");
 });
 
 test("keeps Manage billing clear of the bottom tabs", async ({ page }) => {

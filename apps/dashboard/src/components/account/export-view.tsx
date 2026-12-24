@@ -21,14 +21,23 @@ interface Progress { step: string; read: number; total: number }
 interface Ready { url: string; name: string; rows: number }
 
 export function ExportView() {
-  const owner = useCan(EXPORT_DATA), [refused, setRefused] = useState(false);
+  const owner = useCan(EXPORT_DATA), [refused, setRefused] = useState(false), allowed = owner && !refused;
+  const message = useRef<HTMLDivElement>(null), wasAllowed = useRef(allowed);
+  useEffect(() => {
+    // The panel took the focus with it. Focus that is somewhere else, such as in an open menu, stays there.
+    if (wasAllowed.current && !allowed && document.activeElement === document.body) message.current?.focus();
+    wasAllowed.current = allowed;
+  }, [allowed]);
   return (
     <>
       <PageHeader title="Export your data"
         description="Take a copy of your business records: one ZIP file with a list (CSV) for each kind." />
       {/* A refused request, or a role read again, unmounts the panel, which drops everything it has read. */}
-      {owner && !refused ? <ExportPanel onRefused={() => setRefused(true)} />
-        : <EmptyState title="Owners only">{EXPORT_OWNER_ONLY}</EmptyState>}
+      {allowed ? <ExportPanel onRefused={() => setRefused(true)} /> : (
+        <div ref={message} tabIndex={-1} data-testid="export-owners-only" className="rounded-lg outline-none">
+          <EmptyState title="Owners only">{EXPORT_OWNER_ONLY}</EmptyState>
+        </div>
+      )}
     </>
   );
 }
@@ -138,7 +147,8 @@ function ExportPanel({ onRefused }: { onRefused: () => void }) {
           ))}
         </dl>
         <p className="mt-4 text-sm text-muted">
-          Not in the export yet: {listed(NOT_EXPORTED)}. The passwords, keys and access tokens of your accounts are never in it.
+          Not in the export yet: {listed(NOT_EXPORTED)}. The passwords, keys and access tokens of your accounts are never in it,
+          unless somebody typed one into a note or a reply.
         </p>
       </Card>
     </div>

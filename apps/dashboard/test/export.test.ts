@@ -6,7 +6,7 @@ import { EXPORT_COLUMNS, EXPORT_DAILY_LIMIT, EXPORT_FILES, exportPageSchema, typ
 import { EXPORT_OWNER_ONLY, ExportView } from "../src/components/account/export-view";
 import { createApi } from "../src/lib/api";
 import {
-  csvCell, EXPORT_LISTS, exportArchive, newExportJob, NOT_EXPORTED, readExport, rowsRead, toCsv, type ExportJob,
+  csvCell, EXPORT_LISTS, exportArchive, newExportJob, NOT_EXPORTED, readExport, rowsRead, toCsv, type ExportJob, zip,
 } from "../src/lib/export-file";
 import { has, lacks, renderClean } from "./dashboard-kit";
 import { ACTION_ID, expectCalls, httpClient, ikey, json, makeDemo, rej, uid } from "./fixture-kit";
@@ -66,6 +66,14 @@ describe("the saved file (EX-11)", () => {
     ];
     expect(cells.map(([v]) => csvCell(v))).toEqual(cells.map(([, text]) => text));
     expect(toCsv(["id", "name"], [{ id: "1", name: "A", secret: "x" }, { id: "2" }])).toBe("\uFEFFid,name\r\n1,A\r\n2,\r\n");
+  });
+
+  it("makes no ZIP that is too large for its own size fields", () => {
+    const files = [{ name: "a.csv", text: "Zoë" }], at = new Date("2026-12-23T05:00:00.000Z");
+    // 30 + 46 bytes of headers, the name twice, and the text; the closing record is not counted by any field.
+    const size = 30 + 46 + 2 * 5 + 4, made = zip(files, at, size);
+    expect(made.reduce((n, part) => n + part.byteLength, 0)).toBe(size + 22);
+    expect(() => zip(files, at, size - 1)).toThrow("Your records are too large for one ZIP file, so none was made.");
   });
 
   it("holds one CSV per list and a note, in a ZIP that unpacks", async () => {
@@ -162,7 +170,7 @@ describe("the calls (EX-4, EX-6, EX-8)", () => {
 describe("the screen (EX-11)", () => {
   it("tells an owner what is and is not in the file, and shows staff nothing to start", () => {
     const owner = renderClean(h(ExportView)), staff = renderClean(h(ExportView), { staff: true });
-    has(owner, "Export your data", "Start export", ...EXPORT_FILES.map((f) => EXPORT_LISTS[f].label), NOT_EXPORTED[0], "are never in it");
+    has(owner, "Export your data", "Start export", ...EXPORT_FILES.map((f) => EXPORT_LISTS[f].label), NOT_EXPORTED[0], "are never in it", "unless somebody typed one into a note or a reply");
     lacks(owner, EXPORT_OWNER_ONLY, "Save ZIP file"); expect(owner).not.toMatch(/everything/i);
     has(staff, EXPORT_OWNER_ONLY); lacks(staff, "Start export");
     expect(createApi({ mode: "demo" }).api.startExport).toBeTypeOf("function");
