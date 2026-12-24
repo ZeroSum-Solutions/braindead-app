@@ -8,7 +8,7 @@ import {
 } from "../src/index.js";
 import { cannotBeApproved } from "../src/approvals/index.js";
 import { readExportPage } from "../src/export/reads.js";
-import { DAY, HOUR, expectErr, mkCmd, openTwoTenant, spyConsole, uid } from "./edge-helpers.js";
+import { DAY, HOUR, expectErr, holdLock, mkCmd, openTwoTenant, spyConsole, uid, waitForLock } from "./edge-helpers.js";
 
 const START = Date.parse("2026-12-01T09:00:00.000Z"), MINUTE = 60_000;
 const at = (min: number) => new Date(START + min * MINUTE), iso = (min: number) => at(min).toISOString();
@@ -59,13 +59,15 @@ const insAction = async (
 
 async function seed(t: string, owner: { userId: string; memberId: string }, staffId: string, tag: string) {
   const id = { mira: uid(), phoneOnly: uid(), pipeline: uid(), stage: uid(), deal: uid(), room: uid(), page: uid(), intake: uid(),
-    linked: uid(), website: uid(), cancelled: uid(), draft: uid(), failed: uid(), lapsed: uid(), sent: uid(), token: uid() };
+    linked: uid(), website: uid(), cancelled: uid(), draft: uid(), failed: uid(), lapsed: uid(), sent: uid(), token: uid(),
+    wonStage: uid(), wonDeal: uid(), bareDeal: uid(), known: uid(), knownIntake: uid(), byPhone: uid(), discarded: uid(), revoked: uid() };
   const mail = `${tag}-mira@example.test`, phone = tag === "xx" ? "+15555550101" : "+15555550202", by = owner.userId;
   await env.session(by, t).updateBusiness({ expectedRevision: 1, changes: {
     description: `${tag} jewelry shop`, services: [`${tag} repair`, `${tag} appraisal`], tone: `${tag} warm`,
     hours: { mon: { open: "09:00", close: "17:30" }, tue: null, wed: null, thu: null, fri: null, sat: null, sun: null },
     policies: [{ title: `${tag} refunds`, text: "Within 14 days" }], legalName: `${tag} LLC`,
-    postalAddress: { line1: `${tag} Main St 1`, city: "Boston", country: "US" },
+    displayName: `${tag} Shop`, phoneE164: phone, timeZone: "America/New_York",
+    postalAddress: { line1: `${tag} Main St 1`, line2: `${tag} Floor 2`, city: "Boston", region: "MA", postalCode: "02110", country: "US" },
   } }, uid());
   const q = (sql: string, ...p: unknown[]) => env.exec(sql, [t, ...p]);
   await q("INSERT INTO crm_contacts (tenant_id,id,display_name,normalized_email,e164_phone,created_at,updated_at)"
@@ -73,14 +75,17 @@ async function seed(t: string, owner: { userId: string; memberId: string }, staf
   id.phoneOnly, `unset-${id.phoneOnly}@placeholder.invalid`, `${phone}9`);
   await q("INSERT INTO crm_contact_consent (tenant_id,contact_id,channel,status,source,recorded_at)"
     + " VALUES ($1,$2,'email','granted','form',$3),($1,$2,'sms','granted',$4,$3)", id.mira, at(-590), `twilio-voice:${SECRET.call}`);
-  await q("INSERT INTO suppressions (tenant_id,channel,address,reason,source,created_at) VALUES ($1,'email',$2,'unsubscribe','link',$3)",
-    mail, at(-580));
+  await q("INSERT INTO suppressions (tenant_id,channel,address,reason,source,created_at) VALUES ($1,'email',$2,'unsubscribe','link',$3),"
+    + "($1,'sms',$4,'stop','keyword',$3)", mail, at(-580), phone);
   await q("INSERT INTO crm_pipelines (tenant_id,id,name) VALUES ($1,$2,$3)", id.pipeline, `${tag} Sales`);
-  await q("INSERT INTO crm_stages (tenant_id,id,pipeline_id,name,position,outcome) VALUES ($1,$2,$3,$4,0,'open')",
-    id.stage, id.pipeline, `${tag} New`);
+  await q("INSERT INTO crm_stages (tenant_id,id,pipeline_id,name,position,outcome) VALUES ($1,$2,$3,$4,0,'open'),"
+    + "($1,$5,$3,'Won',1,'won')", id.stage, id.pipeline, `${tag} New`, id.wonStage);
   await q("INSERT INTO crm_deals (tenant_id,id,contact_id,pipeline_id,stage_id,title,revision,created_at,updated_at,value_minor,"
     + "currency,lead_source) VALUES ($1,$2,$3,$4,$5,$6,1,$7,$7,125000,'USD','referral')",
   id.deal, id.mira, id.pipeline, id.stage, `${tag} ring`, at(-400));
+  await q("INSERT INTO crm_deals (tenant_id,id,contact_id,pipeline_id,stage_id,title,revision,created_at,updated_at)"
+    + " VALUES ($1,$2,$4,$5,$6,'Won',1,$8,$9),($1,$3,$4,$5,$7,'No value',1,$8,$8)",
+  id.wonDeal, id.bareDeal, id.mira, id.pipeline, id.wonStage, id.stage, at(-390), at(-380));
   await q("INSERT INTO booking_resources (tenant_id,id,name,time_zone,slot_length_minutes,slot_step_minutes,buffer_before_minutes,"
     + "buffer_after_minutes,minimum_notice_minutes,booking_horizon_minutes) VALUES ($1,$2,$3,'America/New_York',30,30,0,0,0,60)",
   id.room, `${tag} Room`);
@@ -88,18 +93,24 @@ async function seed(t: string, owner: { userId: string; memberId: string }, staf
   await q("INSERT INTO intake_items (tenant_id,id,page_id,submitted_name,submitted_email,submitted_phone,notes,created_at)"
     + " VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
   id.intake, id.page, `${tag} Visitor`, `${tag}-visitor@example.test`, phone, `${tag} parking?`, at(-300));
+  await q("INSERT INTO intake_items (tenant_id,id,page_id,submitted_name,submitted_email,status,contact_id,created_at)"
+    + " VALUES ($1,$2,$3,'Typed',$4,'new_contact',$5,$6)", id.knownIntake, id.page, `${tag}-typed@example.test`, id.mira, at(-300));
   const book = (bid: string, min: number, cols = "", vals = "", ...p: unknown[]) =>
     q(`INSERT INTO bookings (tenant_id,id,resource_id,starts_at,ends_at,occupied_starts_at,occupied_ends_at,created_at${cols})`
       + ` VALUES ($1,$2,$3,$4,$5,$4,$5,$6${vals})`, bid, id.room, at(min), at(min + 30), at(-300), ...p);
-  await book(id.linked, 600);
+  await book(id.linked, 600, ",outcome,outcome_set_at,outcome_set_by", ",'completed',$7,$8", at(-10), by);
   await book(id.website, 700, ",source,intake_item_id", ",'website',$7", id.intake);
   await book(id.cancelled, 800, ",status,cancelled_at,cancelled_by,cancel_reason", ",'cancelled',$7,$8,$9", at(-200), by, `${tag} no need`);
-  await q("INSERT INTO booking_contacts (tenant_id,booking_id,contact_id,linked_by) VALUES ($1,$2,$3,$4)", id.linked, id.mira, by);
+  await book(id.known, 900, ",source,intake_item_id", ",'website',$7", id.knownIntake);
+  await book(id.byPhone, 1000);
+  await q("INSERT INTO booking_contacts (tenant_id,booking_id,contact_id,linked_by) VALUES ($1,$2,$3,$4),($1,$5,$6,$4)",
+    id.linked, id.mira, by, id.byPhone, id.phoneOnly);
   const reply = (rid: string, cols = "", vals = "", ...p: unknown[]) =>
     q(`INSERT INTO inbox_replies (tenant_id,id,contact_id,subject,body,drafted_by,created_at${cols}) VALUES ($1,$2,$3,$4,$5,$6,$7${vals})`,
       rid, id.mira, `${tag} subject`, `${tag} body`, staffId, at(-100), ...p);
   await reply(id.draft);
   await reply(id.failed, ",status,approved_by,approved_at,settled_at", ",'failed',$8,$9,$10", by, at(-90), at(-80));
+  await reply(id.discarded, ",status,discarded_by,discarded_at", ",'discarded',$8,$9", by, at(-70));
   // What a delivery holds beside its reason: signed links, a key and the provider's words.
   const box = uid(), send = await insAction(t, by, "inbox.reply.send", -90,
     { approval: id.sent, payload: { replyId: id.failed, note: SECRET.payload } });
@@ -117,6 +128,14 @@ async function seed(t: string, owner: { userId: string; memberId: string }, staf
   await approval(id.lapsed, "browser.target.save", uid(), { secretRef: SECRET.approval, destination: SECRET.approval }, -10);
   await approval(id.sent, "inbox.reply.send", id.failed, { replyId: id.failed, destination: mail }, 9000,
     ",status,decided_by,decided_at,decision_note", ",'approved',$10,$11,$12", by, at(-90), `${tag} fine`);
+  await approval(id.revoked, "crm.deal.create", uid(), {}, 9000, ",status,revoked_by,revoked_at,revoke_note", ",'revoked',$10,$11,$12",
+    by, at(-60), `${tag} wrong price`);
+  // Free payloads that look like a bound address: another action, a reply that does not exist, and a target that is no reply.
+  const bait = { destination: SECRET.approval };
+  await approval(uid(), "crm.deal.create", id.draft, bait, 9000);
+  await approval(uid(), "inbox.reply.send", uid(), bait, 9000);
+  await q("INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)"
+    + " VALUES ($1,$2,'inbox.reply.send','contact',$3,$4,'Bait',$5,$6,$7)", uid(), id.failed, JSON.stringify(bait), staffId, at(-95), at(9000));
   await q("INSERT INTO automation_tokens (tenant_id,id,name,created_by,created_at) VALUES ($1,$2,$3,$4,$5)",
     id.token, SECRET.token, by, at(-50));
   const address = await env.one<{ id: string; handle: string }>("SELECT id,handle FROM inbound_email_addresses WHERE tenant_id=$1", [t]);
@@ -152,6 +171,19 @@ describe("what an export holds (EX-1..EX-3, EX-7)", () => {
       expect(files[f].length, f).toBeGreaterThan(0);
       for (const row of files[f]) expect(Object.keys(row), f).toEqual([...EXPORT_COLUMNS[f]]);
     }
+    // The table of EX-2, written out: the saved files keep this order.
+    expect(Object.values(EXPORT_COLUMNS).map((c) => c.join(" "))).toEqual([
+      "id name email phone emailConsent emailConsentSource emailConsentAt smsConsent smsConsentSource smsConsentAt emailStopped"
+        + " smsStopped createdAt updatedAt",
+      "id contactId contactName title pipeline stage stageOutcome valueMinor currency leadSource wonAt createdAt updatedAt",
+      "id resource timeZone startsAt endsAt status source outcome customerContactId customerName customerEmail customerPhone"
+        + " customerNotes cancelledAt cancelReason createdAt",
+      "id contactId contactName channel subject body status draftedBy approvedBy createdAt approvedAt discardedAt settledAt failureReason",
+      "fact label value setBy setAt",
+      "id actionType targetType targetId summary status requestedBy requestedAt expiresAt decidedBy decidedAt decisionNote revokedBy"
+        + " revokedAt revokeNote sendTo executedActionId",
+      "id createdAt actionType actor targetType targetId approvalId approvalStatus outcome",
+    ]);
     expect(started.result.rows).toEqual(Object.fromEntries(EXPORT_FILES.map((f) => [f, files[f].length])));
   });
 
@@ -159,41 +191,55 @@ describe("what an export holds (EX-1..EX-3, EX-7)", () => {
     expect(byId(files.contacts, A.mira)).toEqual({ id: A.mira, name: "xx Mira", email: A.mail, phone: A.phone,
       emailConsent: "granted", emailConsentSource: "form", emailConsentAt: iso(-590),
       smsConsent: "granted", smsConsentSource: "twilio-voice", smsConsentAt: iso(-590),
-      emailStopped: "unsubscribe", smsStopped: null, createdAt: iso(-600), updatedAt: iso(-500) });
+      emailStopped: "unsubscribe", smsStopped: "stop", createdAt: iso(-600), updatedAt: iso(-500) });
     expect(byId(files.contacts, A.phoneOnly)).toMatchObject({ name: null, email: null, phone: `${A.phone}9`, emailConsent: null });
-    expect(files.deals).toEqual([{ id: A.deal, contactId: A.mira, contactName: "xx Mira", title: "xx ring", pipeline: "xx Sales",
+    expect(byId(files.deals, A.deal)).toEqual({ id: A.deal, contactId: A.mira, contactName: "xx Mira", title: "xx ring", pipeline: "xx Sales",
       stage: "xx New", stageOutcome: "open", valueMinor: 125000, currency: "USD", leadSource: "referral", wonAt: null,
-      createdAt: iso(-400), updatedAt: iso(-400) }]);
+      createdAt: iso(-400), updatedAt: iso(-400) });
+    expect([A.wonDeal, A.bareDeal].map((id) => byId(files.deals, id))).toMatchObject([{ stageOutcome: "won", wonAt: iso(-380) },
+      { stageOutcome: "open", wonAt: null, valueMinor: null, currency: null, leadSource: null }]);
     expect(byId(files.bookings, A.linked)).toEqual({ id: A.linked, resource: "xx Room", timeZone: "America/New_York",
-      startsAt: iso(600), endsAt: iso(630), status: "confirmed", source: "owner", outcome: null, customerContactId: A.mira,
+      startsAt: iso(600), endsAt: iso(630), status: "confirmed", source: "owner", outcome: "completed", customerContactId: A.mira,
       customerName: "xx Mira", customerEmail: A.mail, customerPhone: A.phone, customerNotes: null, cancelledAt: null,
       cancelReason: null, createdAt: iso(-300) });
     expect(byId(files.bookings, A.website)).toMatchObject({ source: "website", customerContactId: null, customerName: "xx Visitor",
       customerEmail: "xx-visitor@example.test", customerPhone: A.phone, customerNotes: "xx parking?" });
+    // A visitor who became a contact is shown as that contact; a placeholder address is not an email address.
+    expect(byId(files.bookings, A.known)).toMatchObject(
+      { source: "website", customerContactId: A.mira, customerName: "xx Mira", customerEmail: A.mail, customerPhone: A.phone });
+    expect(byId(files.bookings, A.byPhone)).toMatchObject(
+      { outcome: null, customerContactId: A.phoneOnly, customerName: null, customerEmail: null, customerPhone: `${A.phone}9` });
     expect(byId(files.bookings, A.cancelled)).toMatchObject({ status: "cancelled", cancelledAt: iso(-200), cancelReason: "xx no need" });
     const staffMail = `staff-${m.staff.memberId.slice(0, 8)}@example.com`;
     expect(byId(files.replies, A.draft)).toMatchObject({ status: "draft", draftedBy: staffMail, approvedBy: null, failureReason: null });
     expect(byId(files.replies, A.failed)).toEqual({ id: A.failed, contactId: A.mira, contactName: "xx Mira", channel: "email",
       subject: "xx subject", body: "xx body", status: "failed", draftedBy: staffMail, approvedBy: A.member, createdAt: iso(-100),
       approvedAt: iso(-90), discardedAt: null, settledAt: iso(-80), failureReason: "provider_rejected" });
+    expect(byId(files.replies, A.discarded)).toMatchObject({ status: "discarded", discardedAt: iso(-70), approvedAt: null });
     expect(byId(files.approvals, A.lapsed)).toMatchObject(
       { actionType: "browser.target.save", status: "expired", sendTo: null, executedActionId: null });
     expect(byId(files.approvals, A.sent)).toEqual({ id: A.sent, actionType: "inbox.reply.send", targetType: "inbox_reply",
       targetId: A.failed, summary: "xx ask", status: "approved", requestedBy: staffMail, requestedAt: iso(-95), expiresAt: iso(9000),
       decidedBy: A.member, decidedAt: iso(-90), decisionNote: "xx fine", revokedBy: null, revokedAt: null, revokeNote: null,
       sendTo: A.mail, executedActionId: A.send });
+    expect(byId(files.approvals, A.revoked)).toMatchObject(
+      { status: "revoked", decidedBy: null, revokedBy: A.member, revokedAt: iso(-60), revokeNote: "xx wrong price" });
+    // Only the address a real reply was bound to leaves an approval's payload.
+    expect(files.approvals.filter((r) => r.id !== A.sent).map((r) => r.sendTo)).toEqual([null, null, null, null, null]);
   });
 
-  it("lists each company fact that is set, with who set it and when", () => {
-    const rows = files["company-facts"], mark = { setBy: A.member, setAt: iso(0) };
-    const fact = (f: string, label: string | null = null) => rows.find((r) => r.fact === f && r.label === label);
-    expect([fact("tone"), fact("policy", "xx refunds"), fact("hours", "mon"), fact("hours", "sun")]).toEqual([
-      { fact: "tone", label: null, value: "xx warm", ...mark }, { fact: "policy", label: "xx refunds", value: "Within 14 days", ...mark },
-      { fact: "hours", label: "mon", value: "09:00-17:30", ...mark }, { fact: "hours", label: "sun", value: "closed", ...mark }]);
-    expect([fact("legalName"), fact("address", "line1"), fact("address", "line2"), fact("phone")]).toEqual([
-      { fact: "legalName", label: null, value: "xx LLC", setBy: null, setAt: null },
-      { fact: "address", label: "line1", value: "xx Main St 1", setBy: null, setAt: null }, undefined, undefined]);
-    expect(rows.filter((r) => r.fact === "service").map((r) => r.value)).toEqual(["xx repair", "xx appraisal"]);
+  it("lists every company fact that is set, with who set it and when", () => {
+    const days = ["tue", "wed", "thu", "fri", "sat", "sun"].map((d) => ["hours", d, "closed"]);
+    expect(files["company-facts"].map((r) => [r.fact, r.label, r.value])).toEqual([
+      ["displayName", null, "xx Shop"], ["legalName", null, "xx LLC"], ["phone", null, A.phone], ["timeZone", null, "America/New_York"],
+      ["currency", null, "USD"], ["address", "line1", "xx Main St 1"], ["address", "line2", "xx Floor 2"], ["address", "city", "Boston"],
+      ["address", "region", "MA"], ["address", "postalCode", "02110"], ["address", "country", "US"],
+      ["description", null, "xx jewelry shop"], ["tone", null, "xx warm"], ["service", null, "xx repair"], ["service", null, "xx appraisal"],
+      ["hours", "mon", "09:00-17:30"], ...days, ["policy", "xx refunds", "Within 14 days"]]);
+    const marked = files["company-facts"].filter((r) => r.setBy !== null);
+    expect(new Set(marked.map((r) => r.fact))).toEqual(
+      new Set(["displayName", "timeZone", "description", "tone", "service", "hours", "policy"]));
+    for (const r of marked) expect([r.setBy, r.setAt]).toEqual([A.member, iso(0)]);
   });
 
   it("holds the redacted action log, the export's own row included", () => {
@@ -230,12 +276,28 @@ describe("what an export holds (EX-1..EX-3, EX-7)", () => {
       + "updated_at) SELECT $1,g.id,'P',g.id||'@example.test',$3,$3 FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,$2::int)) g",
     [tenantId, n, at(min)]);
     await add(1000, -5); await add(1, 0);
+    await env.exec("INSERT INTO actions (tenant_id,id,actor_id,action_type,target,payload,idempotency_key,result,created_at)"
+      + " SELECT $1,g.id,$2,'x.bulk',jsonb_build_object('tenantId',$1::uuid,'type','contact','id',g.id),'{}',g.id::text,'{}',"
+      + "$3::timestamptz-random()*interval '1 hour' FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,600)) g",
+    [tenantId, owner, at(0)]);
+    await env.exec("INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,"
+      + "expires_at) VALUES ($1,$2,'crm.deal.create','contact',$2,'{}','Lapses during the export',$3,$4,$5)",
+    [tenantId, uid(), owner, at(-5), at(5)]);
     const { actionId, result } = await s.start(uid());
     await add(300, 5);
-    const { items, sizes } = await readFile(s, actionId, "contacts"), ids = items.map((r) => r.id as string);
-    expect([result.rows.contacts, new Set(ids).size, sizes]).toEqual([1001, 1001, [500, 500, 1]]);
-    expect(ids).toEqual([...ids].sort());
-    expect(items.some((r) => r.createdAt === iso(5))).toBe(false);
+    const late = await insAction(tenantId, owner, "x.late", 5);
+    try {
+      env.clk.now = START + 10 * MINUTE;
+      const { items, sizes } = await readFile(s, actionId, "contacts"), ids = items.map((r) => r.id as string);
+      expect([result.rows.contacts, new Set(ids).size, sizes]).toEqual([1001, 1001, [500, 500, 1]]);
+      expect(ids).toEqual([...ids].sort());
+      expect(items.some((r) => r.createdAt === iso(5))).toBe(false);
+      const log = await readFile(s, actionId, "actions"), logIds = log.items.map((r) => r.id as string);
+      expect([result.rows.actions, log.sizes, new Set(logIds).size, logIds.includes(late)]).toEqual([601, [500, 101], 601, false]);
+      expect(logIds).toEqual([...logIds].sort());
+      // A standing is the one at the read, not at the start.
+      expect((await s.readFile(actionId, "approvals", {})).items).toMatchObject([{ status: "expired" }]);
+    } finally { env.clk.now = START; }
     await expectErr(s.readFile(actionId, "contacts", { after: "nope" }), "ValidationFailed");
     await expectErr(s.readFile(actionId, "payloads", {}), "ValidationFailed");
   });
@@ -280,6 +342,15 @@ describe("who can export (EX-5, EX-6)", () => {
       : "UPDATE tenant_members SET role='staff' WHERE tenant_id=$1 AND user_id=$2", [tenantId, owner]);
     await expectErr(s.start(key), "TenantDenied");
     for (const f of EXPORT_FILES) await expectErr(s.readFile(first.actionId, f, {}), "TenantDenied");
+  });
+
+  it("makes a page wait for a demotion in progress, and then refuses it", async () => {
+    const { tenantId, owner } = await freshTenant(), s = xs(owner, tenantId), { actionId } = await s.start(uid());
+    const lock = await holdLock(env.service, "WITH l AS (SELECT pg_advisory_xact_lock(hashtextextended($2,0))) UPDATE tenant_members"
+      + " SET role='staff' FROM l WHERE tenant_id=$1", [tenantId, `tenant-members:${tenantId}`]);
+    const page = s.readFile(actionId, "contacts", {}).then((v) => v, (e: unknown) => e);
+    try { await waitForLock(env.database.pool, lock.pid); } finally { lock.release(); await lock.done; }
+    expect(await page).toMatchObject({ code: "TenantDenied" });
   });
 
   it("cannot start through an approval, an agent, a worker or a token", async () => {

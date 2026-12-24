@@ -43,7 +43,7 @@ null; an instant is ISO 8601 in UTC with milliseconds; money is in minor units b
 | `deals` | every deal | `id`, `contactId`, `contactName`, `title`, `pipeline`, `stage`, `stageOutcome`, `valueMinor`, `currency`, `leadSource`, `wonAt`, `createdAt`, `updatedAt` |
 | `bookings` | every booking, cancelled ones too | `id`, `resource`, `timeZone`, `startsAt`, `endsAt`, `status`, `source`, `outcome`, `customerContactId`, `customerName`, `customerEmail`, `customerPhone`, `customerNotes`, `cancelledAt`, `cancelReason`, `createdAt` |
 | `replies` | every reply, drafts and discarded ones too | `id`, `contactId`, `contactName`, `channel`, `subject`, `body`, `status`, `draftedBy`, `approvedBy`, `createdAt`, `approvedAt`, `discardedAt`, `settledAt`, `failureReason` |
-| `company-facts` | one row per fact that is set, per service, per weekday and per policy | `fact`, `label`, `value`, `setBy`, `setAt` |
+| `company-facts` | one row per fact that is set, per address part, per service, per weekday and per policy | `fact`, `label`, `value`, `setBy`, `setAt` |
 | `approvals` | every approval | `id`, `actionType`, `targetType`, `targetId`, `summary`, `status`, `requestedBy`, `requestedAt`, `expiresAt`, `decidedBy`, `decidedAt`, `decisionNote`, `revokedBy`, `revokedAt`, `revokeNote`, `sendTo`, `executedActionId` |
 | `actions` | every action | `id`, `createdAt`, `actionType`, `actor`, `targetType`, `targetId`, `approvalId`, `approvalStatus`, `outcome` |
 
@@ -100,8 +100,8 @@ current ones. The `actions` file includes the export's own row.
 
 **EX-8. Limit.** A business can start 5 exports in any 24 hours, all owners together. The next start
 is 409 `export_limit` and writes nothing. Starts of one tenant are counted under a transaction lock
-taken last, after the membership, idempotency and plan locks, so two starts cannot both take the
-fifth place. A replay does not count again.
+taken last, after the membership and idempotency locks (a start takes no plan lock), so two starts
+cannot both take the fifth place. A replay does not count again.
 
 **EX-9. Read-only plan.** `tenant.export` is on the read-only list of `plans.md` PL-8, and the pages
 are reads, so a business whose plan has lapsed can still take its data out. No plan limit counts it.
