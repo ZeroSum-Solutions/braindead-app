@@ -3,11 +3,13 @@ import { createElement as h } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { approvalPageSchema, approveApprovalResponseSchema, type ApprovalView } from "@zs/contracts";
 import {
-  canRetry, cardTitle, doneMessage, failureText, goneText, noteFailure, payloadRows, queueRows, requesterLabel, settleFailures, type Failure,
+  canRetry, cardTitle, doneMessage, failureText, goneText, noteFailure, payloadRows, queueRows, requesterLabel, retryLabel, settleFailures,
+  type Failure, type Failures,
 } from "../src/components/approvals/approvals-model";
 import { ApprovalsView } from "../src/components/approvals/approvals-view";
 import { HomeView } from "../src/components/home/home-view";
 import { ApiError } from "../src/lib/api";
+import { createIntentKeys } from "../src/lib/intent-key";
 import {
   act, approvalRow, conflict, CONTACT_ID, expectCall, expectFail, expectFails, expectHas, expectLacks, FB, httpClient, json, makeDemo, mkKeys,
   NF, pageOf, plainText, uid,
@@ -27,10 +29,17 @@ const send = (n: number, over: Record<string, unknown> = {}, bound: Record<strin
   send: { contactId: CONTACT_ID, channel: "email", destination: "mara@example.com", subject: "Your ring", body: "It is ready.", ...bound }, ...over,
 }, "inbox.reply.send", { type: "inbox_reply" });
 const cards = (html: string) => html.split('data-testid="approval-card"').slice(1);
-const show = (items: ApprovalView[], opts: { staff?: boolean; nextCursor?: string } = {}) => renderScreen(h(ApprovalsView), {
+const show = (items: ApprovalView[], opts: { staff?: boolean; nextCursor?: string; failures?: Failures } = {}) => renderScreen(h(ApprovalsView), {
   staff: opts.staff ?? false,
-  fill: (c) => c.setQueryData(keys.approvals, { pages: [{ items, nextCursor: opts.nextCursor ?? null }], pageParams: [null] }),
+  fill: (c) => {
+    c.setQueryData(keys.approvals, { pages: [{ items, nextCursor: opts.nextCursor ?? null }], pageParams: [null] });
+    if (opts.failures) c.setQueryData(keys.approvalDesk, { intents: createIntentKeys(), failures: opts.failures });
+  },
 });
+
+const failed = (approval: ApprovalView, error: unknown, decision: Failure["decision"] = "approve"): Failure => ({ approval, decision, error });
+const err = (reason: string, details = {}) => new ApiError("conflict", "", 409, "Conflict", { reason, ...details });
+const OFF = new ApiError("network", "");
 
 describe("the screen", () => {
   it("shows a send whole: name, bound address, channel, full subject and body, who asked and when it expires", () => {
@@ -58,6 +67,42 @@ describe("the screen", () => {
     expectHas(detail, [`href="/customers/${CONTACT_ID}"`, 'href="/customers/enrichment"']);
   });
 
+  it("offers Approve only on a card that shows everything, so never for a type it does not know (A-12)", () => {
+    const [whole, there, nowhere] = ["Approve: ", "Check it on its own screen and approve it there, or reject it here.", "no screen shows it yet. You can only reject it here."];
+    expectLacks(show([send(1)]), [there, nowhere]);
+    const cases: [type: string, link: string | null][] = [["contact.profile.apply", "/customers/enrichment"], ["media.variant.approve", "/site"],
+      ["catalog.intake.apply", "/agents"], ["template.standing.grant", "/agents"], ["outreach.campaign.activate", null], ["crm.contact.create-or-find", null],
+      ["booking.create", null], ["made.up.later", null], ["constructor", null]];
+    for (const [type, link] of cases) {
+      const html = show([row(1, {}, type)]);
+      expectHas(html, [link ? there : nowhere, 'aria-label="Reject: ', ...(link ? [`href="${link}"`] : [])]);
+      expectLacks(html, [whole, link ? nowhere : there]);
+      expectLacks(show([row(1, {}, type)], { staff: true }), [there, nowhere, "Reject: "]);
+    }
+    // A send whose words the server could not add shows an ID only.
+    expectLacks(show([row(2, {}, "inbox.reply.send", { type: "inbox_reply" })]), [whole]);
+    expectHas(plainText(show([row(3, {}, "outreach.campaign.activate")])), ["Start an outreach campaign"]);
+  });
+
+  it("says that a send was approved and has not run, also when Reject came too late, and offers only to retry the approval", () => {
+    const a = send(1), late = (error: unknown) => noteFailure(new Map([[a.id, failed(a, error)]]), failed(a, err("approval_not_pending"), "reject"));
+    const [refused, lost] = ["It is approved, but it has not run. When the cause is fixed, retry the approval here.",
+      "The answer to your approval was lost, so it may have run already. Retrying the approval never runs it twice."];
+    for (const [items, failures, text, rejected] of [
+      [[], new Map([[a.id, failed(a, err("no_email"))]]), refused, null], [[], new Map([[a.id, failed(a, OFF)]]), lost, null],
+      [[], late(err("no_email")), refused, "This was not rejected: it was already approved."],
+      // The list on screen may be older than the answer.
+      [[a], late(OFF), lost, "This was not rejected: it was already decided."],
+    ] as [ApprovalView[], Failures, string, string | null][]) {
+      const html = show(items, { failures });
+      expect(cards(html)).toHaveLength(1);
+      expectHas(plainText(html), [rejected ? `${rejected} ${text}` : text]);
+      if (!rejected) expectLacks(html, ["This was not rejected"]);
+      expectHas(html, ['aria-label="Retry approval: Email to Mara Quill"', 'aria-label="Dismiss: Email to Mara Quill"']);
+      expectLacks(html, ['aria-label="Approve: ', 'aria-label="Reject: ', "Try again: "]);
+    }
+  });
+
   it("offers a decision to owners only, more pages while there are any, and says when nothing waits", () => {
     const staff = show([send(1)], { staff: true });
     expect(cards(staff)).toHaveLength(1);
@@ -68,10 +113,6 @@ describe("the screen", () => {
     expectHas(plainText(show([])), ["Nothing is waiting"]);
   });
 });
-
-const failed = (approval: ApprovalView, error: unknown, decision: Failure["decision"] = "approve"): Failure => ({ approval, decision, error });
-const err = (reason: string, details = {}) => new ApiError("conflict", "", 409, "Conflict", { reason, ...details });
-const OFF = new ApiError("network", "");
 
 describe("what a card says and keeps", () => {
   it("names titles, requesters, payload rows and outcomes", () => {
@@ -98,6 +139,7 @@ describe("what a card says and keeps", () => {
     const decision = (error: unknown, by: Failure["decision"]) => noteFailure(lost, failed(a, error, by)).get(a.id)!.decision;
     expect([decision(err("approval_not_pending"), "reject"), decision(OFF, "reject"), noteFailure(lost, failed(b, OFF)).size])
       .toEqual(["approve", "reject", 2]);
+    expect([failed(a, OFF), failed(a, OFF, "reject")].map(retryLabel)).toEqual(["Retry approval", "Try again"]);
     const rebound = { ...send(3), target: a.target }, deal = { ...row(4), target: a.target };
     const kept = settleFailures(new Map([a, b, deal].map((x) => [x.id, failed(x, OFF)])), rebound);
     expect([...kept.keys()]).toEqual([b.id, deal.id]);
@@ -107,8 +149,9 @@ describe("what a card says and keeps", () => {
     const text = (e: unknown) => failureText(failed(send(1), e)), gone = (e: unknown) => goneText(failed(send(1), e)) !== null;
     expect([text(err("no_email")), text(err("destination_changed", { destination: null }))].every((t) => t?.startsWith("Nothing was sent."))).toBe(true);
     expect([text(err("destination_changed", { destination: "new@example.com" })), text(err("plan_read_only")), text(OFF)]).toEqual([undefined, undefined, undefined]);
-    // A lost answer may have worked, so the card does not claim that nothing happened.
-    expect([gone(err("no_email")), gone(OFF), gone(err("approval_not_pending"))]).toEqual([true, false, false]);
+    expect([gone(err("no_email")), gone(OFF), gone(err("approval_not_pending"))]).toEqual([true, true, false]);
+    // A lost rejection may have worked, so the card does not claim that nothing happened.
+    expect([OFF, err("plan_read_only")].map((e) => goneText(failed(send(1), e, "reject")) !== null)).toEqual([false, true]);
   });
 });
 

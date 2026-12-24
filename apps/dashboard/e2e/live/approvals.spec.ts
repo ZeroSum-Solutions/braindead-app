@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { APIRequestContext } from "@playwright/test";
 import {
-  clickBtn, clickLnk, expectGone, expectIdle, expectNoOverflow, expectStatus, expectTids, h1, lnk, openPage, seriousAxe, shot, tid,
+  btn, clickBtn, clickLnk, expectGone, expectIdle, expectNoOverflow, expectStatus, expectTids, h1, lnk, openPage, seriousAxe, shot, tid,
 } from "../helpers";
 import { LIVE } from "./env";
 import { expect, STAFF_EMAIL, test } from "./fixtures";
@@ -40,6 +40,8 @@ test("an owner approves a colleague's reply and rejects another request from the
   await expect(tid(send, "approval-to")).toContainText(TOBIAS.email);
   await expectTids(booking, { "approval-action": "booking.create" });
   await expectTids(booking, { "approval-target": bookingId, "approval-payload": payload.resourceId, "approval-summary": tag }, true);
+  await expectGone(btn(booking, /^Approve/));
+  await expect(booking).toContainText("no screen shows it yet. You can only reject it here.");
   await expectNoOverflow(page);
   expect(await seriousAxe(page)).toEqual([]);
   await shot(page, "24-approvals", info.project.name, LIVE_PREFIX);

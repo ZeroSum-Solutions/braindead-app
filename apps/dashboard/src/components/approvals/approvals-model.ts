@@ -5,20 +5,29 @@ import { actionLabel, actorLabel } from "@/lib/action-log";
 import { isDefinitive } from "@/lib/intent-key";
 
 export type Decision = "approve" | "reject";
-export interface Failure { approval: ApprovalView; decision: Decision; error: unknown }
-/** `gone`: a decision failed and the approval has since left the pending list. */
+/** `lateReject`: a later "Reject" found that the approval was already decided. */
+export interface Failure { approval: ApprovalView; decision: Decision; error: unknown; lateReject?: true }
+/** `gone`: a decision failed and the approval no longer waits for one. */
 export interface QueueRow { approval: ApprovalView; failure: Failure | null; gone: boolean }
 
-const KNOWN: Readonly<Record<string, { title: string; look: { href: string; label: string } }>> = {
+/** A-12: the types whose card shows everything that will happen. No other type, known or new, can be approved here. */
+const SHOWN_WHOLE: Readonly<Record<string, (a: ApprovalView) => boolean>> = { "inbox.reply.send": (a) => a.send !== null };
+export const canApproveHere = (a: ApprovalView) => Object.hasOwn(SHOWN_WHOLE, a.actionType) && SHOWN_WHOLE[a.actionType]!(a);
+/** `look`: the screen that shows the content and approves it. */
+const KNOWN: Readonly<Record<string, { title: string; look: { href: string; label: string } | null }>> = {
   "contact.profile.apply": { title: "Add a company detail", look: { href: "/customers/enrichment", label: "See company details" } },
   "media.variant.approve": { title: "Use an edited image", look: { href: "/site", label: "See the image" } },
   "catalog.intake.apply": { title: "Apply a price list", look: { href: "/agents", label: "See the price list" } },
   "template.standing.grant": { title: "Let an agent send a message", look: { href: "/agents", label: "See the message" } },
+  "outreach.campaign.activate": { title: "Start an outreach campaign", look: null },
 };
 const CHANNEL = { email: "Email", sms: "Text message" } as const;
 
 const known = (a: ApprovalView) => Object.hasOwn(KNOWN, a.actionType) ? KNOWN[a.actionType]! : null;
 export const lookLink = (a: ApprovalView) => known(a)?.look ?? null;
+export const elsewhereText = (a: ApprovalView) => canApproveHere(a) ? null : lookLink(a)
+  ? "This card does not show everything that would happen. Check it on its own screen and approve it there, or reject it here."
+  : "This card does not show everything that would happen, and no screen shows it yet. You can only reject it here.";
 export const channelLabel = (channel: keyof typeof CHANNEL) => CHANNEL[channel];
 export const customerName = (a: ApprovalView) => a.contact?.displayName?.trim() || null;
 export function cardTitle(a: ApprovalView): string {
@@ -40,7 +49,8 @@ export const payloadRows = (payload: JsonValue): [name: string, text: string][] 
 export function queueRows(items: readonly ApprovalView[], failures: Failures): QueueRow[] {
   const here = new Set(items.map((a) => a.id));
   return [
-    ...items.map((approval) => ({ approval, failure: failures.get(approval.id) ?? null, gone: false })),
+    ...items.map((approval) => ({ approval, failure: failures.get(approval.id) ?? null,
+      gone: failures.get(approval.id)?.lateReject === true })),
     ...[...failures.values()].filter((f) => !here.has(f.approval.id)).map((failure) => ({ approval: failure.approval, failure, gone: true })),
   ].sort((a, b) => b.approval.requestedAt.localeCompare(a.approval.requestedAt));
 }
@@ -49,10 +59,10 @@ const CLOSED: ReadonlySet<string> = new Set(["destination_changed", "approval_no
 export const canRetry = ({ error }: Failure) => !(isApiError(error, "conflict") && error.reason !== null && CLOSED.has(error.reason));
 
 export type Failures = ReadonlyMap<string, Failure>;
-/** An approval that may still have to run keeps its "Try again" when a later "Reject" finds it already decided. */
+/** An approval that may still have to run keeps its retry when a later "Reject" finds it already decided. */
 export function noteFailure(all: Failures, next: Failure): Failures {
-  const before = all.get(next.approval.id);
-  return before && before.decision !== next.decision && canRetry(before) && !canRetry(next) ? all : new Map(all).set(next.approval.id, next);
+  const before = all.get(next.approval.id), late = before?.decision === "approve" && next.decision === "reject" && canRetry(before) && !canRetry(next);
+  return new Map(all).set(next.approval.id, late ? { ...before, lateReject: true } : next);
 }
 /** A decided send also settles the card of the same reply that was bound to an earlier address (A-16). */
 export const settleFailures = (all: Failures, done: ApprovalView): Failures => new Map([...all].filter(([id, { approval: a }]) =>
@@ -66,9 +76,16 @@ export function failureText({ error }: Failure): string | undefined {
   }
   return undefined;
 }
-/** A refused run has left the pending list, and this card is where it can still be finished. */
-export const goneText = (f: Failure) => isDefinitive(f.error) && canRetry(f)
-  ? "This is no longer in the queue, and it is not done. When the cause is fixed, try again here." : null;
+/** What a card that no longer waits says next to its retry: it is where an approved action that did not run can still be finished. */
+export const retryLabel = (f: Failure) => f.decision === "approve" ? "Retry approval" : "Try again";
+export function goneText(f: Failure): string | null {
+  const refused = isDefinitive(f.error);
+  if (!canRetry(f)) return null;
+  if (f.decision === "reject") return refused ? "This is no longer in the queue, and it is not done. When the cause is fixed, try again here." : null;
+  return (f.lateReject ? `This was not rejected: it was already ${refused ? "approved" : "decided"}. ` : "") + (refused
+    ? "It is approved, but it has not run. When the cause is fixed, retry the approval here."
+    : "The answer to your approval was lost, so it may have run already. Retrying the approval never runs it twice.");
+}
 
 export function doneMessage(a: ApprovalView, decision: Decision): string {
   if (decision === "reject") return a.send ? "Rejected. Nothing was sent." : "Rejected. Nothing changed.";

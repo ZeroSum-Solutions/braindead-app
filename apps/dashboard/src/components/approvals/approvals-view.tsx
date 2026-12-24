@@ -15,8 +15,8 @@ import { createIntentKeys, type IntentKeys } from "@/lib/intent-key";
 import { useApprovals, useDisplayZone, useKeys } from "@/lib/queries";
 import { APPROVE_REPLIES, useCan, useTenantId } from "@/lib/session";
 import {
-  canRetry, cardTitle, channelLabel, customerName, doneMessage, failureText, goneText, lookLink, noteFailure, payloadRows, queueRows,
-  requesterLabel, settleFailures, type Decision, type Failures, type QueueRow,
+  canApproveHere, canRetry, cardTitle, channelLabel, customerName, doneMessage, elsewhereText, failureText, goneText, lookLink, noteFailure,
+  payloadRows, queueRows, requesterLabel, retryLabel, settleFailures, type Decision, type Failures, type QueueRow,
 } from "./approvals-model";
 
 type Fact = [label: string, value: ReactNode, testId: string];
@@ -69,6 +69,7 @@ function ApprovalCard({ row: { approval: a, failure, gone }, zone, canDecide, bu
         ["Asked by", <><Text>{requesterLabel(a)}</Text><When at={a.requestedAt} zone={zone} /></>, "approval-requester"],
         ["Expires", <When at={a.expiresAt} zone={zone} />, "approval-expires"],
       ]} />
+      {canDecide && !gone && elsewhereText(a) ? <p className="mt-3 text-sm text-fg-2" data-testid="approval-elsewhere">{elsewhereText(a)}</p> : null}
       {look && !gone ? <Link href={look.href} className={LINK_CLS}>{look.label}</Link> : null}
       {failure ? <div className="mt-3"><ErrorNote error={failure.error} message={failureText(failure)} /></div> : null}
       {failure && gone && goneText(failure) ? <p className="mt-2 text-sm text-muted">{goneText(failure)}</p> : null}
@@ -76,8 +77,8 @@ function ApprovalCard({ row: { approval: a, failure, gone }, zone, canDecide, bu
         <div className="mt-4 grid grid-cols-2 gap-2 sm:flex sm:justify-end">
           {gone ? <Button variant="ghost" aria-label={`Dismiss: ${title}`} onClick={() => onDismiss(a.id)}>Dismiss</Button>
             : button("reject", "Reject", "Rejecting…")}
-          {!gone ? button("approve", "Approve", "Approving…")
-            : failure && canRetry(failure) ? button(failure.decision, "Try again", "Trying…") : null}
+          {!gone ? (canApproveHere(a) ? button("approve", "Approve", "Approving…") : null)
+            : failure && canRetry(failure) ? button(failure.decision, retryLabel(failure), "Trying…") : null}
         </div>
       ) : null}
     </Card>

@@ -43,14 +43,20 @@ test("Home counts what waits, and an owner reads and approves a send from the qu
   await expect(homeRow(page)).toContainText(`${before - 1} approvals waiting`);
 });
 
-test("any other action shows its type, target and real payload, and can be rejected", async ({ page }) => {
+test("any other action shows its type, target and real payload, and can be rejected here but approved only on its own screen", async ({ page }) => {
   await openPage(page, "/approvals", "Approvals");
   const summary = "Save the company industry found for this contact";
   const detail = card(page, "Add a company detail for Colm Brennan").filter({ hasText: summary });
   await expectTids(detail, { "approval-action": "contact.profile.apply", "approval-summary": summary });
   await expectTids(detail, { "approval-target": /Colm Brennan\s*[0-9a-f-]{36}/, "approval-payload": /contactId[0-9a-f-]{36}resultId[0-9a-f-]{36}/,
     "approval-requester": "Company lookup" }, true);
-  await expect(btn(detail, /^Approve/)).toHaveAccessibleDescription(summary);
+  await expectTids(detail, { "approval-elsewhere": "Check it on its own screen and approve it there, or reject it here." }, true);
+  await expectGone(btn(detail, /^Approve/));
+  await expect(btn(detail, /^Reject/)).toHaveAccessibleDescription(summary);
+  await clickLnk(detail, "See company details");
+  await expect(page).toHaveURL(/\/customers\/enrichment$/);
+  await expect(btn(page, /^Approve/).first()).toBeVisible();
+  await page.goBack();
   await clickBtn(detail, /^Reject/);
   await expectStatus(page, "Rejected. Nothing changed.");
   await expectGone(detail);
@@ -63,7 +69,26 @@ test("a decision whose answer was lost keeps its card and is sent again under th
   const noor = card(page, NOOR);
   await clickBtn(noor, `Approve: ${NOOR}`);
   await expectAlert(noor, OFFLINE_MSG);
-  await clickBtn(noor, `Try again: ${NOOR}`);
+  await expect(noor).toContainText("it may have run already. Retrying the approval never runs it twice.");
+  await clickBtn(noor, `Retry approval: ${NOOR}`);
+  await expectStatus(page, "Approved. The message is queued to send.");
+  await expectGone(noor);
+  await expectWriteOutcomes(page, "approval.approve", ["applied", "replayed"], true);
+});
+
+test("Reject after an approval whose answer was lost says that it came too late, and only the approval can be retried", async ({ page }) => {
+  await openPage(page, "/approvals", "Approvals");
+  await page.evaluate(() => window.__zsDemo!.loseNextResponse({ goOffline: true }));
+  const noor = card(page, NOOR);
+  await clickBtn(noor, `Approve: ${NOOR}`);
+  await expectAlert(noor, OFFLINE_MSG);
+  await expectIdle(page);
+  // The list could not reload either, so the card still offers both.
+  await page.evaluate(() => window.__zsDemo!.setOffline(false));
+  await clickBtn(noor, `Reject: ${NOOR}`);
+  await expect(noor).toContainText("This was not rejected: it was already decided.");
+  await expectGone(btn(noor, /^(Approve|Reject|Try again)/));
+  await clickBtn(noor, `Retry approval: ${NOOR}`);
   await expectStatus(page, "Approved. The message is queued to send.");
   await expectGone(noor);
   await expectWriteOutcomes(page, "approval.approve", ["applied", "replayed"], true);
@@ -78,7 +103,7 @@ test("a send whose address changed is not sent and comes back with the new addre
   const [old, next] = [noor.filter({ hasText: "noor.haddad@example.net" }), noor.filter({ hasText: "noor@new.example" })];
   await expectVisible(old, next);
   await expectAlert(old, "Nothing was sent. Check the new address, then approve again.", true);
-  await expectGone(btn(old, /^(Approve|Try again)/));
+  await expectGone(btn(old, /^(Approve|Retry)/));
   await expect(old).toBeFocused();
   await clickBtn(next, `Approve: ${NOOR}`);
   await expectStatus(page, "Approved. The message is queued to send.");
@@ -93,7 +118,7 @@ test("a send refused for want of an address keeps its card through the trip to a
   await expectTids(dash, { "approval-to": "No address when this was written" }, true);
   await clickBtn(dash, `Approve: ${DASH}`);
   await expectAlert(dash, "Nothing was sent. This customer has no email address. Add one in Customers, then come back here.");
-  await expect(dash).toContainText("When the cause is fixed, try again here.");
+  await expect(dash).toContainText("It is approved, but it has not run. When the cause is fixed, retry the approval here.");
   await expectGone(btn(dash, /^Reject/));
   const link = lnk(dash, "Dashiell Moreau"), id = (await link.getAttribute("href"))!.split("/").at(-1)!;
   await link.click();
@@ -101,7 +126,7 @@ test("a send refused for want of an address keeps its card through the trip to a
   await page.evaluate((contactId) => window.__zsDemo!.changeEmailElsewhere(contactId, "dash@new.example"), id);
   await page.goBack();
   await expect(h1(page, "Approvals")).toBeVisible();
-  await clickBtn(dash, `Try again: ${DASH}`);
+  await clickBtn(dash, `Retry approval: ${DASH}`);
   const next = dash.filter({ hasText: "dash@new.example" });
   await expect(next).toBeVisible();
   await clickBtn(dash, `Dismiss: ${DASH}`);
