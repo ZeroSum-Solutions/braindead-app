@@ -45,7 +45,7 @@ if ! pg_isready -h 127.0.0.1 -p 55432 >/dev/null 2>&1; then
   data=/tmp/zs-pg
   if [ ! -f "$data/PG_VERSION" ]; then
     as_root mkdir -p "$data" && as_root chown postgres:postgres "$data"
-    as_postgres "$bin/initdb" -D "$data" -U postgres --auth=trust >/dev/null
+    as_postgres "$bin/initdb" -D "$data" -U postgres --auth=trust --encoding=UTF8 --locale=C.UTF-8 >/dev/null
   fi
   as_postgres "$bin/pg_ctl" -D "$data" -o "-p 55432 -k /tmp" -l /tmp/zs-pg.log -w start >/dev/null
   log "postgres $("$bin/postgres" --version | awk '{print $3}') up on 55432"
