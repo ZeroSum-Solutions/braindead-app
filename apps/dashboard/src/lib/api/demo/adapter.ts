@@ -8,7 +8,7 @@ import * as T from "../types";
 import { demoActionLog } from "./actions";
 import { createDemoApprovals } from "./approvals";
 import { createDemoAgents, type DemoActor, type DemoAgentControls, type DemoRole } from "./agents";
-import { createDemoBilling } from "./billing";
+import { createDemoBilling, type DemoBillingControls } from "./billing";
 import { createDemoBriefing } from "./briefing";
 import { createDemoBrowser, type DemoBrowserControls } from "./browser";
 import { createDemoCalendar, type DemoCalendarControls } from "./calendar";
@@ -28,7 +28,7 @@ export type DemoClock = S.DemoClock;
 export interface DemoAdapterOptions { clock?: DemoClock; newId?: () => string; latencyMs?: number; pipelines?: C.PipelineSummary[] }
 export interface DemoControls extends
   DemoAgentControls, DemoTemplateControls, DemoBrowserControls, DemoCalendarControls, DemoManagedConnectionsControls, DemoSetupControls,
-  DemoExportControls {
+  DemoExportControls, DemoBillingControls {
   editBusinessElsewhere(changes?: C.BusinessProfileChanges): C.BusinessProfile;
   /** The server answers with facts that this dashboard cannot read. */
   hideFacts(): void;
@@ -276,7 +276,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   });
   const managedConnections = createDemoManagedConnections(ctx);
   const billing = createDemoBilling({
-    clock, wait, actor: () => actor,
+    clock, wait, idempotent, actor: () => actor,
     switches: async (offer) => {
       const [followUp, reminder, review] = await Promise.all([
         agents.getFollowUpStatus(), templates.getAgentKindStatus("appointment_reminder"), templates.getAgentKindStatus("review_request"),

@@ -31,7 +31,7 @@ export const RESET_SQL = `
   COMMIT;
 `;
 
-export async function resetLiveRows(url = process.env.ZS_LIVE_RESET_DB_URL): Promise<void> {
+async function withLiveDatabase<T>(url: string | undefined, work: (client: pg.Client) => Promise<T>): Promise<T> {
   if (!url) throw new Error("Run through e2e:live so global setup can pass the reset database");
   const p = new URL(url);
   if (!["127.0.0.1", "localhost", "[::1]"].includes(p.hostname) || !THROWAWAY_DATABASE.test(p.pathname.slice(1))) {
@@ -39,5 +39,10 @@ export async function resetLiveRows(url = process.env.ZS_LIVE_RESET_DB_URL): Pro
   }
   const client = new pg.Client({ connectionString: url });
   await client.connect();
-  try { await client.query(RESET_SQL); } finally { await client.end(); }
+  try { return await work(client); } finally { await client.end(); }
 }
+export const resetLiveRows = (url = process.env.ZS_LIVE_RESET_DB_URL): Promise<void> =>
+  withLiveDatabase(url, async (client) => { await client.query(RESET_SQL); });
+/** Rows a spec needs that no screen can make. */
+export const liveQuery = (sql: string, params: unknown[] = []) =>
+  withLiveDatabase(process.env.ZS_LIVE_RESET_DB_URL, async (client) => (await client.query<Record<string, unknown>>(sql, params)).rows);

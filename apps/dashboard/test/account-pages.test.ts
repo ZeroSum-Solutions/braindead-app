@@ -11,8 +11,10 @@ import {
 import {
   BUSINESS_DEMO_NOTE, BUSINESS_NOT_AVAILABLE, BUSINESS_OWNER_ONLY, FACTS_UNAVAILABLE, SettingsView,
 } from "../src/components/account/settings-view";
+import { codeRefusal, redeemedText } from "../src/components/account/tester-code";
 import { actionLabel, actorLabel, approvalBadge, recordHref } from "../src/lib/action-log";
 import { ApiError, createApi, isApiError } from "../src/lib/api";
+import { demoError } from "../src/lib/api/errors";
 import { createDemoActions, DEMO_APPROVED_ACTION_ID } from "../src/lib/api/demo/actions";
 import { createDemoBilling } from "../src/lib/api/demo/billing";
 import { DEMO_BUSINESS } from "../src/lib/api/demo/seed";
@@ -148,13 +150,27 @@ describe("account pages: plan, settings, activity, and business profile form", (
     has(html, "Included plan: Solo", "Nothing is charged. After that you have the free allowances.", "Choose a plan", "Choose Pro",
       "Every plan starts with a 14-day free trial. When it ends your card is charged the price shown and any extra connections", "from the Billing card on this page.");
     lacksRe(html, /AI-drafted replies need a plan|role="alert"/);
-    has(rp(p({ ...free, limits: { ...FREE_PLAN_LIMITS } })), "AI-drafted replies need a plan.");
+    const freeHtml = rp(p({ ...free, limits: { ...FREE_PLAN_LIMITS } }));
+    has(freeHtml, "AI-drafted replies need a plan.", "I have a tester code", "gives your business Solo for 14 days, with no card");
     has(rp(p({ freeTier: true, status: "past_due", paymentFailedAt: MIDNIGHT, readOnlyAfter: MIDNIGHT, limits: { ...FREE_PLAN_LIMITS } })),
       "until your card is updated. AI-drafted replies need a plan.");
     has(rp(p({ founding: true })), "$69");
     const failed = rp({ ...testing, status: "past_due", plan: "pro", interval: "month", paymentFailedAt: MIDNIGHT, readOnlyAfter: MIDNIGHT, portalEnabled: true });
     has(failed, "Your last payment failed. Update your card to return to your plan.", "Fix billing", "Included plan: Solo", "After that you have the free allowances.");
     lacks(failed, "Choose Pro", "Nothing is charged");
+    // A paid plan that lapsed to the Free allowances may use one; inside its days of grace it may not.
+    const lapsed = { freeTier: true, status: "past_due", paymentFailedAt: MIDNIGHT, limits: { ...FREE_PLAN_LIMITS } } as const;
+    has(rp(p({ ...lapsed, readOnlyAfter: MIDNIGHT })), "I have a tester code", "until your card is updated. AI-drafted replies need a plan.");
+    lacks(rp(p({ ...lapsed, readOnlyAfter: "2999-01-01T00:00:00.000Z" })), "tester code");
+    // Only a business on the Free allowances can use a code: not a tester, a subscriber, a comped or a read-only one.
+    for (const page of [html, failed, rp(base), rp(p({ ...free, freeTier: false, limits: null })), rp(p({ ...free, status: "canceled", readOnly: true, limits: null }))])
+      lacks(page, "tester code");
+    expect([redeemedText({ plan: "solo", grantedUntil: MIDNIGHT }, "Solo", "UTC"), redeemedText({ plan: "solo", grantedUntil: MIDNIGHT }, "Solo", "UTC", true)])
+      .toEqual(["Your business has Solo until Saturday, November 21. Nothing is charged.", "Your business has Solo until Saturday, November 21."]);
+    expect([new ApiError("rate_limited", "x", 429), new ApiError("not_found", "x", 404), demoError("Conflict", { reason: "checkout_open" }),
+      demoError("Conflict", { reason: "tester_code_used" }), new ApiError("network", "x")].map(codeRefusal))
+      .toEqual(["Too many tries. Wait an hour, then try again.", "Tester codes are not available here yet.",
+        "You opened a checkout in the last hour. Wait an hour, then use the code.", undefined, undefined]);
   });
 
   it("renders settings/activity and validates business profile form (BP-2..BP-20, B05)", async () => {

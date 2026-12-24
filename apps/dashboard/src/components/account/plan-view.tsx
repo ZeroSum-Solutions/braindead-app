@@ -2,8 +2,8 @@
 
 import { Check, Minus, WarningCircle } from "@phosphor-icons/react";
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
-import { PLAN_CATALOG, type BillingPlan, type HubPlan, type PlanFeature, type PlanFeatureOffReason, type PlanInterval, type PlanStatus } from "@zs/contracts";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { PLAN_CATALOG, TESTER_GRANT, type BillingPlan, type HubPlan, type PlanFeature, type PlanFeatureOffReason, type PlanInterval, type PlanStatus } from "@zs/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,11 +12,13 @@ import { Segmented } from "@/components/ui/segmented";
 import { ErrorNote, LoadingRows, PageHeader } from "@/components/ui/states";
 import { ApiError } from "@/lib/api";
 import { useApi } from "@/lib/api/react";
+import { isDefinitive } from "@/lib/intent-key";
 import { plural } from "@/lib/plural";
 import { browserZone, PLAN_WATCH_MS, usePlan } from "@/lib/queries";
 import { formatDay } from "@/lib/time";
 import { formatMoney, formatNumber } from "@/lib/utils";
 import { ActionButton, NoticeStrip, useIntentMutation } from "./shared";
+import { TesterCode } from "./tester-code";
 
 const day = (instant: string, zone: string) => formatDay(instant, zone, "long");
 export const price = (cents: number) => formatMoney(cents / 100, "USD");
@@ -111,7 +113,7 @@ const PlanCard = ({ id, title, badges, head, limits, features, linesCls = "space
 }) => (
   <Card aria-labelledby={id}>
     <CardHeader><div>
-      <div className="flex flex-wrap items-center gap-2"><CardTitle id={id}>{title}</CardTitle>{badges}</div>{head}
+      <div className="flex flex-wrap items-center gap-2"><CardTitle id={id} tabIndex={-1} className="outline-none">{title}</CardTitle>{badges}</div>{head}
     </div></CardHeader>
     {limits ? (
       <ul className={linesCls}>
@@ -168,6 +170,12 @@ export function PlanView() {
   const shape = plan.data ? `${plan.data.status}|${plan.data.plan}|${plan.data.interval}|${plan.data.founding}` : null;
   useEffect(() => { if (returned === "shopify" && shape !== null) setFirstShape((f) => f ?? shape); }, [returned, shape]);
 
+  // The field for a tester code goes away once the code works; the focus it held moves to the plan it gave.
+  const redeemed = useRef(false), hasGrant = Boolean(plan.data?.grant);
+  useEffect(() => {
+    if (hasGrant && redeemed.current) { redeemed.current = false; document.getElementById("plan-title")?.focus(); }
+  }, [hasGrant]);
+
   const intent = (chosen: HubPlan) => ({ plan: chosen, interval, extraConnections: interval === "month" ? extra : 0 });
   const checkout = useIntentMutation<HubPlan, { checkoutUrl: string }>({
     keyOf: intent, run: (chosen, opt) => api.startPlanCheckout(intent(chosen), opt), invalidate: () => [],
@@ -183,7 +191,9 @@ export function PlanView() {
       description="One monthly price, clear limits, and you can leave any time. Usage comes from your prepaid wallet." />
   );
   if (plan.isPending) return <>{header}<LoadingRows rows={4} /></>;
-  if (plan.isError) return <>{header}<ErrorNote error={plan.error} retry={() => plan.refetch()} /></>;
+  // A read that only failed on the way keeps the page, and with it what the person is typing.
+  if (plan.isError && (!plan.data || isDefinitive(plan.error)))
+    return <>{header}<ErrorNote error={plan.error} retry={() => plan.refetch()} /></>;
 
   const data = plan.data;
   const [holds, zone] = [HOLDS_PLAN.has(data.status), browserZone()];
@@ -196,6 +206,10 @@ export function PlanView() {
   const [current, shopify, dateLine] = [
     data.plan ? data.catalog.find((o) => o.plan === data.plan) : undefined, data.billingProvider === "shopify", planDateLine(data, zone),
   ];
+  const testerCode = (
+    <TesterCode planName={data.catalog.find((o) => o.plan === TESTER_GRANT.plan)?.name ?? TESTER_GRANT.plan}
+      owes={data.paymentFailedAt !== null} onRedeemed={() => { redeemed.current = true; }} />
+  );
 
   return (
     <>
@@ -273,6 +287,7 @@ export function PlanView() {
             </Card>
           </div>
         ) : null}
+        {current && holds && onFreeFallback(data) ? testerCode : null}
         {(!granted || tester) && !(current && holds) ? (
           <section aria-labelledby="choose-title" className="space-y-3">
             {data.freeTier && data.limits && !data.readOnly && !granted ? (
@@ -282,6 +297,7 @@ export function PlanView() {
                   limits={data.limits} features={shown(data.features)} />
               </div>
             ) : null}
+            {data.freeTier && !data.readOnly && !granted ? testerCode : null}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 id="choose-title" className="text-lg font-bold">Choose a plan</h2>
               <Segmented label="Billing period" value={interval} onChange={setInterval} options={INTERVAL_OPTS} />

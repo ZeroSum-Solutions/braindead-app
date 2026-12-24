@@ -34,7 +34,7 @@ const uploadType = (req: Request) => {
 };
 const SPECIAL_ROUTES: Record<string, (m: string, r: readonly string[]) => boolean> = {
   connections: (m, r) => (r.length === 0 ? m === "GET" : m === "POST" && r.length === 2 && r[1] === "disconnect"),
-  billing: (m, r) => (m === "GET" && r.join("/") === "plan") || (m === "POST" && ["plan/checkout", "portal"].includes(r.join("/"))),
+  billing: (m, r) => (m === "GET" && r.join("/") === "plan") || (m === "POST" && ["plan/checkout", "plan/tester-code", "portal"].includes(r.join("/"))),
   wallet: (m, r) => m === "GET" && r.length === 0,
   actions: (m, r) => m === "GET" && r.length <= 1,
   exports: (m, r) => (r.length === 0 ? m === "POST" : m === "GET" && r.length === 3 && r[1] === "files"),

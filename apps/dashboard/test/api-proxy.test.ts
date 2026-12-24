@@ -20,7 +20,7 @@ const GETS = ("v1/me v1/members v1/approvals v1/approvals/a-1 v1/sources v1/inbo
   "v1/transcriptions/j-1 v1/document-intake/jobs v1/document-intake/jobs/j-1 v1/calendar/connections v1/business " +
   "v1/contacts/c-1/enrichment v1/enrichment/proposals v1/enrichment/requests/r-1 v1/billing/plan v1/wallet v1/actions " +
   "v1/actions/x-1 v1/setup v1/browser v1/browser/runs v1/browser/runs/r-1 v1/exports/x-1/files/company-facts").split(" ");
-const POSTS = ("v1/approvals/a-1/approve v1/billing/portal v1/billing/plan/checkout v1/approvals v1/sources " +
+const POSTS = ("v1/approvals/a-1/approve v1/billing/portal v1/billing/plan/checkout v1/billing/plan/tester-code v1/approvals v1/sources " +
   "v1/enrichment/requests v1/contacts/c-1/enrichment/block v1/agents/followup/kill v1/agents/followup/runs " +
   "v1/setup/apply v1/setup/booking-pages/p-1/published v1/browser/kill v1/browser/resume v1/browser/targets v1/browser/runs " +
   "v1/exports v1/home/briefing/open").split(" ");

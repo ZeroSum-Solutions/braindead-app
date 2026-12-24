@@ -171,6 +171,7 @@ export interface ZsApi {
   getWallet(o?: ReadOptions): Promise<C.WalletSummary>;
   startPlanCheckout(i: C.StartPlanCheckoutRequest, o: WriteOptions): Promise<C.StartPlanCheckoutResponse>;
   openBillingPortal(): Promise<C.BillingPortalResponse>;
+  redeemTesterCode(i: C.RedeemTesterCodeRequest, o: WriteOptions): Promise<C.RedeemTesterCodeResponse["result"]>;
 }
 
 export type EnrichmentApi = Pick<

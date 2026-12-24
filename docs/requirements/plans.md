@@ -1,6 +1,6 @@
 # Hub plans: paid subscriptions through Stripe Billing and Shopify App Pricing
 
-Status: draft contract, revision 20 (2026-12-24, ZSB-69: PL-29, the operator script and the erasing of old addresses). Revision 19 (2026-12-24, ZSB-69: PL-21, PL-22 and PL-29, a plan in force wins over a tester's grant; the page says PL-28's disclosures). Revision 18 (2026-12-24, ZSB-69: PL-29, a tester code is redeemed on the action path). Revision 17 (2026-12-24, ZSB-38: PL-8 lets a read-only tenant turn alerts off, `alert.device.remove`, approvals.md A-18). Revision 16 (2026-12-24, ZSB-27: PL-27 names the public sign-up of sign-up.md as the second place that marks a tenant; no limit changes). Revision 15 (2026-12-24: PL-8 lets a read-only tenant start an owner export, `tenant.export`, data-export.md EX-9). Revision 14 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant stop its agents and discard a held send, agents.md G-28). Revision 13 (2026-12-24, ZSB-69: Solo holds AI drafting; PL-28, who may get an AI draft after a sign-up, how many, who pays and when it ends; PL-29, tester codes, which PL-21 and PL-23 now name; PL-3 and PL-18 name PL-27's exception, and PL-22 names PL-29's). Revision 12 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant close its open agent tasks, agents.md G-25). Revision 11 (2026-12-24: PL-26 `no_budget` also covers the company model budget, agents.md G-22). Revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
+Status: draft contract, revision 21 (2026-12-24, ZSB-69: PL-29, the plan page has a field for a code). Revision 20 (2026-12-24, ZSB-69: PL-29, the operator script and the erasing of old addresses). Revision 19 (2026-12-24, ZSB-69: PL-21, PL-22 and PL-29, a plan in force wins over a tester's grant; the page says PL-28's disclosures). Revision 18 (2026-12-24, ZSB-69: PL-29, a tester code is redeemed on the action path). Revision 17 (2026-12-24, ZSB-38: PL-8 lets a read-only tenant turn alerts off, `alert.device.remove`, approvals.md A-18). Revision 16 (2026-12-24, ZSB-27: PL-27 names the public sign-up of sign-up.md as the second place that marks a tenant; no limit changes). Revision 15 (2026-12-24: PL-8 lets a read-only tenant start an owner export, `tenant.export`, data-export.md EX-9). Revision 14 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant stop its agents and discard a held send, agents.md G-28). Revision 13 (2026-12-24, ZSB-69: Solo holds AI drafting; PL-28, who may get an AI draft after a sign-up, how many, who pays and when it ends; PL-29, tester codes, which PL-21 and PL-23 now name; PL-3 and PL-18 name PL-27's exception, and PL-22 names PL-29's). Revision 12 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant close its open agent tasks, agents.md G-25). Revision 11 (2026-12-24: PL-26 `no_budget` also covers the company model budget, agents.md G-22). Revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
 (2026-11-11: PL-21..PL-24, a plan an operator grants to one tenant, which wins over
 the provider subscription). Revision 4 (2026-11-10: PL-8 also lets a customer cancel their own booking, `booking.self_cancel`,
 booking-self-service.md BS-12). Revision 3 (2026-11-07: PL-15..PL-20, Shopify merchants pay through
@@ -910,7 +910,7 @@ standing of PL-27 decides, at each run and again at each draft:
   the card is charged when the trial ends, and how to cancel; during the trial, the date, the amount and how to cancel;
   during a tester grant, its end date and that nothing is charged when it ends; on Free, that AI drafts need a plan.
 
-**PL-29. Tester codes** (built, except the page's field for a code). A tester code lets one invited person give their own new company the
+**PL-29. Tester codes.** A tester code lets one invited person give their own new company the
 Solo plan for 14 days (`TESTER_GRANT` in `packages/contracts`), with no card and no operator step at redemption. The owner
 of this product approves each batch before its codes exist. D-2 decides those points, the single use and the bound email.
 The rest of this rule is the builder's, for the owner to change; the two calls that change what a tester gets are marked.
@@ -954,6 +954,8 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
   `grant_note` the code's row, never the email. It does not use up the card trial of PL-4: the tester may still
   start it, so one tenant can have 14 days without a card and then 14 with one (the builder's call, for the owner to
   change: D-2 says one trial per tenant and does not say whether a tester grant counts as it).
+- **The plan page** has a field for a code while the tenant is on the Free allowances. It says what the code gives, that no
+  card is needed, and that the code is for the address it was sent to.
 - **The operator script.** `db:hosted-tester-codes`, with a local variant `db:tester-codes`, as PL-24 (dry run, backup,
   apply, receipt). A batch names its 1 to 50 addresses and its expiry, at most 90 days ahead; its name works once, so one
   approval makes one batch. The dry run prints them, a digest of the batch and the most it can cost in model calls: $14 a
@@ -970,7 +972,7 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
   stored approval cannot run the action; a Pro trial started during the grant has Pro's limits; Free is refused a draft,
   allowed after redemption, refused after 14 days.
 
-## Known limits (revision 20)
+## Known limits (revision 21)
 
 - **An approved reply does not leave an empty wallet.** The delivery worker takes `DELIVERY_PRICE_EMAIL` from the prepaid
   wallet for every email (delivery.md D-5) and never looks at the plan's allowance. A fresh sign-up has an empty wallet, so
@@ -979,8 +981,9 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
   **Open, for the owner:** no decision says whether a plan's monthly emails are free of the wallet. D-2 and ADR 0005 do
   not mention it. This file lists wallet usage as "texts, voice, lookups" and sells a number of emails with each plan;
   delivery.md D-5, booking.md and marketing-email.md M-7 charge every email. Nothing changes until the owner decides.
-- A tester code can be redeemed only through the API: the plan page has no field for it yet.
 - A backup holds the addresses of the codes that were open when it was taken, for as long as the backup is kept.
+- The field for a tester code comes back when a tester's 14 days end: the plan's answer does not say that the business
+  used a code. A second code gets `tester_code_used`.
 - No email is sent before a trial converts.
 - A plan held because its price is unknown (PL-2) shows the price of the lowest paid plan until the lookup key is fixed; the
   operator has the alert. While a tester's own plan is unpaid and in its grace days, the notice says that the business moves

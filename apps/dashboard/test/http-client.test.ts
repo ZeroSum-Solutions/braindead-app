@@ -217,6 +217,18 @@ describe("http client: proxy, intake, booking mutations, stages, and plan", () =
   });
 });
 
+describe("http client: tester codes (PL-29)", () => {
+  it("sends the normalized code once under its key and says why one is refused", async () => {
+    const result = { plan: "solo", grantedUntil: "2027-01-31T00:00:00.000Z" };
+    const { api, calls } = httpClient([json(201, act(result)), ...["tester_code_invalid", "tester_code_used", "plan_not_free", "checkout_open"]
+      .map((reason) => conflict({ reason }))]);
+    expect(await api.redeemTesterCode({ code: "ABCDEFGHJKLMNPQR" }, K1)).toEqual(result);
+    expectCalls(calls, [["POST", "/api/v1/billing/plan/tester-code", { key: K1.idempotencyKey, body: { code: "ABCDEFGHJKLMNPQR" } }]]);
+    for (const message of [/does not work for your account/, /already used a tester code/, /for a business with no plan/, /checkout is already open/])
+      await rej(api.redeemTesterCode({ code: "ABCDEFGHJKLMNPQR" }, K1), { kind: "conflict", message: expect.stringMatching(message) });
+  });
+});
+
 describe("http client: inbox (I-8), home (H-1), deal details (H-3), and reads past 2,000 rows", () => {
   it("pages/reads threads, drafts/approves/discards, checks reply conflicts, results, and deal details", async () => {
     const [REPLY, other] = ["e7f9a1b3-5c7d-4e9f-8a1b-000000000001", "0b5a7f2e-3c1d-4e8f-9a6b-1c2d3e4f5a6b"];

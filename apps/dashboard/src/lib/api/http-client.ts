@@ -191,6 +191,7 @@ export function createHttpClient(config: HttpClientConfig): HttpApi {
     getBillingPlan: g("/v1/billing/plan?features=1&free=1", C.billingPlanSchema),
     getWallet: g("/v1/wallet", C.walletSummarySchema),
     startPlanCheckout: (i, o) => act("/v1/billing/plan/checkout", i, C.startPlanCheckoutResponseSchema, o),
+    redeemTesterCode: (i, o) => actRes("/v1/billing/plan/tester-code", i, C.redeemTesterCodeResponseSchema, o),
     openBillingPortal: () => kl("/v1/billing/portal", {}, C.billingPortalResponseSchema, "read_only"),
     listResources: l("/v1/booking/resources", listOf(C.resourceSummarySchema)),
     getSlots: (q, o) => get("/v1/booking/slots", C.slotsResponseSchema, o, { ...q }),
