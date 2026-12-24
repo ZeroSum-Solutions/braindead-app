@@ -1,6 +1,7 @@
 // The briefing on Home (inbox-home.md H-9..H-13) under the runtime role, with the real follow-up agent and the fake model.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { TenantDenied, briefingText, homeBriefingSchema, type BriefingLineKind, type HomeBriefing } from "@zs/contracts";
+import { BRIEFING_OPEN_ACTION, BRIEFING_TARGET, TenantDenied, briefingText, homeBriefingSchema, type BriefingLineKind, type HomeBriefing } from "@zs/contracts";
+import { cannotBeApproved } from "../src/approvals/index.js";
 import { agentActorId, seatActorId, type Session } from "../src/index.js";
 import { dayRange } from "../src/home/week.js";
 import { DAY, HOUR, expectErr, holdWork, openFollowUpWorld, uid, waitForLock } from "./edge-helpers.js";
@@ -152,6 +153,12 @@ describe("since the last briefing (H-10)", () => {
     expect(await w.count(`SELECT count(*) AS n FROM ${mine}`, ids)).toBe(0);
     for (const run of [() => s().homeBriefing({}), () => s().openBriefing({ asOf: at }, uid())])
       await expect(run()).rejects.toBeInstanceOf(TenantDenied);
+  });
+
+  it("cannot be put in an owner's queue as a request", async () => {
+    const action = { actionType: BRIEFING_OPEN_ACTION, target: { type: BRIEFING_TARGET, id: uid() }, payload: { asOf: iso(w.clk.now) } };
+    await expectErr(w.st().requestApproval({ action, summary: "Open it" }, uid()), "ValidationFailed");
+    expect(cannotBeApproved(BRIEFING_OPEN_ACTION)).toBe(true);
   });
 
   it("denies another tenant its times, and a read-only plan keeps the start it had", async () => {

@@ -268,7 +268,7 @@ first briefing covers 24 hours. The read writes nothing: it answers `asOf`, `sin
 screen that shows a briefing with `opened: false` then sends `POST /v1/home/briefing/open` `{ asOf }`
 with that `asOf` (action `home.briefing.open`, permission `inbox.drafts`). The server records the
 earlier of `asOf` and its own clock, and changes nothing while a briefing is current, so two screens
-open one briefing. What came in after `asOf` also belongs to the next briefing: it may be told twice.
+open one briefing. Nobody can ask an owner to approve this action (`approvals.md` A-9). What came in after `asOf` also belongs to the next briefing: it may be told twice.
 On a read-only plan (`plans.md` PL-8) the action is refused and the next briefing keeps its start.
 
 **H-11. Figures come from the reads.** The server writes each `text` from the count. The text names
