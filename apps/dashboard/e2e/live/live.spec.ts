@@ -298,7 +298,9 @@ test("shows no sample data anywhere and turns off writes that would not reach th
   await expect(business.getByLabel("Business name")).toBeEnabled();
   await expect(business.getByLabel("Business name")).not.toHaveValue("");
   await expect(btn(business, "Save changes")).toBeDisabled();
-  await expectGone(page.getByRole("switch"));
+  // The opening hours save through the API with "Save changes" (business-profile.md BP-16); no other switch may appear here.
+  await expect(page.getByRole("switch")).toHaveCount(7);
+  await expect(page.getByRole("switch", { name: /^Open on (Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day$/ })).toHaveCount(7);
 });
 
 test("reloads and allows a retry when the API reports a concurrent update", async ({ page }, info) => {
@@ -323,6 +325,7 @@ test("keeps a deal unmovable, and says so, when the reload after a conflict fail
   await page.route(stage, (r) => r.fulfill({ status: 409, json: apiError("Conflict", { reason: "stale_revision" }) }));
   await openPipeline(page, info.project.name === "phone", "Design");
   const card = dealCard(page, title);
+  await expect(card).toBeVisible(); // Only the reload may fail: on desktop the first load can still be on its way here.
   let abort = true;
   await page.route(`${LIVE.webUrl}/api/v1/crm/deals?*`, (r) => (abort ? r.abort("connectionreset") : r.continue()));
   await card.getByRole("combobox").selectOption({ label: "Deposit" });
