@@ -219,7 +219,7 @@ export function createHttpClient(config: HttpClientConfig): HttpApi {
     moveDealStage: ({ dealId, ...b }, o) => actRes(`${CRM}/deals/${enc(dealId)}/stage`, b, C.moveDealStageOutputSchema, o),
     setDealDetails: ({ dealId, ...b }, o) => actRes(`${CRM}/deals/${enc(dealId)}/details`, b, C.setDealDetailsOutputSchema, o),
     createDeal: (b, o) => actRes(`${CRM}/deals`, b, C.createDealOutputSchema, o),
-    getSetup: g("/v1/setup", C.setupReadSchema),
+    getSetup: g("/v1/setup?general=1", C.setupReadSchema),
     applyTemplate: (i) => kl("/v1/setup/apply", i, C.applyTemplateResponseSchema, "server_keyed"),
     setBookingPagePublished: (id, published, o) =>
       actRes(`/v1/setup/booking-pages/${enc(id)}/published`, { published }, C.setBookingPagePublishedResponseSchema, o),

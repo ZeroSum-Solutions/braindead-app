@@ -7,6 +7,8 @@ import { keyedEnvelope, parseInput } from "./dispatch-util.js";
 import { derivedId } from "./ids.js";
 import type { ReplyFlowHost } from "./reply-flow.js";
 
+const conflictReason = (e: unknown) => e instanceof C.Conflict ? e.details.reason : null;
+
 export function createSendRebind({ tenantId, run, runApproved, read }: Pick<ReplyFlowHost, "tenantId" | "run" | "runApproved" | "read">) {
   // One key moves one request. `inbox:` is reserved, so no caller can name this key.
   const stepKey = (k: string) => `inbox:move:${derivedId(tenantId, k, "move")}`;
@@ -27,12 +29,17 @@ export function createSendRebind({ tenantId, run, runApproved, read }: Pick<Repl
     async run(approvalId: string, k: string): Promise<C.ActionResult> {
       try { return await runApproved(approvalId); }
       catch (err) {
-        const reason = err instanceof C.Conflict ? err.details.reason : null;
+        const reason = conflictReason(err);
         if (reason !== "destination_changed" && reason !== "approval_not_approved") throw err;
         const reply = await read("approve", (tx) => qFirst<{ id: string }>(tx, `SELECT target_id AS id FROM approvals
           WHERE tenant_id=$1 AND id=$2 AND action_type=$3 AND target_type='inbox_reply'
             AND ($4 OR revoke_note='destination_changed')`, [tenantId, approvalId, SEND_REPLY_ACTION, reason === "destination_changed"]));
-        throw reply ? await rebind(approvalId, reply.id, k) : err;
+        if (!reply) throw err;
+        const moved = await rebind(approvalId, reply.id, k).catch((e: unknown) => {
+          if (conflictReason(e) !== "destination_unchanged") throw e;
+        });
+        if (moved) throw moved;
+        return await runApproved(approvalId); // The address came back meanwhile, so the approval names the right one again.
       }
     },
   };

@@ -64,6 +64,8 @@ export const changeMemberRoleHandler = memberMut(async (tx, tId, cmd, now) => {
   const { payload: p } = parseOrFail(C.changeMemberRoleCommandSchema, cmd), member = (await loadMember(tx, tId, p.memberId))!;
   if (member.role === p.role) return memberRecord(member);
   await guardLastOwner(tx, tId, member);
+  // approvals.md A-18: who no longer approves gets no alerts, also not after a later change back.
+  if (!C.roleCan(p.role, "approve")) await tx.query("DELETE FROM alert_devices WHERE tenant_id=$1 AND member_id=$2", [tId, p.memberId]);
   return memberRecord((await qFirst<MemberRow>(tx,
     `UPDATE tenant_members SET role=$3,updated_at=$4 WHERE tenant_id=$1 AND id=$2 RETURNING ${memberColumns}`,
     [tId, p.memberId, p.role, now]))!);

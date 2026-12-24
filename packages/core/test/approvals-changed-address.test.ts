@@ -142,6 +142,25 @@ describe("approving a send whose address changed (A-16)", () => {
     expect((await props(d.replyId)).map((p) => p.destination)).toEqual([d.email, to]);
   });
 
+  it("moves nothing when the approval already names the current address, and sends if the address came back during the call", async () => {
+    for (const decided of [false, true]) {
+      const d = await draft();
+      if (decided) await approveOnly(d.approvalId);
+      const as = await props(d.replyId);
+      await expect(rebind(d.replyId, d.approvalId)).rejects.toMatchObject({ code: "Conflict", details: { reason: "destination_unchanged" } });
+      expect(await props(d.replyId)).toEqual(as);
+    }
+    const none = await draft();
+    await move(none.contactId, null);
+    await expect(rebind(none.replyId, (await refused(none.approvalId)).details.approvalId!)).rejects.toMatchObject({ details: { reason: "destination_unchanged" } });
+    const back = await draft(), key = uid();
+    await move(back.contactId, address());
+    const done = await during("move", back.approvalId, () => move(back.contactId, back.email)).approveApproval(back.approvalId, {}, key);
+    expect(done.execution.result).toMatchObject({ id: back.replyId, status: "approved" });
+    expect(await s().approveApproval(back.approvalId, {}, key)).toEqual(done);
+    expect([await sent(back.replyId), (await props(back.replyId)).map((p) => p.status)]).toEqual([[back.email], ["approved"]]);
+  });
+
   it("tells a call that lost to another key that the request was decided, wherever it lost", async () => {
     for (const when of ["run", "move"] as const) {
       const d = await draft();
@@ -173,6 +192,12 @@ describe("approving a send whose address changed (A-16)", () => {
       requester: { kind: "person", role: "staff" }, requestedAt: at.toISOString(), expiresAt: new Date(at.getTime() + 3_600_000).toISOString() }]);
     await s(staff).discardReply(d.replyId, {}, uid());
     expect(await pending(d.replyId)).toEqual([]);
+    // Waiting ten minutes for another call to let go of the reply takes nothing off the new request's time.
+    const slow = await draft(), [was] = await pending(slow.replyId), span = Date.parse(was!.expiresAt) - Date.parse(was!.requestedAt);
+    await move(slow.contactId, address());
+    await refused(slow.approvalId, uid(), before("SELECT status FROM inbox_replies", async () => env.advance(600_000)));
+    const now = env.clock.now().getTime();
+    expect(await pending(slow.replyId)).toMatchObject([{ requestedAt: new Date(now).toISOString(), expiresAt: new Date(now + span).toISOString() }]);
   });
 
   it("is not confused by a key the caller also used to approve another reply in the Inbox", async () => {

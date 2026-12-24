@@ -28,6 +28,11 @@ const SQL_REBOUND = `SELECT a.target_id FROM actions x JOIN approvals a ON a.ten
   AND ((x.idempotency_key=$2 AND x.action_type='approval.request')
     OR (x.idempotency_key=$3 AND x.action_type='approval.revoke'))
   AND a.action_type=$4 AND a.target_type='inbox_reply'`;
+/** The request this key made for a call that then approved nothing. A key that ran an action of its own is not that. */
+const SQL_ASKED = `SELECT a.target_id, a.payload->>'destination' AS destination FROM actions x JOIN approvals a ON a.tenant_id=x.tenant_id
+  AND a.id::text=lower(x.payload->>'approvalId') WHERE x.tenant_id=$1 AND x.idempotency_key=$2 AND x.action_type='approval.request'
+  AND a.action_type=$3 AND a.target_type='inbox_reply'
+  AND NOT EXISTS (SELECT 1 FROM actions y WHERE y.tenant_id=$1 AND y.idempotency_key=$4)`;
 const SQL_PREV = `SELECT payload->>'destination' AS destination FROM approvals
   WHERE tenant_id=$1 AND action_type=$2 AND target_type='inbox_reply' AND target_id=$3
   ORDER BY requested_at DESC,id DESC LIMIT 1`;
@@ -66,14 +71,18 @@ export function createReplyMethods(host: ReplyFlowHost) {
         const copyOpen = copy ? await openSendApproval(tx, tenantId, copyId, now) : null;
         const current = reply ? await currentEmail(tx, tenantId, reply.contactId) : null;
         const lock = await orderReplyLock(tx, tenantId, id);
-        const rebound = (await qFirst<{ target_id: string }>(tx,
-          SQL_REBOUND, [tenantId, stepKey(k, "repropose"), stepKey(k, "rebind"), SEND_REPLY_ACTION]))?.target_id ?? null;
         const open = await openSendApproval(tx, tenantId, id, now);
         const previous = open ? null : (await qFirst<{ destination: string | null }>(tx,
           SQL_PREV, [tenantId, SEND_REPLY_ACTION, id])) ?? null;
-        return { reply, open, bound, current, lock, rebound, previous, copy, copyOpen };
+        // Last: a request that this key made or moved, and that the two reads above saw, always shows here too, also when it
+        // was committed just now.
+        const rebound = (await qFirst<{ target_id: string }>(tx,
+          SQL_REBOUND, [tenantId, stepKey(k, "repropose"), stepKey(k, "rebind"), SEND_REPLY_ACTION]))?.target_id ?? null;
+        const asked = await qFirst<{ target_id: string; destination: string | null }>(tx,
+          SQL_ASKED, [tenantId, stepKey(k, "propose"), SEND_REPLY_ACTION, k]);
+        return { reply, open, bound, current, lock, rebound, asked, previous, copy, copyOpen };
       });
-      const { reply, open, bound, current, lock, rebound, previous, copy, copyOpen } = st;
+      const { reply, open, bound, current, lock, rebound, asked, previous, copy, copyOpen } = st;
       if (!reply) throw new C.TenantDenied();
       const needsEmail = () => {
         if (current === null) throw new C.Conflict("The customer has no email address to reply to", { reason: "no_email" });
@@ -84,10 +93,14 @@ export function createReplyMethods(host: ReplyFlowHost) {
       };
       const rebind = async (staleId: string) =>
         (await revoke(staleId, stepKey(k, "rebind"), "destination_changed"), repropose(reply, stepKey(k, "repropose")));
-      if (rebound !== null) {
-        if (rebound !== id) throw new C.IdempotencyConflict("This Idempotency-Key was used for another reply");
-        throw await repropose(reply, stepKey(k, "repropose"));
-      }
+      const usedFor = rebound ?? asked?.target_id ?? id;
+      if (usedFor !== id) throw new C.IdempotencyConflict("This Idempotency-Key was used for another reply");
+      if (rebound !== null) throw await repropose(reply, stepKey(k, "repropose"));
+      // The first call may have refused this request for its address, and its answer may be lost: only a caller that names
+      // the address goes on to approve it. One that names the current address gets a request for that one below. An order
+      // reply has one address, so there is nothing to refuse.
+      if (asked && !lock && reply.status === "draft" && asked.destination !== req.destination && req.destination !== current)
+        throw await repropose(reply, stepKey(k, "propose"));
       const retry = bound !== null;
       if (!retry && reply.status === "failed" && reply.deliveryReason === "destination_changed") {
         assertOrderReplyAddress(lock, null); // connections.md C-33: an order reply is never drafted again for another address.
@@ -106,7 +119,8 @@ export function createReplyMethods(host: ReplyFlowHost) {
           throw new C.Conflict("Another owner approved this reply", { reason: "approved_by_other", approvedBy: open.decidedBy });
         assertOrderReplyAddress(lock, current); // C-33: nor proposed again for one.
         if (open && open.destination !== current) throw await rebind(open.id);
-        if (!open && previous && previous.destination !== current) throw await repropose(reply, stepKey(k, "repropose"));
+        const last = asked ?? previous; // Asking again with this key would only give its own request back.
+        if (!open && last && last.destination !== current) throw await repropose(reply, stepKey(k, "repropose"));
         if (req.destination !== undefined && req.destination !== current) throw destinationChanged(current);
       }
       let approvalId = bound ?? open?.id;

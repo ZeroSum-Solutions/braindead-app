@@ -8,6 +8,8 @@ import { DryRunRollback, qOne, readMemberRow, readTenantName, runDryRollback, ru
 
 export interface ProvisionOwnerDeps {
   readonly service: Pool; readonly clock: { now(): Date }; readonly generateId: () => string; readonly auth: AuthAdmin;
+  /** Throws once the locks that the caller holds are gone. Called right before the member row and before the claim. */
+  readonly checkLocks?: () => Promise<void>;
 }
 export interface AuthAdmin {
   findUser(email: string): Promise<{ id: string; tenantId: string | null } | null>;
@@ -80,6 +82,7 @@ export async function provisionOwner(deps: ProvisionOwnerDeps, input: ProvisionO
       if (other) refuse(`that Supabase user is already bound to member ${other.id} of this tenant under another email`);
     }
 
+    await deps.checkLocks?.();
     const now = deps.clock.now().toISOString(), notes: string[] = [];
     let memberId: string, role: MemberRole = "owner", boundUserId = userId;
     let action: ProvisionOwnerSummary["action"], boundUser = false;
@@ -117,7 +120,7 @@ export async function provisionOwner(deps: ProvisionOwnerDeps, input: ProvisionO
       activeOwnersBefore, dryRun: input.dryRun, notes,
     };
     if (input.dryRun) throw new DryRunRollback(result);
-    if (tenantClaim === "set") await deps.auth.setTenantClaim(boundUserId!, tenantId);
+    if (tenantClaim === "set") { await deps.checkLocks?.(); await deps.auth.setTenantClaim(boundUserId!, tenantId); }
     return result;
   }));
 }

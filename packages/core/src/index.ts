@@ -69,6 +69,7 @@ export {
 export {
   AGENT_STOP_PERMISSIONS, agentStopHandlers, agentStopStatus, agentTaskHandlers, loadTask, openTaskSteps, seatActorId, type TaskStep,
 } from "./agents/index.js";
+export { ALERT_PERMISSIONS, alertHandlers, isCurvePoint } from "./alerts/devices.js";
 export { createSeatSession, seatAuthorizeFor, type SeatSession, type TaskClaim } from "./edge/seat-session.js";
 export {
   agentAuthorize, agentAuthorizeFor, createFollowUpAgent, type FollowUpAgent, type FollowUpAgentConfig,
@@ -82,3 +83,4 @@ export { createBookingLinkProvider } from "./templates/booking-link.js";
 export * from "./browser/index.js";
 export * from "./enrichment/index.js";
 export * from "./shopify/index.js";
+export * from "./sign-up/index.js";

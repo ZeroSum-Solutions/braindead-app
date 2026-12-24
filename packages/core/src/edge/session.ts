@@ -5,6 +5,7 @@ import type { KeyObject } from "node:crypto";
 import { createDispatcher, type DispatchConfig, type DispatchContext } from "../actions/dispatch.js";
 import { getActionReceipt, listActionLog } from "../actions/log.js";
 import * as agents from "../agents/index.js";
+import * as alerts from "../alerts/devices.js";
 import * as approvals from "../approvals/index.js";
 import * as rAppr from "../approvals/reads.js";
 import { automationHandlers } from "../automation/handlers.js";
@@ -78,6 +79,8 @@ export interface EdgeDependencies {
     readonly orderReplies?: boolean;
   };
   readonly sites?: { readonly store: C.SiteObjectStore; readonly compiler: SiteCompiler; readonly syncTimeoutMs?: number };
+  /** approvals.md A-18: absent when this server sends no alerts. */
+  readonly alerts?: { readonly publicKey: string };
   readonly images?: img.ImageDependencies; readonly timeLeft?: () => number; readonly outreach?: { readonly tenants: readonly string[] };
 }
 export interface StoredImage { readonly bytes: Uint8Array; readonly contentType: string }
@@ -100,7 +103,7 @@ const dispatch = createDispatcher({
   ...automationHandlers, ...siteHandlers, ...agents.agentHandlers, ...templateHandlers, ...templatedKindHandlers,
   ...browserHandlers, ...businessHandlers, ...enrichmentHandlers, ...outreachHandlers, ...transcriptionHandlers,
   ...img.imageHandlers, ...documentIntakeHandlers, ...setup.setupHandlers,
-  ...agents.agentTaskHandlers, ...agents.agentStopHandlers,
+  ...agents.agentTaskHandlers, ...agents.agentStopHandlers, ...alerts.alertHandlers,
   ...exportHandlers, ...briefingHandlers,
 });
 const permMap = (entries: ReadonlyArray<readonly [C.Permission, readonly string[]]>) =>
@@ -128,7 +131,7 @@ export const ACTION_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object
       C.OUTREACH_CAMPAIGN_PAUSE_ACTION, C.OUTREACH_PROSPECT_STOP_ACTION]],
     ["export", [C.EXPORT_START_ACTION]],
   ]),
-  ...agents.AGENT_MEMBER_PERMISSIONS, ...BROWSER_MEMBER_PERMISSIONS, ...agents.AGENT_STOP_PERMISSIONS,
+  ...agents.AGENT_MEMBER_PERMISSIONS, ...BROWSER_MEMBER_PERMISSIONS, ...agents.AGENT_STOP_PERMISSIONS, ...alerts.ALERT_PERMISSIONS,
 });
 export const ALSO_REQUIRED_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object.freeze({
   "booking.contact.link": "customers", "booking.contact.unlink": "customers",
@@ -624,6 +627,14 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       const id = parseId(approvalId, "approval ID");
       return readAt(null, async (tx, now, a) => mustFind(await rAppr.getApproval(tx, tenantId, id, now, ownRequests(a)), "Not found"));
     },
+    getAlerts: () => read("approve", (tx, a) => alerts.alertStatus(tx, tenantId, a.memberId, deps.alerts?.publicKey ?? null)),
+    async addAlertDevice(body: unknown, key: unknown) {
+      mustFind(deps.alerts);
+      const alertSubscription = parseInput(C.alertSubscriptionSchema, body), payload = alerts.addAlertDevicePayload(tenantId, alertSubscription);
+      const { id: _id, ...rest } = env(key, "alert_device", payload.deviceId);
+      return exec({ actionType: C.ALERT_DEVICE_ADD_ACTION, ...rest, payload }, C.alertDeviceOutputSchema, runWith({ alertSubscription }));
+    },
+    removeAlertDevice: ct(C.ALERT_DEVICE_REMOVE_ACTION, "alert_device", "deviceId", "device ID", null, C.alertDeviceRemovedOutputSchema),
     getAgentStop: () => read("inbox.drafts", (tx) => agents.agentStopStatus(tx, tenantId)),
     stopAgents: ck(C.TENANT_STOP_ACTION, C.stopAgentsRequestSchema, C.agentStopOutputSchema),
     resumeAgents: ck(C.TENANT_RESUME_ACTION, C.resumeAgentsRequestSchema, C.agentStopOutputSchema),

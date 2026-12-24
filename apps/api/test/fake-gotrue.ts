@@ -26,6 +26,8 @@ export function fakeGoTrue(options: { ref?: string; serviceKey?: string } = {}) 
     const id = url.pathname.split("/")[5];
     if (!id) {
       if (method === "POST") {
+        const taken = [...users.values()].some((x) => !x.deleted_at && x.email.toLowerCase() === String(body.email).toLowerCase());
+        if (taken) return json(422, { error_code: "email_exists" });
         const u: FakeUser = { id: randomUUID(), email: String(body.email).toLowerCase(),
           app_metadata: { provider: "email", ...body.app_metadata } };
         users.set(u.id, u); return json(200, u);

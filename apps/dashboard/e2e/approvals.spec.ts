@@ -13,6 +13,12 @@ const homeCount = async (page: Page) => {
   return Number(/(\d+) approvals? waiting/.exec((await homeRow(page).textContent())!)![1]);
 };
 const NOOR = "Email to Noor Haddad";
+/** The card after, or else before, the one with this title: it takes the focus when that one leaves. */
+const neighbour = async (page: Page, title: string) => {
+  const ids = await cards(page).evaluateAll((all) => all.map((c) => c.getAttribute("data-approval")!));
+  const at = ids.indexOf((await card(page, title).getAttribute("data-approval"))!);
+  return page.locator(`[data-approval="${ids[at + 1] ?? ids[at - 1]}"]`);
+};
 
 test("Home counts what waits, and an owner reads and approves a send from the queue", async ({ page }, info) => {
   const before = await homeCount(page);
@@ -31,12 +37,15 @@ test("Home counts what waits, and an owner reads and approves a send from the qu
     const box = (await btn(noor, `${name}: ${NOOR}`).boundingBox())!;
     expect([box.height >= 44, box.width >= 44], `${name} is at least 44px`).toEqual([true, true]);
   }
+  await expect(btn(noor, `Approve: ${NOOR}`)).toHaveAccessibleDescription(/^noor\.haddad@example\.net Hi Noor, we'd be glad to\./);
   await expectNoOverflow(page);
   await shot(page, "24-approvals", info.project.name);
 
+  const next = await neighbour(page, NOOR);
   await clickBtn(noor, `Approve: ${NOOR}`);
   await expectStatus(page, "Approved. The message is queued to send.");
   await expectGone(noor);
+  await expect(next).toBeFocused();
   await expect(cards(page)).toHaveCount(before - 1);
   await expectWriteOutcomes(page, "approval.approve", ["applied"]);
   await clickLnk(page, /, home$/);
@@ -74,6 +83,19 @@ test("a decision whose answer was lost keeps its card and is sent again under th
   await expectStatus(page, "Approved. The message is queued to send.");
   await expectGone(noor);
   await expectWriteOutcomes(page, "approval.approve", ["applied", "replayed"], true);
+});
+
+test("a decided card leaves, also when the list cannot reload after it", async ({ page }) => {
+  await openPage(page, "/approvals", "Approvals");
+  const noor = card(page, NOOR), before = await cards(page).count();
+  // The connection drops while the decision is on its way, so its answer arrives and the reload does not.
+  await btn(noor, `Approve: ${NOOR}`).evaluate((button) => {
+    window.__zsDemo!.delayNextWrite(1_000); (button as HTMLButtonElement).click(); setTimeout(() => window.__zsDemo!.setOffline(true), 600);
+  });
+  await expectStatus(page, "Approved. The message is queued to send.");
+  await expectAlert(page.getByRole("main"), OFFLINE_MSG, true);
+  await expectGone(noor);
+  await expect(cards(page)).toHaveCount(before - 1);
 });
 
 test("Reject after an approval whose answer was lost says that it came too late, and only the approval can be retried", async ({ page }) => {
@@ -115,6 +137,7 @@ test("a send whose address changed is not sent and comes back with the new addre
 test("a send refused for want of an address keeps its card through the trip to add one", async ({ page }) => {
   const DASH = "Email to Dashiell Moreau", dash = card(page, DASH);
   await openPage(page, "/approvals", "Approvals");
+  const before = await cards(page).count();
   await expectTids(dash, { "approval-to": "No address when this was written" }, true);
   await clickBtn(dash, `Approve: ${DASH}`);
   await expectAlert(dash, "Nothing was sent. This customer has no email address. Add one in Customers, then come back here.");
@@ -129,9 +152,12 @@ test("a send refused for want of an address keeps its card through the trip to a
   await clickBtn(dash, `Retry approval: ${DASH}`);
   const next = dash.filter({ hasText: "dash@new.example" });
   await expect(next).toBeVisible();
+  await expect(cards(page)).toHaveCount(before + 1);
+  const focused = page.locator("[data-approval]:focus");
   await clickBtn(dash, `Dismiss: ${DASH}`);
   await expect(dash).toHaveCount(1);
-  await expect(page.getByRole("group", { name: "Waiting for a decision" })).toBeFocused();
+  await expect(focused).toHaveCount(1);
+  await expect(focused).not.toHaveAttribute("data-approval", (await next.getAttribute("data-approval"))!);
   await expect(btn(next, `Approve: ${DASH}`)).toBeEnabled();
   await expectWriteOutcomes(page, "approval.approve", ["rejected", "rejected"]);
 });

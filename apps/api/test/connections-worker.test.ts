@@ -130,8 +130,9 @@ describe("parseConnectionsEnv, internal routes, cron & log", () => {
     expect(h2.refused.join()).not.toContain(h2.body);
     const errs: unknown[] = [];
     const downApp = mkInt({ takeNonce: async () => { throw new Error("db down"); } }, { onError: (e) => errs.push(e) });
-    expect([(await downApp.request(`${ORIGIN}${C}`, { method: "POST", headers: h2.sign({}), body: h2.body })).status, errs.length])
-      .toEqual([503, 1]);
+    const down = await downApp.request(`${ORIGIN}${C}`, { method: "POST", headers: h2.sign({}), body: h2.body });
+    expect([down.status, await down.json(), errs.length])
+      .toEqual([503, { error: { code: "Unavailable", message: "Connections are unavailable", details: {} } }, 1]);
   });
 
   it("serves GET /cron/connections and logs runs + warning events only", async () => {
