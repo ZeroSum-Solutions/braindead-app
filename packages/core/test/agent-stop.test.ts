@@ -166,6 +166,7 @@ describe("while stopped, and after", () => {
     const [draft] = await drafts(1), task = await queueTask();
     const first = (await stop()).result; await match(stop(w.o()).then((r) => r.result), { revision: first.revision, stoppedBy: w.staff, cancelledTasks: 0 });
     await expectAll([() => queueTask(), () => w.o().approveReply(draft!, {}, uid())], "Conflict", "agents_stopped");
+    await match(w.one("SELECT status FROM approvals WHERE tenant_id=$1 AND target_id=$2", [w.a, draft]), { status: "pending" }); // Not spent.
     await expectErr(seat("assistant").claim(task.id, HOUR), "Conflict", "agents_stopped");
     const own = (await w.st().draftReply({ contactId, body: "I will call you myself." }, uid())).result.id;
     await w.o().approveReply(own, {}, uid()); await run(); await match(row(own), { status: "sent" });

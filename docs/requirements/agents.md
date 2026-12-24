@@ -559,10 +559,10 @@ wholly before the stop or refused by it. In its own transaction the stop:
 
 A task that waits for an approval stays as it is; its proposal can be approved after the resume.
 
-Until an owner resumes, queueing and claiming a task and approving-and-sending an agent's draft are
-refused with 409 `agents_stopped`, every kind reads as stopped (`tenant_killed`), so no run drafts or
-queues anything, and no scheduled run starts. A member's own messages and booking notices are not agent
-work and still go out. A second stop keeps the first one's who, when and why, and sweeps again.
+Until an owner resumes, queueing and claiming a task and approving-and-sending an agent's draft (before
+the approval is written) are refused with 409 `agents_stopped`, every kind reads as stopped
+(`tenant_killed`), so no run drafts or queues anything, and no scheduled run starts. A member's own
+messages and booking notices are not agent work and still go out. A second stop keeps the first one's who, when and why, and sweeps again.
 
 A send can no longer be stopped from the instant the transaction that records its attempt commits
 (D-12); that is always before the provider is called. A stop that commits first prevents the call, also
