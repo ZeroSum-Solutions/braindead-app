@@ -149,6 +149,16 @@ it("forgets a phone that its push service dropped, and starts fresh when it retu
   expect(await run()).toMatchObject({ tenants: 0 });
 });
 
+it("keeps a phone that was turned off and on again while its alert was refused as gone", async () => {
+  const phone = await on(), subscription = { endpoint: phone.endpoint, keys: phone.keys }; await ask();
+  const again = worker({ send: async () => {
+    await s().removeAlertDevice(phone.id, uid()); await s().addAlertDevice(subscription, uid());
+    return { outcome: "gone", status: 410 };
+  } });
+  expect(await again.run()).toMatchObject({ gone: 1, errors: 0 });
+  expect((await s().getAlerts()).devices.map((d) => d.id)).toEqual([phone.id]);
+});
+
 it("lets two workers at once send one alert between them", async () => {
   await on(); await on();
   for (let round = 0; round < 5; round += 1) {
