@@ -12,7 +12,7 @@ const API_DIR = fileURLToPath(new URL("..", import.meta.url));
 const slash = (p: string) => p.replaceAll("\\", "/");
 const WORKER_ONLY_SOURCES = [
   /\/apps\/api\/src\/vercel-[a-z-]+\.ts$/, /\/apps\/api\/src\/scripts\//,
-  new RegExp("/apps/api/src/(delivery|billing|calendar|activepieces|followup|enrichment|images|connections|outreach|intake-sweep|sign-up)"
+  new RegExp("/apps/api/src/(delivery|billing|calendar|activepieces|followup|enrichment|images|connections|outreach|intake-sweep|sign-up|approval-alerts)"
     + "/(start|config|cron|runner|internal|worker)\\.ts$"),
 ];
 const ENV_DUMPS = [/Object\s*\.\s*(keys|entries|values)\s*\(\s*process\s*\.\s*env\b/, /\.\.\.\s*process\s*\.\s*env\b/];
@@ -33,7 +33,7 @@ describe("worker-only list, bundles & build-vercel.mjs (R-9, S-8, G-3, W-14, G-1
   const allSchedules = {
     DELIVERY_CRON_SCHEDULE: "*/5 * * * *", BILLING_CRON_SCHEDULE: "*/5 * * * *", CALENDAR_CRON_SCHEDULE: "*/5 * * * *",
     ACTIVEPIECES_CRON_SCHEDULE: "*/5 * * * *", FOLLOWUP_CRON_SCHEDULE: "0 * * * *", CONNECTIONS_CRON_SCHEDULE: "*/10 * * * *",
-    OUTREACH_CRON_SCHEDULE: "*/5 * * * *", INTAKE_SWEEP_CRON_SCHEDULE: "17 3 * * *",
+    OUTREACH_CRON_SCHEDULE: "*/5 * * * *", INTAKE_SWEEP_CRON_SCHEDULE: "17 3 * * *", APPROVAL_ALERTS_CRON_SCHEDULE: "* * * * *",
   };
   const freshDir = async () => { const d = await mkdtemp(join(tmpdir(), "zs-vercel-")); dirs.push(d); return d; };
   const runScript = (target: string, dir: string, schedules: Record<string, string>) =>
@@ -57,7 +57,8 @@ describe("worker-only list, bundles & build-vercel.mjs (R-9, S-8, G-3, W-14, G-1
       ENV_DUMPS.filter((re) => re.test(text)).map(String), inputs.filter((p) => WORKER_ONLY_SOURCES.some((re) => re.test(p)))])
       .toEqual([WORKER_ONLY_ENV.length, true, [], [], false, [], []]);
     for (const entry of ["vercel-delivery.ts", "vercel-billing.ts", "vercel-calendar.ts", "vercel-activepieces.ts",
-      "vercel-followup.ts", "vercel-connections.ts", "vercel-outreach.ts", "vercel-intake-sweep.ts", "vercel-sign-up.ts"])
+      "vercel-followup.ts", "vercel-connections.ts", "vercel-outreach.ts", "vercel-intake-sweep.ts", "vercel-sign-up.ts",
+      "vercel-approval-alerts.ts"])
       expect((await bundleEntry(entry)).inputs.filter((p) => /\/src\/(app|server|vercel)\.ts$/.test(p)), entry).toEqual([]);
   }, 120_000);
 
@@ -76,7 +77,7 @@ describe("worker-only list, bundles & build-vercel.mjs (R-9, S-8, G-3, W-14, G-1
 
     const { dir, config, functions } = await buildOut("worker", allSchedules);
     const all = [
-      ...["activepieces", "billing", "calendar", "connections", "delivery", "followup", "intake-sweep", "outreach"].map((n) => `cron/${n}`),
+      ...["activepieces", "approval-alerts", "billing", "calendar", "connections", "delivery", "followup", "intake-sweep", "outreach"].map((n) => `cron/${n}`),
       ...["cancel", "complete", "disconnect", "link", "run"].map((n) => `internal/connections/${n}`),
       ...["open", "create_hub", "redeem_claim", "sign_in", "claim_start", "claim_status", "claim_cancel", "claim_confirm", "orders", "order_lookup"]
         .map((n) => `internal/shopify/${n}`),
@@ -87,7 +88,8 @@ describe("worker-only list, bundles & build-vercel.mjs (R-9, S-8, G-3, W-14, G-1
       [{ path: "/cron/delivery", schedule: "*/5 * * * *" }, { path: "/cron/billing", schedule: "*/5 * * * *" },
         { path: "/cron/calendar", schedule: "*/5 * * * *" }, { path: "/cron/activepieces", schedule: "*/5 * * * *" },
         { path: "/cron/followup", schedule: "0 * * * *" }, { path: "/cron/connections", schedule: "*/10 * * * *" },
-        { path: "/cron/outreach", schedule: "*/5 * * * *" }, { path: "/cron/intake-sweep", schedule: "17 3 * * *" }]]);
+        { path: "/cron/outreach", schedule: "*/5 * * * *" }, { path: "/cron/intake-sweep", schedule: "17 3 * * *" },
+        { path: "/cron/approval-alerts", schedule: "* * * * *" }]]);
     for (const r of config.routes) {
       expect(new RegExp(r.src).test(r.dest)).toBe(true);
       for (const bad of [`${r.dest}/x`, `${r.dest}x`, `/api${r.dest}`, "/", "/v1/clients"]) expect(new RegExp(r.src).test(bad)).toBe(false);
@@ -111,6 +113,6 @@ describe("worker-only list, bundles & build-vercel.mjs (R-9, S-8, G-3, W-14, G-1
       await readFile(join(nonEmpty, "keep.txt"), "utf8"), await readFile(join(nonEmpty, "sub", "deep.txt"), "utf8"),
       asFile.status !== 0, asFile.stderr.includes("not a directory"), await readFile(join(fileParent, "file"), "utf8"),
       missing.status, (await stat(join(fileParent, "new", "out", "config.json"))).isFile()])
-      .toEqual([26, undefined, true, true, true, "mine", "mine too", true, true, "x", 0, true]);
+      .toEqual([27, undefined, true, true, true, "mine", "mine too", true, true, "x", 0, true]);
   }, 180_000);
 });

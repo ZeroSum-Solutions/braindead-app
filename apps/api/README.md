@@ -1023,7 +1023,7 @@ against the pinned Supabase Root 2021 CA.
    | Project | Build command | Output |
    |---|---|---|
    | API (`prj_rQtMc5wZyNnH6MnVmFvfRwFepawQ`) | `pnpm build:vercel` | One Node 24 function from `src/vercel.ts` for every path. No cron functions, no crons. **The build fails while any `*_CRON_SCHEDULE` is set**, so a deploy cannot drop a live cron unnoticed. |
-   | Workers (`prj_9lJeWdmlzOJ8WMx99PaCU7l8UGdl`) | `pnpm build:vercel:worker` | Twenty-six functions, `/cron/delivery`, `/cron/billing`, `/cron/calendar`, `/cron/activepieces`, `/cron/followup`, `/cron/connections`, `/cron/outreach`, `/cron/intake-sweep`, the five `/internal/connections/<operation>` routes, the ten `/internal/shopify/<operation>` routes with `/webhooks/shopify`, and the two `/internal/sign-up/<operation>` routes, each reached only by its exact path (anchored routes, `^/cron/<name>$`), and the `crons` from the `*_CRON_SCHEDULE` build variables. No API app: any other path matches no route and is a 404. |
+   | Workers (`prj_9lJeWdmlzOJ8WMx99PaCU7l8UGdl`) | `pnpm build:vercel:worker` | Twenty-seven functions, `/cron/delivery`, `/cron/billing`, `/cron/calendar`, `/cron/activepieces`, `/cron/followup`, `/cron/connections`, `/cron/outreach`, `/cron/intake-sweep`, `/cron/approval-alerts`, the five `/internal/connections/<operation>` routes, the ten `/internal/shopify/<operation>` routes with `/webhooks/shopify`, and the two `/internal/sign-up/<operation>` routes, each reached only by its exact path (anchored routes, `^/cron/<name>$`), and the `crons` from the `*_CRON_SCHEDULE` build variables. No API app: any other path matches no route and is a 404. |
 
    `build-vercel.mjs <api|worker> [dir]` cleans only its default `.vercel/output`; a directory
    given as `dir` must not exist or be empty, or the script stops before writing anything.
@@ -1074,7 +1074,8 @@ against the pinned Supabase Root 2021 CA.
    | `FOLLOWUP_AGENT`, `FOLLOWUP_DATABASE_URL`, `FOLLOWUP_SERVICE_DATABASE_URL`, `FOLLOWUP_MODEL`, `FOLLOWUP_SLOT_MINUTES`, `FOLLOWUP_MAX_CANDIDATES`, `FOLLOWUP_MODEL_TIMEOUT_MS`, `FOLLOWUP_RUN_BUDGET_MS`, `FOLLOWUP_INTERVAL_MS`, `AGENT_MODEL_PERSONAL_DATA`, `AGENT_MODEL_NO_PERSONAL_DATA`, `AGENT_TEMPLATED`, `AGENT_TEMPLATED_MAX_CANDIDATES`, `AGENT_STALL_AFTER_MS`, `CEREBRAS_API_KEY`, `CEREBRAS_MODEL`, `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL`, `COMPOSIO_API_KEY` | **no** | yes |
    | `OUTREACH_WORKER`, `OUTREACH_DATABASE_URL`, `OUTREACH_RUNTIME_DATABASE_URL`, `OUTREACH_GOOGLE_CLIENT_ID`, `OUTREACH_GOOGLE_CLIENT_SECRET`, `OUTREACH_TOKEN_PRIVATE_KEY`, `OUTREACH_SEND_ENABLED`, `OUTREACH_GMAIL_BASE_URL`, `OUTREACH_MAILBOX_DAILY_LIMIT`, `OUTREACH_SENDS_PER_TICK`, `OUTREACH_MIN_GAP_MS`, `OUTREACH_PROBE_DELAY_MS`, `OUTREACH_RUN_BUDGET_MS` | **no** | yes |
    | `INTAKE_SWEEP_WORKER`, `INTAKE_SWEEP_DATABASE_URL`, `INTAKE_SWEEP_SERVICE_DATABASE_URL`, `INTAKE_SWEEP_BATCH`, `INTAKE_SWEEP_RUN_BUDGET_MS` (with `R2_ENDPOINT`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, listed above) | **no** | yes |
-   | `WEB_PUSH_PUBLIC_KEY` (no secret) | yes (lets owners turn alerts on) | no |
+   | `WEB_PUSH_PUBLIC_KEY` (no secret) | yes (lets owners turn alerts on) | yes (the same value) |
+   | `APPROVAL_ALERTS_WORKER`, `APPROVAL_ALERTS_DATABASE_URL`, `APPROVAL_ALERTS_SERVICE_DATABASE_URL`, `APPROVAL_ALERTS_RUN_BUDGET_MS`, `WEB_PUSH_PRIVATE_KEY`, `WEB_PUSH_CONTACT` | **no** | yes |
    | `OUTREACH_TENANTS` (the tenant allowlist, comma-separated tenant UUIDs; no secret) | yes (turns `/v1/outreach` on) | yes |
    | `ENRICHMENT_WORKER`, `ENRICHMENT_DATABASE_URL`, `ENRICHMENT_WORKER_ID`, `ENRICHMENT_CLAIM_LIMIT`, `ENRICHMENT_MAX_ATTEMPTS`, `ENRICHMENT_PROVIDER_TIMEOUT_MS`, `ENRICHMENT_INTERVAL_MS`, `TREG_TOKEN`, `TREG_BASE_URL` | **no** | no (the Mac's enrichment worker) |
    | `IMAGE_WORKER`, `IMAGE_DATABASE_URL`, `IMAGE_SERVICE_DATABASE_URL`, `IMAGE_INTERVAL_MS` | **no** | no (the Mac's image worker) |
@@ -1085,7 +1086,7 @@ against the pinned Supabase Root 2021 CA.
    | `CONNECTIONS_ENV`, `CONNECTIONS_INTERNAL_SECRET`, `CONNECTIONS_INTERNAL_PREVIOUS_SECRET` (the signing secrets and environment; the same values in both projects) | yes (the API signs with them) | yes |
    | `ORDER_REPLIES` (the switch of order replies; no secret; the same value in both projects) | yes (off: the route is 404) | yes |
    | `CONNECTIONS_WORKER_URL`, `CONNECTIONS_STATE_SECRET`, `CONNECTIONS_STATE_PREVIOUS_SECRET`, `CONNECTIONS_RETURN_URL`, `CONNECTIONS_EMBEDDED_ADDRESS_SECRET` (the API side only; the last one also on the dashboard project) | yes | no |
-   | `DELIVERY_CRON_SCHEDULE`, `BILLING_CRON_SCHEDULE`, `CALENDAR_CRON_SCHEDULE`, `ACTIVEPIECES_CRON_SCHEDULE`, `FOLLOWUP_CRON_SCHEDULE`, `CONNECTIONS_CRON_SCHEDULE`, `OUTREACH_CRON_SCHEDULE`, `INTAKE_SWEEP_CRON_SCHEDULE` (build time) | **no** (the API build fails if one is set) | yes (production deployment only) |
+   | `DELIVERY_CRON_SCHEDULE`, `BILLING_CRON_SCHEDULE`, `CALENDAR_CRON_SCHEDULE`, `ACTIVEPIECES_CRON_SCHEDULE`, `FOLLOWUP_CRON_SCHEDULE`, `CONNECTIONS_CRON_SCHEDULE`, `OUTREACH_CRON_SCHEDULE`, `INTAKE_SWEEP_CRON_SCHEDULE`, `APPROVAL_ALERTS_CRON_SCHEDULE` (build time) | **no** (the API build fails if one is set) | yes (production deployment only) |
 
    For approval alerts, apply `20261224110000_approval_alerts.sql` first, deploy the new API to every
    instance, then set `WEB_PUSH_PUBLIC_KEY`. Without the migration, the new API cannot change an owner
@@ -1506,6 +1507,43 @@ files the intake upload routes wrote, so it has work only where those routes run
 4. Check: `curl -H "Authorization: Bearer $CRON_SECRET" https://<workers host>/cron/intake-sweep` answers `{ "ran": true, ... }`.
 
 To turn it off, set `INTAKE_SWEEP_WORKER=off` (the cron still fires and answers `ran: false`) or unset the schedule. Either takes effect only on the next workers deployment: Vercel keeps the values a deployment was built with, so redeploy after changing it.
+
+## Approval alerts (`GET /cron/approval-alerts`)
+
+Sends an alert to an owner's phone when an approval waits (docs/requirements/approvals.md, A-18 to A-20), with the Web Push
+standard and no vendor account. **It does nothing by default**: no owner can turn alerts on until the API has
+`WEB_PUSH_PUBLIC_KEY`, there is no schedule unless the build sets `APPROVAL_ALERTS_CRON_SCHEDULE`, and the function runs only
+with `APPROVAL_ALERTS_WORKER=on`.
+
+Each call takes the companies with something to send, commits one row per approval and phone, and then calls the phone's push
+service once. It answers `{ ran: true, tenants, sent, gone, refused, unknown, errors, budgetSpent }`: messages the push service took,
+phones it no longer knows (deleted here), messages it refused (tried again on a later call, 3 times in all), messages with no clear
+answer (never tried again) and companies whose run failed. A call in which nothing succeeded raises a cron alert. As with every worker here, the next call with
+nothing to do closes it, so a wrong key pair shows as an alert that comes and goes with each try.
+Two overlapping calls never send the same alert twice. The log names IDs, the outcome and the push service's status, never an address or a key.
+
+| Variable | Meaning |
+|---|---|
+| `APPROVAL_ALERTS_WORKER` | Kill switch. `on` runs; `off` or unset runs nothing. |
+| `CRON_SECRET` | The same bearer as `/cron/delivery`. Unset, the route is 404. |
+| `APPROVAL_ALERTS_DATABASE_URL` | The runtime LOGIN role (unprivileged). Alerts are claimed under RLS, so a privileged login is refused at start. |
+| `APPROVAL_ALERTS_SERVICE_DATABASE_URL` | A login that may `SET ROLE service_role`. It finds the companies with something to send and writes the cron alerts; it cannot read a phone's address or keys. Non-loopback hosts need `DATABASE_CA_CERT` and no query string on either URL. |
+| `WEB_PUSH_PUBLIC_KEY`, `WEB_PUSH_PRIVATE_KEY` | The key pair that signs the calls (P-256, base64url). The public half must be the same value as in the API project. The private half is a secret of the workers project. A pair that does not match is refused at start. |
+| `WEB_PUSH_CONTACT` | `mailto:<address>` or an `https` address that the push services may use to reach the operator. |
+| `APPROVAL_ALERTS_RUN_BUDGET_MS` | Optional: milliseconds one call may spend, 10000 to 20000, default 15000. |
+| `APPROVAL_ALERTS_CRON_SCHEDULE` | Build time only, workers project. Adds the Vercel cron, for example `* * * * *`: an alert is at most that late. Unset, there is no cron. |
+
+To turn it on, make one key pair on the operator's machine and keep it: with a new pair every owner must turn alerts on again.
+
+```sh
+node -e 'const c=require("node:crypto"),d=c.generateKeyPairSync("ec",{namedCurve:"P-256"}).privateKey.export({format:"jwk"}).d,k=c.createECDH("prime256v1");k.setPrivateKey(d,"base64url");console.log(`WEB_PUSH_PUBLIC_KEY=${k.getPublicKey("base64url")}\nWEB_PUSH_PRIVATE_KEY=${d}`)'
+```
+
+1. Workers project: set the variables above, with `APPROVAL_ALERTS_WORKER=on` and the build variable `APPROVAL_ALERTS_CRON_SCHEDULE`, and deploy.
+2. API project: set `WEB_PUSH_PUBLIC_KEY` and deploy. Owners can now turn alerts on.
+3. Check: `curl -H "Authorization: Bearer $CRON_SECRET" https://<workers host>/cron/approval-alerts` answers `{ "ran": true, ... }`.
+
+To stop, set `APPROVAL_ALERTS_WORKER=off` and redeploy the workers project. Approvals wait in the queue as before.
 
 ## Activepieces (`/v1/integrations/activepieces`, `/integrations/activepieces/v1`, `/cron/activepieces`)
 

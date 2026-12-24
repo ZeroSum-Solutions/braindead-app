@@ -8,7 +8,7 @@ import { bundleOptions } from "./bundle-options.mjs";
 import { CRON_SCHEDULE_VARIABLES } from "./worker-env.mjs";
 
 const CRON_ENTRIES = [
-  "delivery", "billing", "calendar", "activepieces", "followup", "connections", "outreach", "intake-sweep",
+  "delivery", "billing", "calendar", "activepieces", "followup", "connections", "outreach", "intake-sweep", "approval-alerts",
 ].map((n) => ({ path: `/cron/${n}`, entry: `../src/vercel-${n}.ts`, scheduleVar: `${n.toUpperCase().replace("-", "_")}_CRON_SCHEDULE` }));
 const INTERNAL_ENTRIES = [
   ...["link", "complete", "cancel", "run", "disconnect"].map((op) => `/internal/connections/${op}`),

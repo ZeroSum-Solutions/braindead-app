@@ -30,6 +30,7 @@ const RULES: Readonly<Record<string, (r: Counts) => string | null>> = {
   ),
   outreach: (r) => check(n(rec(r.counts).stepsFailed), n(rec(r.counts).stepsSucceeded), "outreach mailbox step", "failures"),
   connections: (r) => check(n(r.failed), n(r.succeeded), "connections work item", "failures"),
+  "approval-alerts": (r) => check(sum(r, ["errors", "refused", "unknown"]), sum(r, ["sent", "gone"]), "alert", "failures"),
 };
 
 export const runFailure = (job: string, result: object): string | null => RULES[job]?.(result as Counts) ?? null;
