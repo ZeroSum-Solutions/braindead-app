@@ -17,7 +17,8 @@ export const EXPORT_LISTS: Readonly<Record<ExportFile, { label: string; holds: s
 };
 export const NOT_EXPORTED = [
   "website requests without a booking", "received email", "company details looked up for a customer", "your site and its images",
-  "outreach campaigns", "texts and automatic messages", "voicemails", "transcripts",
+  "outreach campaigns", "texts and automatic messages", "voicemails", "transcripts", "your team list", "connected accounts",
+  "your plan and payments",
 ] as const;
 
 type Row = ExportPage["items"][number];
@@ -48,11 +49,14 @@ export async function readExport(
   signal.throwIfAborted();
 }
 
-/** A spreadsheet runs a cell that starts with one of these as a formula, and customers type their own names and notes. */
-const FORMULA = /^[=+\-@\t\r\n＝＋－＠]/, PHONE = /^\+[1-9][0-9]{1,14}$/;
+/**
+ * A spreadsheet runs a cell that starts with = + - or @ as a formula, and customers type their own names and notes. Where the
+ * list separator is ";" a quote inside a line protects nothing, so a cell can also start after each ; tab or line break.
+ */
+const FORMULA = /(^|\r\n|[;\t\r\n])(?=(?:"|[^\S\t\r\n])*[=+\-@＝＋－＠])/g, PHONE = /^\+[1-9][0-9]{1,14}$/;
 export function csvCell(value: ExportCell): string {
   if (value === null) return "";
-  const text = typeof value === "string" && FORMULA.test(value) && !PHONE.test(value) ? `'${value}` : String(value);
+  const text = typeof value === "string" && !PHONE.test(value) ? value.replace(FORMULA, "$1'") : String(value);
   return /[",;\t\r\n]|^\s|\s$/.test(text) ? `"${text.replaceAll("\"", "\"\"")}"` : text;
 }
 /** UTF-8 with a byte order mark, so Excel reads accents, and CRLF lines (RFC 4180). */
@@ -106,11 +110,16 @@ function about(job: ExportJob, business: string | undefined): string {
     ...EXPORT_FILES.map((f) =>
       `- ${f}.csv: ${plural(job.rows[f].length, "row", "rows")}. ${EXPORT_LISTS[f].label}: ${EXPORT_LISTS[f].holds}.`),
     "", "How to read them",
-    "- Open a file in any spreadsheet app. A contactId in one file is the id of a row in contacts.csv.",
+    "- Each file is a table: text in UTF-8, with a comma between the columns.",
+    "- If your spreadsheet app shows a file in one column, import it and choose the comma as the separator.",
+    "- To keep the + of phone numbers, import the phone columns as text.",
+    "- A contactId, or a customerContactId in bookings.csv, is the id of a row in contacts.csv.",
     "- Times are in UTC. Hours in company-facts.csv are in your business's own time zone.",
     "- valueMinor in deals.csv is in the smallest unit of its currency: 125000 with USD is 1,250.00 US dollars.",
-    "- Text that starts with =, +, - or @ has an apostrophe in front, so a spreadsheet does not run it as a formula.",
-    "- A record that was being saved while the export started can be missing.",
+    "- Where a text, or a line or part of it, starts with =, +, - or @, an apostrophe is added in front, so that a spreadsheet does not"
+      + " run it as a formula. Phone numbers have none.",
+    "- This is not one moment in time. A record that changed during the export is as it was when its list was read, and one that was"
+      + " being saved at the start can be missing.",
     "- Names, notes and replies are as people wrote them. A password or booking link typed into one is in the file.",
     "", "Not in this export",
     ...NOT_EXPORTED.map((x) => `- ${x}`), "- the passwords, keys and access tokens of your accounts",

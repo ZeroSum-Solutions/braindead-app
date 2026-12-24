@@ -73,7 +73,8 @@ link or a password that someone pasted into such a text is in the file, and `abo
 
 Records that exist and are not in an export yet, so the screen must not call it "everything":
 website requests without a booking, received email, researched company details of a contact, sites
-and media, outreach campaigns, texts and automatic messages, voicemails and transcripts.
+and media, outreach campaigns, texts and automatic messages, voicemails and transcripts, the team
+list, connected accounts, and the plan and wallet records.
 
 **EX-4. Start.** `POST /v1/exports` with an `Idempotency-Key` runs the action `tenant.export` on the
 tenant itself with an empty payload, and answers 201 `{ actionId, result: { startedAt, expiresAt,
@@ -121,10 +122,13 @@ staff do not, and the page tells them it is for owners.
   offers one ZIP file. A difference from `rows` is not an error (EX-7).
 - The ZIP is named `business-export-<date>.zip` and holds one UTF-8 CSV file per list, with the columns of
   EX-2 in that order, and an `about.txt` with the row counts, how to read the files and what is missing.
-- Customers write their own names and notes, so a text cell that starts with `=`, `+`, `-`, `@`, a tab
-  or a line break (or the full-width form of those signs) gets an apostrophe in front and cannot run
-  as a spreadsheet formula. Numbers and E.164 phone numbers stay as they are.
-- The browser builds the file. The rows and the file live only in the open page: leaving it, signing
-  out or losing the owner role drops them, and no cache keeps them.
+- Customers write their own names and notes, and a spreadsheet runs a cell that starts with `=`, `+`, `-`
+  or `@` as a formula. Many countries use `;` as the list separator, and there a quoted text no longer
+  holds together. So in every text an apostrophe goes in front of such a sign (its full-width form too,
+  and after quotes or spaces) at the start of the text and after every `;`, tab and line break. Numbers
+  and E.164 phone numbers stay as they are.
+- The browser builds the file. The rows and the file live only in the open page: leaving it or signing
+  out there drops them, and so does the next request after the owner role is lost. No cache keeps them.
 - When the connection drops, the next try goes on from the same page of the same export, so it does not
-  use another of the five starts. After `export_expired` the next try starts a new export.
+  use another of the five starts. After `export_expired` the next try starts a new export. Offline, a
+  start fails at once and is not kept for later.

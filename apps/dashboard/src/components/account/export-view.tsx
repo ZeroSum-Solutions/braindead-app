@@ -3,7 +3,7 @@
 import { DownloadSimple } from "@phosphor-icons/react";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { EXPORT_DAILY_LIMIT, EXPORT_FILES, type ExportFile } from "@zs/contracts";
+import { EXPORT_DAILY_LIMIT, EXPORT_FILES } from "@zs/contracts";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState, ErrorNote, PageHeader } from "@/components/ui/states";
@@ -17,7 +17,7 @@ import { EXPORT_DATA, useCan, useIdentity } from "@/lib/session";
 import { ActionButton, NoticeStrip } from "./shared";
 
 export const EXPORT_OWNER_ONLY = "Only an owner can export the data of this business.";
-interface Progress { file: ExportFile | null; read: number; total: number }
+interface Progress { step: string; read: number; total: number }
 interface Ready { url: string; name: string; rows: number }
 
 export function ExportView() {
@@ -25,8 +25,8 @@ export function ExportView() {
   return (
     <>
       <PageHeader title="Export your data"
-        description="Take a copy of your business records: one ZIP file with lists that open in any spreadsheet app." />
-      {/* Losing access unmounts the panel, which drops everything it has read. */}
+        description="Take a copy of your business records: one ZIP file with a list (CSV) for each kind." />
+      {/* A refused request, or a role read again, unmounts the panel, which drops everything it has read. */}
       {owner && !refused ? <ExportPanel onRefused={() => setRefused(true)} />
         : <EmptyState title="Owners only">{EXPORT_OWNER_ONLY}</EmptyState>}
     </>
@@ -44,9 +44,11 @@ function ExportPanel({ onRefused }: { onRefused: () => void }) {
   useEffect(() => { if (ready) saveLink.current?.focus(); }, [ready]);
 
   const run = useMutation({
-    // The result stays in this component: a mutation's data would sit in the client cache.
-    gcTime: 0,
+    // Offline, a start must fail now: a paused one would run on reconnect, after the person has left.
+    networkMode: "always",
+    // It returns nothing, because a mutation's data would sit in the client cache.
     mutationFn: async (abort: AbortController): Promise<void> => {
+      abort.signal.throwIfAborted();
       if (!job.current) {
         // A lost answer keeps the key, so the next try gets the export that did start. An answer spends it.
         const start = await api.startExport({ idempotencyKey: intents.keyFor("export") })
@@ -55,8 +57,12 @@ function ExportPanel({ onRefused }: { onRefused: () => void }) {
         abort.signal.throwIfAborted();
         job.current = newExportJob(start.actionId, start.result);
       }
-      const current = job.current;
-      await readExport(api, current, (file) => setProgress({ file, read: rowsRead(current), total: current.total }), abort.signal);
+      const current = job.current, show = (step: string) => setProgress({ step, read: rowsRead(current), total: current.total });
+      await readExport(api, current, (file) => show(`Reading ${EXPORT_LISTS[file].label.toLowerCase()}`), abort.signal);
+      // Building a large file holds the page for a moment, so let it show the step first.
+      show("Building your file");
+      await new Promise((done) => setTimeout(done, 50));
+      abort.signal.throwIfAborted();
       const made = exportArchive(current, { business: identity?.businessName, zone });
       job.current = null;
       fileUrl.current = URL.createObjectURL(made.blob);
@@ -75,7 +81,7 @@ function ExportPanel({ onRefused }: { onRefused: () => void }) {
     if (reading.current) return;
     const abort = new AbortController();
     reading.current = abort; dropFile(); setReady(null);
-    setProgress({ file: null, read: 0, total: 0 });
+    setProgress({ step: "Starting your export", read: 0, total: 0 });
     run.mutate(abort);
   };
   const busy = progress !== null, share = progress?.total ? Math.min(100, Math.round((progress.read / progress.total) * 100)) : 0;
@@ -85,14 +91,15 @@ function ExportPanel({ onRefused }: { onRefused: () => void }) {
         <CardHeader><div>
           <CardTitle id="export-run-title">Make your file</CardTitle>
           <p className="text-sm text-muted">
-            It holds personal details of your customers, so keep it somewhere safe. You can start {EXPORT_DAILY_LIMIT} exports in 24 hours.
+            It holds personal details of your customers, so keep it somewhere safe. Your business can start {EXPORT_DAILY_LIMIT} exports in
+            24 hours.
           </p>
         </div></CardHeader>
         {run.isError && !busy ? <div className="mb-4"><ErrorNote error={run.error} /></div> : null}
         <div role="status" className="empty:hidden">
           {progress ? (
             <p className="mb-2 text-sm text-fg-2">
-              {progress.file ? `Reading ${EXPORT_LISTS[progress.file].label.toLowerCase()}` : "Starting your export"}. Keep this page open.
+              {progress.step}. Keep this page open.
             </p>
           ) : null}
           {ready ? (

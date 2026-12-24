@@ -13,6 +13,8 @@ export interface DemoExportSource {
   cancellations: ReadonlyMap<string, { cancelledAt: string; reason: string | null }>;
   pipelines: readonly C.PipelineSummary[]; profile: C.BusinessProfile; actions: readonly C.ActionLogEntry[];
 }
+/** `refuseExportReads`: the owner role was lost, and this page has not heard of it yet. */
+export interface DemoExportControls { refuseExportReads(refusing: boolean): void }
 /** Small pages, so the demo shows progress. */
 const PAGE = 10;
 const person = (id: string | null | undefined) => (id ? [DEMO_OWNER, DEMO_STAFF].find((p) => p.userId === id)?.email ?? id : null);
@@ -79,9 +81,11 @@ function rowsOf(s: DemoExportSource): Rows {
 
 export function createDemoExport(
   ctx: S.DemoCtx, source: () => DemoExportSource,
-): Pick<ZsApi, "startExport" | "getExportPage"> {
+): Pick<ZsApi, "startExport" | "getExportPage"> & DemoExportControls {
   const starts = new Map<string, { at: number; userId: string }>(), ttlMs = C.EXPORT_TTL_MINUTES * S.MIN_MS;
+  let refused = false;
   return {
+    refuseExportReads(v) { refused = v; },
     startExport: (options) => ctx.idempotent(C.EXPORT_START_ACTION, {}, options, () => {
       S.requireOwner(ctx.actor);
       const at = ctx.now().getTime(), actionId = ctx.newId(), rows = rowsOf(source());
@@ -92,7 +96,7 @@ export function createDemoExport(
       } };
     }),
     async getExportPage(exportId, file, after) {
-      await ctx.wait(); S.requireOwner(ctx.actor);
+      await ctx.wait(); S.requireOwner(ctx.actor); if (refused) throw S.forbidden();
       const start = starts.get(exportId);
       if (!start || start.userId !== ctx.actor().userId) throw S.notFound();
       if (ctx.now().getTime() >= start.at + ttlMs) throw S.conflict("export_expired");

@@ -20,9 +20,9 @@ const HOUR = 3_600_000;
 const live = () => new AbortController().signal;
 /** Answers each call from a list of pages per file; files without one are empty. */
 function pagesOf(pages: Partial<Record<ExportFile, (ExportPage | Error)[]>>) {
-  const calls: [string, ExportFile, string | null | undefined][] = [];
-  return { calls, api: { getExportPage: async (id: string, file: ExportFile, after?: string | null) => {
-    calls.push([id, file, after]);
+  const calls: [string, ExportFile, string | null | undefined][] = [], signals: (AbortSignal | undefined)[] = [];
+  return { calls, signals, api: { getExportPage: async (id: string, file: ExportFile, after?: string | null, o?: { signal?: AbortSignal }) => {
+    calls.push([id, file, after]); signals.push(o?.signal);
     const next = pages[file]?.shift() ?? { file, items: [], nextAfter: null };
     if (next instanceof Error) throw next;
     return next;
@@ -51,13 +51,18 @@ async function unzip(blob: Blob) {
 }
 
 describe("the saved file (EX-11)", () => {
-  it("writes cells a spreadsheet reads back, and never as a formula", () => {
+  it("writes cells a spreadsheet reads back, and never as a formula, whichever separator it uses", () => {
     const cells: [Parameters<typeof csvCell>[0], string][] = [
       [null, ""], [0, "0"], [125000, "125000"], [-5, "-5"], ["Zoë 山", "Zoë 山"], ["a,b", "\"a,b\""], ["a;b", "\"a;b\""], ["say \"hi\"", "\"say \"\"hi\"\"\""],
       ["two\r\nlines", "\"two\r\nlines\""], [" padded", "\" padded\""], ["+15555550101", "+15555550101"],
       ["=HYPERLINK(\"http://x.example\",\"pay\")", "\"'=HYPERLINK(\"\"http://x.example\"\",\"\"pay\"\")\""],
       ["=1+1", "'=1+1"], ["+1+cmd|' /C calc'!A0", "'+1+cmd|' /C calc'!A0"], ["-2+3", "'-2+3"], ["@SUM(A1)", "'@SUM(A1)"],
-      ["\t=1", "\"'\t=1\""], ["\r=1", "\"'\r=1\""], ["\n=1", "\"'\n=1\""], ["＝1+1", "'＝1+1"], ["a;=1+1", "\"a;=1+1\""],
+      ["\t=1", "\"\t'=1\""], ["\r=1", "\"\r'=1\""], ["\n\n=1", "\"\n\n'=1\""], ["ends ", "\"ends \""],
+      ...["＝", "＋", "－", "＠"].map((sign): [string, string] => [`${sign}1+1`, `'${sign}1+1`]),
+      // With ";" or a tab as the separator the opening quote stands inside a line, so a new cell starts after each of them.
+      ["x;=1+1;y", "\"x;'=1+1;y\""], ["x\t=1+1", "\"x\t'=1+1\""], ["hi\n=1+1;", "\"hi\n'=1+1;\""], ["hi\r\n+1", "\"hi\r\n'+1\""],
+      ["x; \"=1+1\"", "\"x;' \"\"=1+1\"\"\""], [" =1", "' =1"], ["\"=1\"", "\"'\"\"=1\"\"\""], ["x;+15555550101", "\"x;'+15555550101\""],
+      ["2+2=4, a-b; c@d", "\"2+2=4, a-b; c@d\""],
     ];
     expect(cells.map(([v]) => csvCell(v))).toEqual(cells.map(([, text]) => text));
     expect(toCsv(["id", "name"], [{ id: "1", name: "A", secret: "x" }, { id: "2" }])).toBe("\uFEFFid,name\r\n1,A\r\n2,\r\n");
@@ -69,6 +74,9 @@ describe("the saved file (EX-11)", () => {
     job.rows["company-facts"].push({ fact: "policy", label: "Refunds", value: "Within 14 days\nwith a receipt", setBy: null, setAt: null });
     const made = exportArchive(job, { business: "Corner\nBakery", zone: "America/New_York" }), files = await unzip(made.blob);
     expect([made.name, made.rows, made.blob.type]).toEqual(["business-export-2026-12-23.zip", 2, "application/zip"]);
+    // The entries carry the start of the export in UTC: 02:30:44 on 24 December 2026.
+    const head = Buffer.from(await made.blob.arrayBuffer());
+    expect([head.readUInt16LE(10), head.readUInt16LE(12)]).toEqual([2 * 2048 + 30 * 32 + 22, (2026 - 1980) * 512 + 12 * 32 + 24]);
     expect(files).toEqual(Object.fromEntries(made.files.map((f) => [f.name, f.text])));
     expect(Object.keys(files)).toEqual(["about.txt", ...EXPORT_FILES.map((f) => `${f}.csv`)]);
     for (const f of EXPORT_FILES) expect(files[`${f}.csv`]!.split("\r\n")[0], f).toBe(`\uFEFF${EXPORT_COLUMNS[f].join(",")}`);
@@ -76,17 +84,19 @@ describe("the saved file (EX-11)", () => {
     has(files["company-facts.csv"]!, "\r\npolicy,Refunds,\"Within 14 days\nwith a receipt\",,\r\n");
     has(files["about.txt"]!, "Business: Corner Bakery\r\n", `Export started: ${AT}`, `Export ID: ${ACTION_ID}`, "- contacts.csv: 1 row. Customers:",
       "- deals.csv: 0 rows.", ...NOT_EXPORTED.map((x) => `- ${x}\r\n`), "125000 with USD is 1,250.00 US dollars",
-      "A password or booking link typed into one is in the file.");
+      "A password or booking link typed into one is in the file.", "an apostrophe is added in front", "choose the comma as the separator",
+      "This is not one moment in time.", "a customerContactId in bookings.csv");
   });
 
   it("reads every page of every list, and goes on from the page that failed", async () => {
     const job = newExportJob(ACTION_ID, START), row = (n: number) => ({ id: uid(n) }), offline = new Error("offline");
-    const { api, calls } = pagesOf({ contacts: [{ file: "contacts", items: [row(1), row(2)], nextAfter: uid(2) }, offline,
+    const { api, calls, signals } = pagesOf({ contacts: [{ file: "contacts", items: [row(1), row(2)], nextAfter: uid(2) }, offline,
       { file: "contacts", items: [row(3)], nextAfter: null }] });
     const seen: [ExportFile, number][] = [], onPage = (f: ExportFile) => seen.push([f, rowsRead(job)]);
     expect(job.total).toBe(4);
     await expect(readExport(api, job, onPage, live())).rejects.toBe(offline);
-    await readExport(api, job, onPage, live());
+    const stop = live(); await readExport(api, job, onPage, stop);
+    expect(signals.at(-1)).toBe(stop);
     expect(job.rows.contacts.map((r) => r.id)).toEqual([uid(1), uid(2), uid(3)]);
     expect(calls).toEqual([[ACTION_ID, "contacts", undefined], [ACTION_ID, "contacts", uid(2)], [ACTION_ID, "contacts", uid(2)],
       ...EXPORT_FILES.slice(1).map((f) => [ACTION_ID, f, undefined])]);
@@ -99,6 +109,9 @@ describe("the saved file (EX-11)", () => {
     const gone = new AbortController(), left = pagesOf({}), job: ExportJob = newExportJob(ACTION_ID, START);
     await expect(readExport(left.api, job, (f) => { if (f === "deals") gone.abort(); }, gone.signal)).rejects.toMatchObject({ name: "AbortError" });
     expect(left.calls.map(([, f]) => f)).toEqual(["contacts", "deals"]);
+    const late = new AbortController(), last = newExportJob(ACTION_ID, START);
+    await expect(readExport(pagesOf({}).api, last, (f) => { if (f === "actions") late.abort(); }, late.signal)).rejects.toMatchObject(
+      { name: "AbortError" });
   });
 });
 
@@ -110,7 +123,9 @@ describe("the calls (EX-4, EX-6, EX-8)", () => {
     const started = await api.startExport({ idempotencyKey: "k-1" });
     expect([started.actionId, newExportJob(started.actionId, started.result).total]).toEqual([ACTION_ID, 4]);
     expect(await api.getExportPage(ACTION_ID, "contacts")).toEqual(page);
-    expect((await api.getExportPage(ACTION_ID, "contacts", uid(1))).nextAfter).toBeNull();
+    const leave = new AbortController();
+    expect((await api.getExportPage(ACTION_ID, "contacts", uid(1), { signal: leave.signal })).nextAfter).toBeNull();
+    leave.abort(); expect([calls[1], calls[2]].map((c) => c!.init.signal?.aborted ?? false)).toEqual([false, true]);
     expectCalls(calls, [["POST", "/api/v1/exports", { key: "k-1", body: {} }],
       ["GET", `/api/v1/exports/${ACTION_ID}/files/contacts`], ["GET", `/api/v1/exports/${ACTION_ID}/files/contacts?after=${uid(1)}`]]);
     await rej(api.getExportPage(ACTION_ID, "contacts"), { kind: "invalid_response" });

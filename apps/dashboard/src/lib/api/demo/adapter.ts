@@ -12,7 +12,7 @@ import { createDemoBilling } from "./billing";
 import { createDemoBrowser, type DemoBrowserControls } from "./browser";
 import { createDemoCalendar, type DemoCalendarControls } from "./calendar";
 import { createDemoEnrichment } from "./enrichment";
-import { createDemoExport } from "./export";
+import { createDemoExport, type DemoExportControls } from "./export";
 import { createDemoManagedConnections, type DemoManagedConnectionsControls } from "./managed-connections";
 import {
   buildSeed, DEMO_BOOKING_PAGE, DEMO_BUSINESS_SUBJECT, DEMO_OWNER, DEMO_PIPELINE, DEMO_RESOURCES,
@@ -26,7 +26,8 @@ import { createDemoTemplates, type DemoTemplateControls } from "./templates";
 export type DemoClock = S.DemoClock;
 export interface DemoAdapterOptions { clock?: DemoClock; newId?: () => string; latencyMs?: number; pipelines?: C.PipelineSummary[] }
 export interface DemoControls extends
-  DemoAgentControls, DemoTemplateControls, DemoBrowserControls, DemoCalendarControls, DemoManagedConnectionsControls, DemoSetupControls {
+  DemoAgentControls, DemoTemplateControls, DemoBrowserControls, DemoCalendarControls, DemoManagedConnectionsControls, DemoSetupControls,
+  DemoExportControls {
   editBusinessElsewhere(changes?: C.BusinessProfileChanges): C.BusinessProfile;
   actAs(role: DemoRole): void; currentActor(): DemoActor; onActorChange(listener: () => void): () => void;
   bookAsSomeoneElse(resourceId: string, startsAt: string): C.BookingRecord;

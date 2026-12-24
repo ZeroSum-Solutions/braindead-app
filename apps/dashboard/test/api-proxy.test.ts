@@ -90,7 +90,8 @@ describe("api proxy sign-in, guards, body reader, and media routes", () => {
     for (const m of ["PATCH", "HEAD", "OPTIONS"]) expect((await go(m, "v1/crm/deals")).status, m).toBe(404);
     for (const [m, p] of [["POST", "v1/actions"], ["POST", "v1/actions/x-1"], ["GET", "v1/actions/x-1/result"],
       ["GET", "v1/wallet/top-ups"], ["POST", "v1/wallet/top-ups"], ["POST", "v1/wallet"],
-      ["POST", "v1/exports/x-1/files/contacts"], ["DELETE", "v1/exports/x-1"]] as const) {
+      ["PUT", "v1/exports"], ["POST", "v1/exports/x-1/files/contacts"], ["PUT", "v1/exports/x-1/files/contacts"],
+      ["DELETE", "v1/exports/x-1"]] as const) {
       expect((await go(m, p, m === "GET" ? undefined : {}, { "Idempotency-Key": "k-d", Origin: ORIGIN })).status, `${m} ${p}`).toBe(404);
     }
     for (const p of ("v1/browser-runner/claim v1/browser-runner/runs/r-1/finish browser-runner/v1/claim " +
