@@ -32,8 +32,9 @@ describe("tenant isolation under actual runtime and privileged roles", () => {
         await expectCode(t.a.exec(`select * from ${n}`), "42501", undefined, tb.name);
         await expectCode(t.b.exec(`select * from ${n} where tenant_id=$1`, [t.a.id]), "42501", undefined, tb.name);
       }
-      // One column: the service role may not read every column of every table.
-      expect(await t.s.count(`select tenant_id from ${n} where tenant_id=$1`, [t.a.id]), tb.name).toBeGreaterThan(0);
+      // The service role cannot read push addresses or keys.
+      const columns = tb.name === "alert_devices" ? "tenant_id" : "*";
+      expect(await t.s.count(`select ${columns} from ${n} where tenant_id=$1`, [t.a.id]), tb.name).toBeGreaterThan(0);
       for (const [sql, params] of [[`update ${n} set tenant_id=tenant_id where tenant_id=$1`, [t.a.id]],
         [`delete from ${n} where tenant_id=$1`, [t.a.id]],
         [`update ${n} set tenant_id=$1 where tenant_id=$2`, [t.a.id, t.b.id]]] as const) {

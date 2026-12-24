@@ -11,7 +11,7 @@ export const isPushEndpoint = (value: string): boolean => {
   const url = URL.canParse(value) ? new URL(value) : null;
   // The exact spelling is what was checked and what is called: no other host, port, login or fragment can hide in it.
   return url !== null && url.href === value && url.protocol === "https:" && url.port === "" && url.username === ""
-    && url.password === "" && url.hash === "" && PUSH_SERVICE.test(url.hostname);
+    && url.password === "" && !value.includes("#") && PUSH_SERVICE.test(url.hostname);
 };
 /** An uncompressed P-256 point (first byte 4), base64url without padding. */
 export const webPushPublicKeySchema = z.string().regex(/^B[A-P][A-Za-z0-9_-]{85}$/, "Expected a P-256 public key in base64url");

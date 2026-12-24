@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { ALERT_DEVICES_MAX, alertSubscriptionSchema, type AlertSubscription } from "@zs/contracts";
 import { alertHandlers, createSession } from "../src/index.js";
 import { directDispatch, memberAuthorize } from "../src/edge/session.js";
-import { HOUR, expectErr, mkCmd, openTwoTenant, uid } from "./edge-helpers.js";
+import { HOUR, expectErr, holdLock, mkCmd, openTwoTenant, uid, waitForLock } from "./edge-helpers.js";
 
 const START = Date.parse("2026-12-24T08:00:00.000Z");
 const point = () => { const e = createECDH("prime256v1"); return e.generateKeys().toString("base64url"); };
@@ -80,20 +80,49 @@ it(`keeps the newest ${ALERT_DEVICES_MAX} phones of a member`, async () => {
   }
 });
 
+it("serializes two owners swapping their oldest phones at the limit without losing another phone", async () => {
+  const other = await env.addMember(env.a, "owner"), a = s(), b = s(other.userId);
+  const left = phone(), right = phone();
+  for (let i = 0; i < ALERT_DEVICES_MAX; i += 1) {
+    await a.addAlertDevice(i === 0 ? left : phone(), uid());
+    await b.addAlertDevice(i === 0 ? right : phone(), uid());
+    env.clk.add(1000);
+  }
+  const ids = async (owner: typeof a) => (await owner.getAlerts()).devices.map((d) => d.id);
+  const beforeA = await ids(a), beforeB = await ids(b);
+  // Hold both rows so the first takeover stalls after locking. The second must wait on
+  // the advisory lock, otherwise both can reach the upsert and trim each other's row.
+  const { pool } = env.database;
+  const gate = await holdLock(env.fixture.a.run,
+    "SELECT id FROM alert_devices WHERE endpoint IN ($1,$2) FOR UPDATE", [left.endpoint, right.endpoint]);
+  const swap = Promise.all([a.addAlertDevice(right, uid()), b.addAlertDevice(left, uid())]);
+  try {
+    await expect.poll(async () => (await pool.query(`SELECT wait_event FROM pg_stat_activity
+      WHERE datname=current_database() AND wait_event_type='Lock' ORDER BY wait_event`)).rows.map((r) => r.wait_event))
+      .toEqual(["advisory", "transactionid"]);
+  } finally {
+    gate.release();
+    await Promise.all([gate.done, swap]);
+  }
+  expect(await ids(a)).toEqual([beforeB.at(-1), ...beforeA.slice(0, -1)]);
+  expect(await ids(b)).toEqual([beforeA.at(-1), ...beforeB.slice(0, -1)]);
+  await s().removeMember(other.memberId, uid());
+});
+
 it("never takes away a phone that another owner takes over at the same moment", async () => {
   const other = await env.addMember(env.a, "owner"), shared = phone();
   for (let i = 0; i < ALERT_DEVICES_MAX; i += 1) { env.clk.now = START + i * 1000; await s().addAlertDevice(i === 0 ? shared : phone(), uid()); }
   env.clk.add(1000);
   // The other owner's change of the shared phone waits, uncommitted, while the first owner adds an 11th.
-  let commit = () => undefined as void, eleventh: Promise<unknown> = Promise.resolve();
-  const held = new Promise<void>((done) => { commit = done; });
-  const takeover = env.database.db.tenant(env.a, async (tx) => {
-    await tx.query("UPDATE alert_devices SET member_id=$1 WHERE endpoint=$2", [other.memberId, shared.endpoint]);
-    eleventh = s().addAlertDevice(phone(), uid());
-    await held;
-  });
-  await expect.poll(async () => (await env.database.pool.query("SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted")).rows[0].n).toBeGreaterThan(0);
-  commit(); await Promise.all([takeover, eleventh]);
+  const takeover = await holdLock(env.fixture.a.run, "UPDATE alert_devices SET member_id=$1 WHERE endpoint=$2",
+    [other.memberId, shared.endpoint]);
+  const eleventh = s().addAlertDevice(phone(), uid());
+  try {
+    await waitForLock(env.database.pool, takeover.pid);
+  } finally {
+    takeover.release();
+    await Promise.all([takeover.done, eleventh]);
+  }
   expect((await s(other.userId).getAlerts()).devices).toHaveLength(1);
   expect((await s().getAlerts()).devices).toHaveLength(ALERT_DEVICES_MAX);
   await s().removeMember(other.memberId, uid());
@@ -134,7 +163,7 @@ it("accepts the known services' addresses only, exactly as written", async () =>
   for (const e of ok) expect(alertSubscriptionSchema.safeParse(phone(e)).success, e).toBe(true);
   const bad = ["http://fcm.googleapis.com/x", "https://fcm.googleapis.com.evil.test/x", "https://evil.test/fcm.googleapis.com", "https://push.apple.com.evil.test/x",
     "https://evilpush.apple.com.test/x", "https://notapush.apple.com/x", "https://xnotify.windows.com/x", "https://fcm.googleapis.com:8443/x", "https://u:p@fcm.googleapis.com/x",
-    "https://fcm.googleapis.com@evil.test/x", "https://fcm.googleapis.com/x#y", "https://FCM.googleapis.com/x", " https://fcm.googleapis.com/x", "https://127.0.0.1/x",
+    "https://fcm.googleapis.com@evil.test/x", "https://fcm.googleapis.com/x#", "https://fcm.googleapis.com/x#y", "https://FCM.googleapis.com/x", " https://fcm.googleapis.com/x", "https://127.0.0.1/x",
     "https://169.254.169.254/latest", "https://fcm.googleapis.com\\@evil.test/x", "https://fcm.googleapis.com./x", `https://fcm.googleapis.com/${"x".repeat(1000)}`, "", "fcm"];
   for (const e of bad) await expectErr(s().addAlertDevice(phone(e), uid()), "ValidationFailed");
   const good = phone(), off = Buffer.from(good.keys.p256dh, "base64url"); off[40] = off[40]! ^ 1; // no longer on the curve

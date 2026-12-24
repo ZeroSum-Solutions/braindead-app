@@ -1067,6 +1067,10 @@ against the pinned Supabase Root 2021 CA.
    | `CONNECTIONS_WORKER_URL`, `CONNECTIONS_STATE_SECRET`, `CONNECTIONS_STATE_PREVIOUS_SECRET`, `CONNECTIONS_RETURN_URL`, `CONNECTIONS_EMBEDDED_ADDRESS_SECRET` (the API side only; the last one also on the dashboard project) | yes | no |
    | `DELIVERY_CRON_SCHEDULE`, `BILLING_CRON_SCHEDULE`, `CALENDAR_CRON_SCHEDULE`, `ACTIVEPIECES_CRON_SCHEDULE`, `FOLLOWUP_CRON_SCHEDULE`, `CONNECTIONS_CRON_SCHEDULE`, `OUTREACH_CRON_SCHEDULE`, `INTAKE_SWEEP_CRON_SCHEDULE` (build time) | **no** (the API build fails if one is set) | yes (production deployment only) |
 
+   For approval alerts, apply `20261224110000_approval_alerts.sql` first, deploy the new API to every
+   instance, then set `WEB_PUSH_PUBLIC_KEY`. Without the migration, the new API cannot change an owner
+   to staff. An old instance makes the change but leaves that owner's phones registered for alerts.
+
    `CEREBRAS_*`, `DEEPSEEK_*` and `AGENT_MODEL_*` are worker-only because `POST /v1/agents/followup/runs`
    and the template-suggestion route are not wired in `createServer` today. Wiring them into the API
    needs a decision first (for example, async dispatch to the workers project); the API bundle test

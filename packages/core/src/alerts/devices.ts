@@ -41,8 +41,8 @@ export const alertHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
       if (own.deviceId !== p.deviceId || own.subscriptionSha256 !== p.subscriptionSha256)
         throw new C.ValidationFailed("The subscription is not the one the command names");
       if (!isCurvePoint(s.keys.p256dh)) throw new C.ValidationFailed("The subscription's key is not valid");
-      // One member's phones are counted and trimmed one at a time.
-      await lockKey(tx, `alert-devices:${t}:${memberId}`);
+      // A takeover changes two members' lists. Serialize registration and trimming across the company.
+      await lockKey(tx, `alert-devices:${t}`);
       const row = (await qFirst<DeviceRow>(tx, `INSERT INTO alert_devices AS d (tenant_id,id,member_id,endpoint,p256dh,auth,enabled_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (tenant_id,id) DO UPDATE SET member_id=EXCLUDED.member_id,p256dh=EXCLUDED.p256dh,
           auth=EXCLUDED.auth,enabled_at=CASE WHEN d.member_id=EXCLUDED.member_id THEN d.enabled_at ELSE EXCLUDED.enabled_at END
