@@ -1,6 +1,6 @@
 # M6: agents (inquiry follow-up and agent kinds)
 
-Status: contract for M6 (2026-10-20), revision 5 (2026-12-24). Code follows this file; a change to a
+Status: contract for M6 (2026-10-20), revision 6 (2026-12-24). Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Revision 2 (2026-10-22 audit, B5-01,
 B5-02): G-8 adds the skip reason `superseded`, for an inquiry the customer followed with a newer
 request before its draft committed (the draft action re-checks G-7's latest-request condition
@@ -14,6 +14,8 @@ and so are `agent_followups` and the M6 tests; where a new rule replaces part of
 Revision 5 (2026-12-24, ZSB-28): adds G-22, one model budget per company that every agent kind
 shares, above the per-kind caps of G-15, which stay. G-15's worst case covers the complete
 provider request, G-17's port measures it, and the stop reason `company_budget` joins G-16's check.
+Revision 6 (2026-12-24, ZSB-29): adds G-23..G-27: seats, durable tasks with leases, retry rules, and
+delegation between seats for booking and order replies. G-1..G-22 are unchanged.
 
 Build state (checked against the code on 2026-11-22, ZSB-45; this note changes no rule):
 - Built: G-14 (kinds, per-kind settings, kills and actors; `agent_decisions`), G-15
@@ -25,6 +27,8 @@ Build state (checked against the code on 2026-11-22, ZSB-45; this note changes n
   standing approvals and the reminder and review queue actions run. The wording-suggestion
   route exists, but no hosted entry point passes a suggestion model, so it answers 404 on
   preview and production (`apps/api/README.md`).
+- Built on 2026-12-24 (ZSB-29): G-23..G-27 as a schema, actions and a seat session, with tests. No
+  hosted entry point queues or works a task yet, and the follow-up agent does not record its run as one.
 - Not built: G-21 and the receptionist (`voice-receptionist.md`). `document_intake` and
   `voice_receptionist` cannot be turned on (`Conflict` `kind_not_available`).
 - Built: G-22 (2026-12-24), for every `agent_model_calls` caller and for browser task steps, with
@@ -43,8 +47,8 @@ tables, switches and records (G-14): appointment reminders and review requests s
 owner-approved template, document intake proposals for an owner to approve (not enabled yet,
 G-21), and the voice receptionist's usage and caps (`voice-receptionist.md`).
 
-Out of scope: SMS follow-ups by the inquiry agent, a vision lane, an agent org chart or
-agent-to-agent delegation, billing model usage to the wallet. The scheduler that runs the agent
+Out of scope: SMS follow-ups by the inquiry agent, a vision lane, delegation between agents beyond
+G-27's two reply types, billing model usage to the wallet. The scheduler that runs the agent
 on a timer is G-13. Revision 4 adds four more kinds and real model adapters (G-14..G-21).
 
 ## Evidence and decisions
@@ -85,6 +89,9 @@ on a timer is G-13. Revision 4 adds four more kinds and real model adapters (G-1
   approval no longer covers sends. Written as `approvals.md` A-15; G-19 and G-20 use it.
 - Review requests need `marketing_updates` (marketing) consent, decided 2026-10-22 (supervisor
   brief). G-20.
+- Durable tasks and delegation: ADR 0004 replaces the earlier "no agent-to-agent delegation". The
+  companion delegates typed tasks, first for booking and order replies, and every outward step still
+  needs an owner's tap. G-23..G-27.
 
 ## Numbered rules
 
@@ -456,6 +463,84 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
   before the API that sends them (`plans.md` PL-22). The plan page shows either limit as `no_budget`
   (PL-26).
 
+**G-23. Seats and their principals.** `SEAT_CATALOG` (`packages/contracts/src/agent-tasks.ts`) names
+the six seats of `docs/direction.md` section 3. Each entry holds the agent kinds that sit in the
+seat, every action the seat's own principal may run, and its model lane (G-18):
+
+| Seat | Kinds | Actions of its principal | Lane |
+|---|---|---|---|
+| `chief_of_staff` | none | queue, cancel | `personal_data` |
+| `assistant` | `inquiry_followup`, `document_intake` | queue, cancel, claim, expire, complete, fail, wait, settle | `personal_data` |
+| `sales` | none | none | `personal_data` |
+| `front_desk` | `appointment_reminder`, `review_request`, `voice_receptionist` | none | `personal_data` |
+| `marketer` | none | none | `no_personal_data` |
+| `bookkeeper` | none | none | `personal_data` |
+
+A kind sits in exactly one seat, on that seat's lane. The principal is
+`seatActorId(tenantId, seat) = derivedId(tenantId, "<seat>-seat", "actor")`: no member, no
+permission, and `TenantDenied` for every action its entry does not name, `approval.approve` and
+every send included. It gains nothing from the kinds in its seat: they keep their own principals
+and actions (G-1, G-14). Members, tokens and kind principals cannot run a task action. A new action
+or task type for a seat needs a revision of this file.
+
+**G-24. The task record.** `agent_tasks (tenant_id, id, seat, task_type, input, status,
+requested_by, on_behalf_of, attempts, next_attempt_at, lease_token, lease_expires_at, approval_id,
+failure_counts, last_failure, result, created_at, updated_at, finished_at)`, forced RLS, two-tenant
+test. `input` and `result` hold record IDs, counts, flags and fixed words, never a customer's text;
+the worker reads the records again when it works. Every change runs on the one action path as
+`agent.task.*`, so it writes one action and one event. The service role may only read the table, to
+find due work across tenants (`openTaskSteps`): it takes steps in turn from each tenant and leaves out
+claims that the global switch or a read-only plan would refuse, so one backlog never hides the rest.
+The states:
+
+| From | To | Step |
+|---|---|---|
+| (new) | `queued` | `queue`, by the seat that `TASK_CATALOG` names for the type |
+| `queued` | `claimed` | `claim`, when `next_attempt_at` has come |
+| `claimed` | `done` | `complete` |
+| `claimed` | `waiting_approval` | `wait`, naming a proposal of this seat or of a kind in it |
+| `claimed` | `queued` or `failed` | `fail` or `expire`, by G-26 |
+| `waiting_approval` | `done` or `cancelled` | `settle`: done when the approval was executed; cancelled when it was rejected, revoked, or ran out unused |
+| `queued`, `claimed` | `cancelled` | `cancel`, by the seat that queued it |
+
+`done`, `failed` and `cancelled` are final. The trigger `agent_tasks_guard` refuses every other move,
+for every role. A waiting task closes only from the state of its approval record, never from what the
+caller says, and one approval answers one task.
+
+**G-25. Claims, leases and completion.** `claim` locks the row, so of many workers one wins and the
+others get 409 `task_not_claimable`. It adds one attempt and stores a new lease token and the lease's
+end (1 second to 1 hour). `complete`, `fail` and `wait` need that token and are refused with 409
+`lease_lost` from the instant the lease ends, swept or not: a late worker never writes over the next
+one. A lease cannot be extended. Work outside the database must therefore carry its own idempotency
+key, because a task whose lease ended is worked again. `expire` names the attempt it saw and is
+refused with 409 `lease_active` before the lease ends. Each step's key is made of the task and the
+attempt, so a repeated `complete` replays its first answer and writes nothing, even after the lease
+ended; the same key with another result is `IdempotencyConflict`. While the global switch (G-3) is on, nothing
+can be claimed (409 `global_killed`); work already claimed may still close. On a read-only plan
+(`plans.md` PL-8) nothing is queued or claimed, and everything open may still close.
+
+**G-26. Failures and retries.** Each failure type is counted by itself on the task. The task fails for
+good when one type has happened `Most` times; until then it returns to `queued` and waits
+`First wait` × 2^(n-1) after the n-th failure of that type, at most 6 hours:
+
+| Type | Means | Most | First wait |
+|---|---|---|---|
+| `lease_expired` | the worker died or was too slow; only `expire` records it | 3 | none |
+| `worker_error` | an error inside our own code or database | 5 | 30 seconds |
+| `model_error` | the model did not answer, or timed out (G-17) | 5 | 1 minute |
+| `model_invalid` | the answer failed its schema | 2 | none |
+| `limit_reached` | a cap, a budget or quiet hours refused the work | 8 | 1 hour |
+| `input_gone` | the record it is about is gone or closed | 1 | |
+| `refused` | a rule or a switch forbids the work | 1 | |
+
+**G-27. Delegation between seats.** One seat may queue work for another only for a type whose
+`TASK_CATALOG` entry says so: today `booking_reply` and `order_reply`, from the chief of staff to the
+assistant (ADR 0004). The input names records of the same tenant (a contact, and at least one of an
+intake item and a booking, or a connection and an order number), and `on_behalf_of` is required and names the member who
+asked, who must be an active member. A task gives its worker no permission: a reply it drafts is a proposal under
+`approvals.md`, only an owner approves and sends it, and no agent approves, its own work or
+another's. A worker cannot delegate further.
+
 ## Known limits (revision 1)
 
 - `POST /runs` runs inside one HTTP request and its deadline. If the deadline fires mid-run the
@@ -490,6 +575,16 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
 - `document_intake` depends on `document-intake.md` for the document, the diff schema and its
   approval; G-21 is not built yet.
 
+## Known limits (revision 6)
+
+- Nothing works `booking_reply` or `order_reply` yet: the types, their inputs and their denials exist
+  so the companion (ADR 0004) and the reply drafting can be built against them.
+- An owner cannot see or cancel a task in the app yet, except as entries in the action log.
+- `order_reply` checks its connection, not the order: orders live in the shop, and the worker reads
+  the order when it drafts.
+- `agent.task.wait` takes a proposal by who asked for it, not by what it proposes. A worker that names
+  the wrong proposal of its own seat waits for that one.
+
 ## First slice (revision 4)
 
 G-14's migration (kinds on settings, runs and actors; `agent_decisions`; `agent_model_calls`),
@@ -520,7 +615,12 @@ default and killed on its own; the cost cap, the 80% warning once per local date
 recording; a stalled run closed and its late step refused `run_closed`; the lane guard at
 start; templated sends refused before the grant, covered after it, and stopped by a new
 revision (`approvals.md` A-15); a review request skipped `consent_missing` without a grant;
-two-tenant isolation over the new tables. Not yet written, with G-21: a document whose text asks
+two-tenant isolation over the new tables. Revision 6 adds `agent-tasks.test.ts`: one winner of eight
+concurrent claims; a task whose worker died is queued again and done once, with the fake model, and
+the late worker is refused; a repeated completion writes nothing; every failure type's own retries;
+a waiting task that follows its approval, a send committing as the approval runs out included;
+cancelling; every seat denied every action outside its entry; two-tenant isolation and the database
+guard. Not yet written, with G-21: a document whose text asks
 for a send yielding only a diff proposal.
 Revision 5 adds: the size and price of the complete request for each adapter, the budget of every
 plan standing, and, with the shared reservation, concurrent kinds, retries, failed calls and a bill

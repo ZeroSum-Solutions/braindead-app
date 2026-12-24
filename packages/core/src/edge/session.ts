@@ -95,6 +95,7 @@ const dispatch = createDispatcher({
   ...automationHandlers, ...siteHandlers, ...agents.agentHandlers, ...templateHandlers, ...templatedKindHandlers,
   ...browserHandlers, ...businessHandlers, ...enrichmentHandlers, ...outreachHandlers, ...transcriptionHandlers,
   ...img.imageHandlers, ...documentIntakeHandlers, ...setup.setupHandlers,
+  ...agents.agentTaskHandlers,
 });
 const permMap = (entries: ReadonlyArray<readonly [C.Permission, readonly string[]]>) =>
   Object.fromEntries(entries.flatMap(([p, list]) => list.map((a) => [a, p] as const))) as Record<string, C.Permission>;
