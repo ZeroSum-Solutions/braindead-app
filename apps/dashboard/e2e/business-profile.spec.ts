@@ -112,6 +112,8 @@ test("an owner sets opening hours, a tone of voice and a policy on a phone, each
   await card.getByRole("switch", { name: "Open on Monday" }).click();
   await expect(card.getByLabel("Monday opens")).toHaveValue("");
   await fillLabels(card, { "Monday opens": "09:00", "Monday closes": "17:30", "Tone of voice": "Warm and plain." });
+  await card.getByRole("switch", { name: "Open on Saturday" }).click();
+  await fillLabels(card, { "Saturday opens": "10:00", "Saturday closes": "13:00" });
   await clickBtn(card, "Add a policy");
   await card.getByLabel("Title").fill("Cancellation");
   await card.getByLabel("Policy", { exact: true }).fill("Give us 24 hours' notice.");
@@ -125,7 +127,7 @@ test("an owner sets opening hours, a tone of voice and a policy on a phone, each
   await expect(tid(card, "policy-row")).toContainText(/Set by an owner on /);
   expect((await profileWrites(page)).at(-1)!.payload).toMatchObject({
     changes: {
-      hours: { mon: { open: "09:00", close: "17:30" }, tue: null, sun: null },
+      hours: { mon: { open: "09:00", close: "17:30" }, tue: null, sat: { open: "10:00", close: "13:00" }, sun: null },
       tone: "Warm and plain.", policies: [{ title: "Cancellation", text: "Give us 24 hours' notice." }],
     },
   });

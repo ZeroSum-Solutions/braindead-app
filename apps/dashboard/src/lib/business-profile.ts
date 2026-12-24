@@ -44,14 +44,15 @@ export const WEEKDAY_NAMES: Record<Weekday, string> = {
 const swapClose = (c: string, from: string, to: string) => (c === from ? to : c);
 const mapDays = (fn: (d: Weekday) => DayHours) => Object.fromEntries(WEEKDAYS.map((d) => [d, fn(d)])) as Record<Weekday, DayHours>;
 
+/** The typed times in the stored shape, not checked yet. */
+export const hoursInput = (form: Record<Weekday, DayHours>) => Object.fromEntries(WEEKDAYS.map((d) =>
+  [d, form[d].isOpen ? { open: form[d].open, close: swapClose(form[d].close, "00:00", "24:00") } : null])) as BusinessHours;
+
 function hoursOf(form: Record<Weekday, DayHours>): { ok: true; hours: BusinessHours | null } | { ok: false } {
-  const hours = {} as Record<Weekday, { open: string; close: string } | null>;
+  const hours = hoursInput(form);
   for (const day of WEEKDAYS) {
-    const e = form[day];
-    if (!e.isOpen) { hours[day] = null; continue; }
-    const close = swapClose(e.close, "00:00", "24:00");
-    if (!CLOCK.test(e.open) || !(CLOCK.test(close) || close === "24:00") || e.open >= close) return { ok: false };
-    hours[day] = { open: e.open, close };
+    const t = hours[day];
+    if (t && (!CLOCK.test(t.open) || !(CLOCK.test(t.close) || t.close === "24:00") || t.open >= t.close)) return { ok: false };
   }
   return { ok: true, hours: WEEKDAYS.some((d) => hours[d] !== null) ? hours : null };
 }
