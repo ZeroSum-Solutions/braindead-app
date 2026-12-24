@@ -1,5 +1,6 @@
 import * as C from "@zs/contracts";
 import { z } from "zod";
+import { noteReason, openedForHeader } from "../opened-for";
 import {
   ApiError, contactNotFound, defaultMessage, errorFromBody, isApiError, proposalNotFound, runNotFound, threadNotFound,
 } from "./errors";
@@ -83,7 +84,7 @@ export function createHttpClient(config: HttpClientConfig): HttpApi {
   async function send(spec: Omit<RequestSpec<z.ZodType>, "schema">, accept = "application/json"): Promise<Response> {
     const search = new URLSearchParams();
     for (const [k, v] of Object.entries(spec.query ?? {})) if (v !== undefined && v !== "") search.set(k, String(v));
-    const headers: Record<string, string> = { Accept: accept };
+    const headers: Record<string, string> = { Accept: accept, ...openedForHeader() };
     const token = config.getToken?.() ?? null;
     if (token) headers.Authorization = `Bearer ${token}`;
     if (spec.body !== undefined) headers["Content-Type"] = "application/json";
@@ -103,7 +104,11 @@ export function createHttpClient(config: HttpClientConfig): HttpApi {
       if (spec.signal?.aborted) throw error;
       throw new ApiError("network", defaultMessage("network"));
     }
-    if (!res.ok) throw errorFromBody(res.status, await res.json().catch(() => null));
+    if (!res.ok) {
+      const error = errorFromBody(res.status, await res.json().catch(() => null));
+      noteReason(error.reason);
+      throw error;
+    }
     return res;
   }
   async function bytes(path: string, signal?: AbortSignal): Promise<Blob> {

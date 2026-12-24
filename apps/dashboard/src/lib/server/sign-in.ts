@@ -8,7 +8,7 @@ import { emptyNoStore, isJsonRequest, parseJsonObject, redirect303 } from "./htt
 import { isHttps, jsonAnswer, publicOrigin, reportSetupProblem, trustProxyFromEnv, type LiveSetup } from "./live-config";
 import { isSameOrigin } from "./origin";
 import { clientAddress, type Admission, type SignInLimiter } from "./rate-limit";
-import { authFor, expiredCookies, hasSessionCookie, lookupSession } from "./supabase";
+import { authFor, expiredCookies, hasSessionCookie, lookupSession, refuseOtherTab } from "./supabase";
 
 const SignInBody = z.object({ email: contactEmailInputSchema, next: z.string().max(512).optional() });
 const MAX_BODY_BYTES = 2048, BODY_DEADLINE_MS = 10_000, LINK_TYPES = new Set(["email", "magiclink"]);
@@ -78,6 +78,8 @@ export async function signOut(req: Request, setup: LiveSetup | null): Promise<Re
   const lookup = await lookupSession(auth);
   let revoked = lookup.status === "signed_out";
   if (lookup.status === "signed_in") {
+    const other = refuseOtherTab(req, auth, lookup.session.access_token);
+    if (other) return other;
     const rollback = auth.checkpoint();
     const { error } = await auth.client.auth.signOut({ scope: "local" });
     revoked = !error;

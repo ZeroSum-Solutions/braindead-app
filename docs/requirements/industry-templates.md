@@ -1,8 +1,8 @@
 # Industry templates
 
-Status: contract, revision 6 (2026-12-24, ZSB-26). Revision 5 adds the `general` template and the facts an
+Status: contract, revision 7 (2026-12-24, ZSB-26). Revision 5 adds the `general` template and the facts an
 owner confirms with it (IT-12), under the plan `docs/plans/2026-12-23-cloud-run.md`; Go live
-(IT-13) is still owed. Revision 6 applies the outside review of the phone screen (IT-7). Approved by delegation: the owner asked for an autonomous
+(IT-13) is still owed. Revisions 6 and 7 apply the outside review of the phone screen (IT-7). Approved by delegation: the owner asked for an autonomous
 overnight build "suitable for all of the 4 starting industries" (2026-11-07) after naming them on
 2026-11-06; the owner confirms or revises this file on review. Code follows this file; a change to a
 numbered rule needs a new revision first. Revision 2 applies the spec review by GPT-6.1 Sol and
@@ -195,11 +195,11 @@ data), and any vertical integration beyond the connections catalog (`connections
   the two differ, and waits for a new confirm (the Settings form drops the draft instead, BP-7).
   While the dashboard cannot read every saved fact (`factsUnavailable`), the form does not open. If the facts
   were saved again while it was open and cannot all be read, it cannot be confirmed. So it replaces nothing
-  the owner has not seen. Before each apply of any template, and before it asks again after a lost answer,
-  the dashboard checks that the company on screen is still the one signed in: another tab can have signed in
-  to another company. Then this tab drops what it holds, says so, and does nothing until it is reloaded.
-  After a lost answer the `general`
-  form says that it does not know whether the business was set up, until an answer comes.
+  the owner has not seen. Another tab can sign in to another company at any time. Then the dashboard's
+  server refuses every request of this tab, also the second ask after a lost answer, so no setup lands in the
+  other company. The tab drops what it holds and says so (`apps/dashboard/README.md`, "Session").
+  After a lost answer the `general` form says that it does not know whether the business was set up, until
+  an answer comes.
 
 - **IT-8 Recommended connections.** After apply, the connections screen lists the template's
   recommended connections first, in template order, with a "Recommended for <label>" line. A
@@ -354,6 +354,9 @@ data), and any vertical integration beyond the connections catalog (`connections
 - Browser coverage is the demo Playwright run per template; the live path is covered at API level.
 
 ## Changes
+
+Revision 7: the check of the signed-in company holds for every request of every screen, in the dashboard's
+server, instead of only before an apply (IT-7).
 
 Revision 6 (outside review of the phone screen): no form on facts that could not be read, a check of the
 signed-in company before each apply, and a sentence about a live booking page (IT-7).

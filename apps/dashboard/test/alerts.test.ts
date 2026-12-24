@@ -154,7 +154,7 @@ describe("the link of an alert", () => {
   it("is kept through sign-in", () => {
     vi.stubGlobal("window", { location: { search: `?approval=${uid(2)}` } });
     const gate = renderScreen(h(SessionContext.Provider, { value: { session: { status: "signed_out", reason: "expired" }, signOut: () => undefined,
-      retry: () => undefined, setBusinessName: () => undefined, checkCompany: async () => undefined } }, h(SessionGate, null, null)), { live: true });
+      retry: () => undefined, setBusinessName: () => undefined } }, h(SessionGate, null, null)), { live: true });
     expect(gate).toContain(`href="/sign-in?next=%2Fapprovals%3Fapproval%3D${uid(2)}"`);
     vi.unstubAllGlobals();
     const query = `?approval=${uid(2)}`, href = signInHref("/approvals", query);

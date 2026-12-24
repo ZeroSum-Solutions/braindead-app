@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { proxyApiRequest } from "../src/lib/server/api-proxy";
 import {
@@ -101,6 +102,17 @@ describe("sign-in link, sign-out, rate limits, settings, and body limits", () =>
       .toEqual([204, "", null, expect.stringMatching(/\bno-store\b/)]);
     expect([warn.mock.calls.length, /Supabase rate-limited/.test(String(warn.mock.calls[0]?.[0]))]).toEqual([1, true]);
     expect([/example\.com/.test(JSON.stringify(warn.mock.calls)), store.calls.length]).toEqual([false, 2]);
+  });
+
+  it("does not end the session of someone who signed in through another tab", async () => {
+    const h = createLiveHarness(), jar = await signInThroughLink(h), before = jar.header();
+    const from = (openedFor: string) => signOut(outReq(jar.header(), { "X-ZS-Opened-For": openedFor }), h.setup);
+    for (const other of [`${randomUUID()}/${h.owner.id}`, `${h.tenantId}/${randomUUID()}`]) {
+      const res = await from(other);
+      expect([res.status, (await res.json()).error.details, jar.apply(res).header()]).toEqual([401, { reason: "other_sign_in" }, before]);
+    }
+    expect((await contacts(h, before)).status).toBe(200);
+    expect([(await from(`${h.tenantId}/${h.owner.id}`)).status, h.store.sessions.size]).toEqual([204, 0]);
   });
 
   it("handles sign-out isolation, replay rejection, outage retry, and retired/connect cookies", async () => {

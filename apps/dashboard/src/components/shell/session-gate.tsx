@@ -20,12 +20,6 @@ const COPY: Record<SignedOutReason, { title: string; body: string; action: strin
     body: "You are signed in, but not as a member of this business. Ask an owner to invite this email, or sign in with another one.",
     action: "Sign in with another email",
   },
-  other_company: {
-    title: "Another company is signed in",
-    body: "You signed in to another company in another tab, so this tab stopped. Reload it to go on with the company that is signed in now. " +
-      "If you had started a setup here, sign in to that company again and open Setup to see if it went through.",
-    action: "Reload the page",
-  },
 };
 
 const GateScreen = ({ id, testId, title, children }: { id: string; testId: string; title: string; children: ReactNode }) => (
@@ -49,8 +43,9 @@ export function SessionGate({ children }: { children: ReactNode }) {
     ) : <ErrorNote error={null} message="We could not check who is signed in. Try again in a moment." retry={retry} />;
   }
   if (session.status === "signing_out") return <SigningOut failed={session.failed} />;
+  if (session.status === "switched") return <SwitchedTab {...session} />;
   const copy = COPY[session.reason];
-  const href = session.reason === "other_company" ? pathname : mode === "live" ? signInHref(pathname ?? "/", window.location.search) : "/";
+  const href = mode === "live" ? signInHref(pathname ?? "/", window.location.search) : "/";
   return (
     <GateScreen id="signed-out-title" testId="signed-out" title={copy.title}>
       <p className="mt-2 text-sm text-muted">{copy.body}</p>
@@ -58,6 +53,17 @@ export function SessionGate({ children }: { children: ReactNode }) {
     </GateScreen>
   );
 }
+
+/** The link loads the page anew, so nothing of the earlier session is left, not even an address with its record IDs. */
+export const SwitchedTab = ({ businessName, email }: { businessName?: string; email?: string }) => (
+  <GateScreen id="switched-title" testId="switched" title="This tab has stopped">
+    <p role="alert" className="mt-2 text-sm wrap-anywhere text-muted">
+      {`Another tab signed in${businessName ? ` to ${businessName}` : ""}${email ? ` as ${email}` : ""}. Nothing from the earlier session is kept here.`}
+    </p>
+    <p className="mt-2 text-sm text-muted">If you had just saved something here, sign in as before and check that it went through.</p>
+    <a href="/" className={cn(buttonVariants(), "mt-6")}>Continue with the new sign-in</a>
+  </GateScreen>
+);
 
 function SigningOut({ failed }: { failed: boolean }) {
   const [{ signOut }, pending] = [useSession(), !failed];
