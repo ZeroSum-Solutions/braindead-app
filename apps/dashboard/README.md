@@ -244,7 +244,8 @@ keeps that deal's move off until a read succeeds.
 
 The API filters in SQL, so no list depends on how many older rows exist. The calendar
 asks for one day or week (`from`/`to`, plus the booking that started before and still
-runs), and home asks for the next four. The customer list reads 50 at a time, sorted by
+runs), and home asks for the next four. When only the open times fail, Day and Week both
+say so and keep the bookings. The customer list reads 50 at a time, sorted by
 name, with "Show more customers"; search goes to the API after a 250 ms pause. A customer
 page reads `/v1/crm/contacts/:id` and that customer's deals (`contactId`); the board reads
 one pipeline's deals and only their customers' names (`ids`). Reads keep the last result

@@ -1,6 +1,6 @@
 // Browser task steps under the one budget per company (browser-tasks.md BT-9, agents.md G-22).
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { TenantDenied, companyDailyBudgetMicros, type AgentKind } from "@zs/contracts";
+import { Conflict, TenantDenied, companyDailyBudgetMicros, type AgentKind } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { FAKE_MODEL_ID, FAKE_MODEL_PRICES, ModelBillOverrun, browserConfig, createSession, setPlanGrant } from "../src/index.js";
 import { companySpent, lockCompanyBudget, reserveModelCall } from "../src/agents/cost.js";
@@ -33,16 +33,15 @@ afterAll(() => env?.close());
 
 describe("one ceiling for agents and browser steps (BT-9, G-22)", () => {
   it("lets concurrent steps and agent calls reserve only what fits together", async () => {
-    const w = await env.world();
+    const w = await env.world({ maxRunsPerDay: 100 }), leases: Awaited<ReturnType<typeof started>>["lease"][] = [];
     await spend(w.tenantId, BUDGET - 5 * RESERVE);
-    const { lease } = await started(w), other = await started(w);
-    // Two steps come first, so a refused step meets a run that still works and does not close it.
+    while (leases.length < 9) leases.push((await started(w)).lease);
     const stepLimits = { maxRequestBytes: SMALL_STEP.stepMaxRequestBytes, maxOutputTokens: SMALL_STEP.stepMaxOutputTokens };
-    expect([await w.runner.control(lease), await w.runner.control(other.lease)]).toEqual([{ stop: null, stepLimits }, { stop: null, stepLimits }]);
+    expect(await w.runner.control(leases[8]!)).toEqual({ stop: null, step: 1, stepLimits });
     const got = await Promise.all(Array.from({ length: 16 }, async (_, i) => i % 2
       ? (await inTenant(w.tenantId)((tx) => reserveIn(tx, w.tenantId, RESERVE, KINDS[(i >> 1) % 3]))).status
-      : (await w.runner.control(i % 4 ? lease : other.lease)).stop ?? "reserved"));
-    expect([got.filter((s) => s === "reserved").length, got.filter((s) => s === "company_budget").length]).toEqual([3, 13]);
+      : (await w.runner.control(leases[i / 2]!)).stop ?? "reserved"));
+    expect([got.filter((s) => s === "reserved").length, got.filter((s) => s === "company_budget").length]).toEqual([4, 12]);
     expect(await total(w.tenantId)).toBe(BUDGET);
   });
 
@@ -70,15 +69,79 @@ describe("one ceiling for agents and browser steps (BT-9, G-22)", () => {
     const seen = async () => { spent.push(await total(w.tenantId)); };
     await w.runner.control(lease); await seen();
     await w.runner.appendEvent(lease, w.step); await seen();
-    await w.runner.control(lease); await w.runner.control(lease); await seen();
+    await w.runner.control(lease); await seen();
     await w.runner.appendEvent(lease, { action: "open" }); await seen();
-    await w.runner.appendEvent(lease, { action: "stop" }); await w.runner.appendEvent(lease, { action: "stop" }); await seen();
+    await w.runner.control(lease); await w.runner.appendEvent(lease, { action: "stop" }); await seen();
     await w.runner.control(lease); await w.runner.finish(lease, { outcome: "read_done" }); await seen();
-    expect(spent).toEqual([RESERVE, CALL_COST, CALL_COST + 2 * RESERVE, CALL_COST + 2 * RESERVE, CALL_COST + 2 * RESERVE, CALL_COST + 3 * RESERVE]);
+    expect(spent).toEqual([RESERVE, CALL_COST, CALL_COST + RESERVE, CALL_COST + RESERVE, CALL_COST + 2 * RESERVE, CALL_COST + 3 * RESERVE]);
     await match(w.run(id), { status: "completed", costMicros: CALL_COST + 3 * RESERVE, steps: 2 });
     const lost = await started(w); await w.runner.control(lost.lease);
     env.clk.add(env.config.leaseMs + 1); await w.claim();
     expect([await total(w.tenantId), env.overruns]).toEqual([CALL_COST + 4 * RESERVE, []]);
+  });
+
+  it("keeps one step open, charges a report that is sent twice once, and stops a run that skips an admission", async () => {
+    const w = await env.world({ maxRunsPerDay: 100 }), { lease, id } = await started(w), report = () => w.runner.appendEvent(lease, w.step);
+    await w.runner.control(lease);
+    await expectErr(w.runner.control(lease), "Conflict", "step_open");
+    expect(await total(w.tenantId)).toBe(RESERVE);
+    expect(await Promise.all([report(), report()])).toEqual([{ seq: 1, stop: null }, { seq: 1, stop: null }]);
+    await w.runner.control(lease); expect(await report()).toEqual({ seq: 2, stop: null }); // The same page again is a step of its own.
+    await match(w.run(id), { status: "running", steps: 2, costMicros: 2 * CALL_COST });
+    expect([await total(w.tenantId), env.overruns]).toEqual([2 * CALL_COST, []]);
+    expect(await w.runner.appendEvent(lease, { ...w.step, usage: usage(200) })).toEqual({ seq: 3, stop: "runner_error" });
+    await match(w.run(id), { status: "stopped", stopReason: "runner_error", steps: 2, costMicros: 2 * CALL_COST + 150 });
+    expect([await total(w.tenantId), env.overruns]).toEqual([2 * CALL_COST + 150, [
+      { tenantId: w.tenantId, runId: id, error: expect.objectContaining({ reservedMicros: 0, billedMicros: 150 }) }]]);
+    await match(w.wallet(), { reserved: 0, balance: 100_000 - 2 * STEP_PRICE });
+    // One difference is enough: only the same report is a repeat.
+    for (const other of ["action", "url", "screenshotRef", "usage"] as const) {
+      const { lease: l } = await started(w), { id: screenshotRef } = await w.runner.putArtifact(l,
+        { kind: "screenshot", name: "a.png", bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]) });
+      const changed = { action: "click_link", url: `${w.site.origin}/invoices/2`, screenshotRef,
+        usage: { ...w.step.usage, outputTokens: w.step.usage.outputTokens + 1 } };
+      await w.runner.control(l); await w.runner.appendEvent(l, w.step);
+      expect([other, await w.runner.appendEvent(l, { ...w.step, [other]: changed[other] })]).toEqual([other, { seq: 2, stop: "runner_error" }]);
+    }
+    const first = await started(w); // A run may not begin with a report either.
+    expect((await w.runner.appendEvent(first.lease, { action: "open" })).stop).toBe("runner_error");
+    await match(w.run(first.id), { status: "stopped", steps: 0, costMicros: 0 });
+  });
+
+  it("settles a step only with its own report, however late a copy of another one comes", async () => {
+    const w = await env.world(), { lease, id } = await started(w), report = (step: number, outputTokens: number) =>
+      w.runner.appendEvent(lease, { ...w.step, step, usage: usage(outputTokens) }); // 0.75 micros a token.
+    await w.runner.control(lease); await report(1, 200); // 150, more than the 100 it reserved.
+    expect(await w.runner.control(lease)).toMatchObject({ stop: null, step: 2 });
+    expect(await report(1, 200)).toEqual({ seq: 1, stop: null });
+    expect(await total(w.tenantId)).toBe(150 + RESERVE); // Step 2 still holds its reservation.
+    expect(await report(2, 120)).toEqual({ seq: 2, stop: null });
+    expect(await report(1, 200)).toEqual({ seq: 1, stop: null });
+    await match(w.run(id), { status: "running", steps: 2, costMicros: 150 + 90 });
+    // The same once the lease ended: only the open step's own bill is a late one.
+    await w.runner.control(lease); env.clk.add(env.config.leaseMs + 1);
+    for (const tokens of [200, 400]) await expect(report(1, tokens)).rejects.toBeInstanceOf(TenantDenied);
+    expect([await total(w.tenantId), env.overruns.length]).toEqual([150 + 90 + RESERVE, 1]);
+    await expect(report(3, 400)).rejects.toBeInstanceOf(TenantDenied);
+    expect([await total(w.tenantId), env.overruns.length]).toEqual([150 + 90 + 300, 2]);
+    // A step that nobody admitted counts beside the open one.
+    const v = await env.world(), other = await started(v); await v.runner.control(other.lease);
+    expect((await v.runner.appendEvent(other.lease, { action: "open", step: 7, usage: usage(200) })).stop).toBe("runner_error");
+    await match(v.run(other.id), { status: "stopped", stopReason: "runner_error", steps: 0, costMicros: RESERVE + 150 });
+    expect([await total(v.tenantId), env.overruns.length, env.overruns[2]!.error.reservedMicros]).toEqual([RESERVE + 150, 3, 0]);
+    // The open step's own bill still comes after it, and once, whatever a second copy says and the model costs by then.
+    const priced = (f: number) => v.runnerWith(browserConfig({ stepPrice: STEP_PRICE, allowLoopback: true, ...SMALL_STEP, modelPrices: {
+      [FAKE_MODEL_ID]: { inputMicrosPerMillionTokens: 350_000 * f, outputMicrosPerMillionTokens: 750_000 * f } } }));
+    for (const [tokens, runner] of [[500, priced(2)], [1_000, v.runner], [2_000, v.runner], [2_000, priced(0.75)]] as const) {
+      await expect(runner.appendEvent(other.lease, { action: "open", usage: usage(tokens) })).rejects.toBeInstanceOf(TenantDenied);
+      expect([await total(v.tenantId), env.overruns.length]).toEqual([750 + 150, 4]);
+    }
+    // Any number counts, and a stronger reason stays.
+    for (const [step, reason] of [[3_000_000_000, "runner_error"], [-1, "killed"]] as const) {
+      const odd = await started(v); await v.runner.control(odd.lease); if (reason === "killed") await v.o.kill({}, uid());
+      expect(await v.runner.appendEvent(odd.lease, { action: "open", step, usage: usage(200) })).toEqual({ seq: 2, stop: reason });
+      await match(v.run(odd.id), { stopReason: reason, costMicros: RESERVE + 150 });
+    }
   });
 
   it("misses no step that settles while an agent adds up the spend, and forgets it after 24 hours", async () => {
@@ -131,10 +194,10 @@ describe("one ceiling for agents and browser steps (BT-9, G-22)", () => {
     // A release with other limits: the step in flight keeps the amount it reserved, in time or late.
     const next = w.runnerWith(browserConfig({ stepPrice: STEP_PRICE, modelPrices: FAKE_MODEL_PRICES, allowLoopback: true,
       stepMaxRequestBytes: 32_000, stepMaxOutputTokens: 300 }));
-    const live = await started(w); await w.runner.control(live.lease); await w.runner.control(live.lease);
+    const live = await started(w); await w.runner.control(live.lease);
     await next.appendEvent(live.lease, { action: "open" });
-    expect(await total(w.tenantId)).toBe(750 + 2 * RESERVE);
-    await next.finish(live.lease, { outcome: "read_done" });
+    expect(await total(w.tenantId)).toBe(750 + RESERVE);
+    await w.runner.control(live.lease); await next.finish(live.lease, { outcome: "read_done" });
     await expect(next.appendEvent(live.lease, { action: "open", usage: usage(1_000) })).rejects.toBeInstanceOf(TenantDenied);
     expect([await total(w.tenantId), env.overruns.length]).toEqual([750 + RESERVE + 750, 2]);
   });
@@ -168,7 +231,7 @@ describe("one ceiling for agents and browser steps (BT-9, G-22)", () => {
     await match(w.o.getStatus(), { blockedBy: "cost_cap" });
     await expectErr(w.o.requestRun({ targetId: w.targetId, month: "2026-09" }, id), "Conflict", "cost_cap");
     const day = await env.world({ maxCostMicrosPerDay: 2 * RESERVE - 1 }), { lease } = await started(day);
-    await day.runner.control(lease); await spend(day.tenantId, BUDGET);
+    await day.runner.control(lease); await day.runner.appendEvent(lease, { action: "open" }); await spend(day.tenantId, BUDGET);
     expect(await day.runner.control(lease)).toEqual({ stop: "cost_cap" });
   });
 
@@ -192,11 +255,13 @@ describe("one ceiling for agents and browser steps (BT-9, G-22)", () => {
 
   it("does not deadlock with claims, events, closes, grants and agent calls", async () => {
     const w = await env.world({ maxRunsPerDay: 100 }), errors: unknown[] = [];
-    const quiet = (p: Promise<unknown>) => p.catch((e) => { if (!(e instanceof TenantDenied)) errors.push(e); });
+    const quiet = (p: Promise<unknown>) => p.catch((e) => { if (!(e instanceof TenantDenied || e instanceof Conflict)) errors.push(e); });
     const leases = [(await started(w)).lease, (await started(w)).lease, (await started(w)).lease];
     for (let round = 0; round < 8; round += 1) {
       await w.requestRun();
-      await Promise.all(leases.flatMap((l) => [quiet(w.runner.control(l)), quiet(w.runner.appendEvent(l, w.step)), quiet(w.runner.control(l))])
+      await Promise.all(leases.flatMap((l) => [
+        quiet(w.runner.control(l).then(() => w.runner.appendEvent(l, w.step)).then(() => w.runner.control(l))), quiet(w.runner.control(l)),
+        ...(round ? [quiet(w.runner.appendEvent(l, w.step))] : [])]) // From round 1 on the old lease is over, so this one is late.
         .concat([quiet(w.runner.claim()), quiet(w.runner.closeStalledRuns()), quiet(w.o.getStatus()),
           ...KINDS.map((k) => quiet(inTenant(w.tenantId)((tx) => reserveIn(tx, w.tenantId, 10, k)))),
           quiet(env.service((tx) => setPlanGrant(tx, { tenantId: w.tenantId, plan: round % 2 ? "pro" : "studio", until: null,

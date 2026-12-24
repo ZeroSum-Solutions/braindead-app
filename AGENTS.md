@@ -52,13 +52,19 @@ Layout (pnpm workspaces are `packages/*` and `apps/*`):
 ## Work tracking (Plane, project ZSB)
 - Work for this repo is tracked in the Plane project "ZS Business" (key `ZSB`). Plans and
   research live there as work items and Pages; code lives here.
-- Put the work item key (`ZSB-<n>`) in the branch name or the PR title. The `plane-link`
-  workflow then adds the PR to the work item, moves it to In Progress when the PR opens and to
-  Done when it merges. It is best effort and never fails a PR. If the PR completes only part of the
-  item, write the key in the PR body instead: that links it and leaves its state alone.
+- Put the work item key (`ZSB-<n>`) in the branch name or the PR title. When the PR merges into
+  `main`, the `plane-link` workflow adds the PR to the work item and moves it to Done. It is best
+  effort: when Plane or GitHub fails, its run shows a warning and `main` stays green; run it again
+  later, because a second run adds nothing twice. If the PR completes only part of the item, write
+  the key in the PR body instead: that links it and leaves its state alone.
+- Nothing reaches Plane before the merge. Opening, editing or closing a PR adds no link or comment,
+  and no longer moves the work item to In Progress: move it by hand in Plane.
 - The tracker address and API key are secrets of the `plane` environment (`PLANE_URL`,
-  `PLANE_API_KEY`), which only `main` may use. Never write them in this public repo, and keep
-  the workflow on `pull_request_target` with no checkout.
+  `PLANE_API_KEY`), which only `main` may use. Never write or print them in this public repo.
+- Keep `plane-link` on `push` to `main`, with no checkout. GitHub blocks `pull_request_target` in
+  public repositories by default: do not go back to it and do not lift that block. PR titles, branch
+  names, PR bodies and commit messages are untrusted text: the workflow reads them only as data,
+  never in a shell command, a `${{ }}` expression or the log.
 
 ## Cloud sessions (Claude Code on the web / desktop cloud)
 - `scripts/cloud-setup.sh` runs at session start (`.claude/settings.json`). It installs Node 24,

@@ -1,6 +1,6 @@
 // Seat principals and their task steps (agents.md G-23..G-27).
 import * as C from "@zs/contracts";
-import { seatActorId } from "../agents/tasks.js";
+import { seatActorId } from "../agents/principals.js";
 import { directCommand, parseInput, toJson } from "./dispatch-util.js";
 import { derivedId } from "./ids.js";
 import { directDispatch, type Authorize, type EdgeDependencies } from "./session.js";

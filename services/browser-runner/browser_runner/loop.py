@@ -9,8 +9,15 @@ from .redact import Redactor
 
 MAX_BACKOFF_SECONDS = 300.0
 
+@dataclass(frozen=True)
+class Admission:
+    """BT-9: one step with at most one model request, inside the limits the server reserved for it."""
+    stop: str | None
+    max_request_bytes: int = 0
+    max_output_tokens: int = 0
+
 class Hooks(Protocol):
-    def before_step(self) -> str | None: ...
+    def before_step(self) -> Admission: ...
     def record_step(self, event: dict[str, Any]) -> dict[str, Any]: ...
     def save_artifact(self, kind: str, name: str, data: bytes) -> dict[str, Any]: ...
 
@@ -27,10 +34,17 @@ class BrowserExecutor(Protocol):
 class _ClientHooks:
     def __init__(self, client: JobClient, run_id: str, lease: str, redactor: Redactor):
         self._client, self._run_id, self._lease, self._redact = client, run_id, lease, redactor
-    def before_step(self) -> str | None:
-        return self._client.control(self._run_id, self._lease).get("stop")
+        self._step = 0
+    def before_step(self) -> Admission:
+        answer = self._client.control(self._run_id, self._lease)
+        if answer["stop"] is not None:
+            return Admission(answer["stop"])
+        limits = answer["stepLimits"]  # Without limits no request may be sent, so a missing field is an error.
+        self._step = answer["step"]
+        return Admission(None, limits["maxRequestBytes"], limits["maxOutputTokens"])
     def record_step(self, event: dict[str, Any]) -> dict[str, Any]:
-        return self._client.event(self._run_id, self._lease, self._redact.event(event))
+        """Reports the step that `before_step` admitted last."""
+        return self._client.event(self._run_id, self._lease, {**self._redact.event(event), "step": self._step})
     def save_artifact(self, kind: str, name: str, data: bytes) -> dict[str, Any]:
         return self._client.artifact(self._run_id, self._lease, kind, self._redact.text(name), data)
 

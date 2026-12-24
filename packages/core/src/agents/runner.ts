@@ -96,6 +96,7 @@ export async function runFollowUps(
         return "cost_cap";
       }
       if (res.status === "company_budget") return "company_budget";
+      if (res.status === "agents_stopped") return "tenant_killed";
       if (res.status === "exists") throw new Error("A model call for this inquiry is already out");
       const call = await executeReservedCall({
         read, tenantId, runId, prices, model: deps.model.model, reserved: res, warn, now, timeoutMs,

@@ -131,16 +131,18 @@ describe("one ceiling for every kind (G-22)", () => {
     expect([(await reserve(w.a, REM, 101)).status, (await reserve(w.a, REV, 1)).status]).toEqual(["cost_cap", "company_budget"]);
   });
 
-  it("takes its locks in one order: plan, budget, settings row, run row", async () => {
+  it("takes its locks in one order: plan, budget, tenant stop, settings row, run row", async () => {
     const runId = uid(), settings = "SELECT 1 AS free FROM agent_settings WHERE tenant_id=$1 AND agent_kind='inquiry_followup' FOR UPDATE";
     await w.exec("INSERT INTO agent_runs (tenant_id,id,started_at,max_decisions) VALUES ($1,$2,$3,1)", [w.a, runId, w.clk.clock.now()]);
     const free = {
       budget: ["SELECT nullif(pg_try_advisory_xact_lock(hashtextextended('model-budget:' || $1::uuid::text, 0)), false)::int AS free", [w.a]],
+      stop: ["SELECT nullif(pg_try_advisory_xact_lock(hashtextextended('agent-tenant-stop:' || $1::uuid::text, 0)), false)::int AS free", [w.a]],
       settings: [`${settings} NOWAIT`, [w.a]],
       run: ["SELECT 1 AS free FROM agent_runs WHERE tenant_id=$1 AND id=$2 FOR UPDATE NOWAIT", [w.a, runId]],
     } as const;
     for (const [sql, params, later] of [
-      [LOCK, ["plan", w.a], ["budget", "settings", "run"]], [LOCK, ["model-budget", w.a], ["settings", "run"]], [settings, [w.a], ["run"]],
+      [LOCK, ["plan", w.a], ["budget", "stop", "settings", "run"]], [LOCK, ["model-budget", w.a], ["stop", "settings", "run"]],
+      [LOCK, ["agent-tenant-stop", w.a], ["settings", "run"]], [settings, [w.a], ["run"]],
     ] as const) {
       const lock = await holdLock(w.service, sql, [...params]), subjectId = uid();
       const waiting = w.database.db.tenant(w.a, (tx) => reserveModelCall(tx, w.a, { callKeyBase: `test:order:${subjectId}`, runId,
@@ -153,12 +155,11 @@ describe("one ceiling for every kind (G-22)", () => {
     }
   });
 
-  it("takes the budget lock before a suggestion writes its settings row", async () => {
-    const lock = await holdLock(w.service, LOCK, ["model-budget", w.a]), pending = suggest(REM);
+  it.each(["model-budget", "agent-tenant-stop"])("takes the %s lock before a suggestion writes its settings row", async (name) => {
+    const lock = await holdLock(w.service, LOCK, [name, w.a]), pending = suggest(REM);
     try {
       await waitForLock(w.database.pool, lock.pid);
-      // The kill inserts the same settings row; it would wait here if the suggestion had already written it.
-      await match(w.o().killAgentKind(REM, {}, uid()), { result: { killed: { by: w.owner } } });
+      await kindCap(w.a, REM, 1_000_000); // The same settings row: this would wait here if the suggestion had already written it.
     } finally { lock.release(); }
     await lock.done; await match(pending, { agentKind: REM });
     await w.exec("DELETE FROM agent_settings WHERE tenant_id=$1 AND agent_kind <> $2", [w.a, FU]);
@@ -208,6 +209,16 @@ describe("runs, suggestions and status at the ceiling (G-22)", () => {
     // Its key is spent for good, so a retry is told that and not to try again later.
     await spend(w.a, BUDGET); await expectErr(suggest(REM, asked, key), "Conflict", "suggestion_used");
     expect(asked).toHaveLength(1);
+  });
+
+  it("asks for no suggestion while the company's agents are stopped (G-28)", async () => {
+    const asked: unknown[] = [], key = uid(), before = await callCount();
+    await match(suggest(REM, asked, key), { agentKind: REM });
+    const { revision } = (await w.o().stopAgents({}, uid())).result;
+    await expectErr(suggest(REM, asked), "Conflict", "agents_stopped"); await expectErr(suggest(REM, asked, key), "Conflict", "suggestion_used");
+    expect((await reserve(w.a, REV, 1)).status).toBe("agents_stopped"); expect((await reserve(w.b, REV, 1)).status).toBe("reserved");
+    expect([asked.length, await callCount()]).toEqual([1, before + 1]);
+    await w.o().resumeAgents({ expectedRevision: revision }, uid()); await match(suggest(REM, asked), { agentKind: REM });
   });
 
   it("keeps the worst case when the usage is unknown, and records a bill above it in full", async () => {

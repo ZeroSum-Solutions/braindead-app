@@ -26,4 +26,5 @@ class Redactor:
 
     def event(self, event: dict[str, Any]) -> dict[str, Any]:
         url = event.get("url")
-        return {**event, "url": self.text(url)} if isinstance(url, str) else event
+        # The server refuses a longer address, and with it the step's bill.
+        return {**event, "url": self.text(url)[:2000]} if isinstance(url, str) else event

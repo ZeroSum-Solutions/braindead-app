@@ -5,6 +5,7 @@ import {
   type JsonValue, type MessageSendRequested, type ReplyRecord, type ReplyStatus,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
+import { requireReplyRunning } from "../agents/stop.js";
 import { pgErrCode, qFirst } from "../common.js";
 import { actionHandler, createTarget, idInUse, ownedTarget, rowOwned } from "../crm/rows.js";
 import { channelDestination } from "../delivery/policy.js";
@@ -85,6 +86,7 @@ export const draftReplyHandler = actionHandler(createTarget("inbox_replies", "in
     return replyResult(tx, t, p.replyId);
   });
 export const sendReplyHandler = draftActionHandler(sendReplyCommandSchema, async ({ tx, t, actorId, now, payload: p, draft }) => {
+  await requireReplyRunning(tx, t, p.replyId);
   // A-16 / D-6: verify current email still matches the approved destination.
   const destination = await currentEmail(tx, t, draft.contact_id);
   assertOrderReplyAddress(await orderReplyLock(tx, t, p.replyId), destination);

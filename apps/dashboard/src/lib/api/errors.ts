@@ -78,6 +78,7 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   store_needs_reconnect: "Your store needs to be connected again before we can look up orders.",
   order_access_denied: "Your store does not let us check who placed an order.",
   approved_by_other: "Another owner already approved this reply. They finish sending it, or revoke their approval first.",
+  agents_stopped: "Your agents are stopped, so nothing was sent. Try again after an owner resumes them.",
   stale_release: "Another version went live since you opened this page.",
   intake_not_in_review: "This price list is no longer waiting for review.",
   intake_changed: "The proposed changes were updated. Review them again.",

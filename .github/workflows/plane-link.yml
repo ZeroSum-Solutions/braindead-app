@@ -1,53 +1,48 @@
 name: plane-link
 
-# Links a pull request to its Plane work items. Put a ZSB-<n> key in the branch name or the PR
-# title: the work item gets the PR as a link and a comment, moves to In Progress while the PR
-# is open and to Done when it merges into the default branch. A key named only in the PR body
-# ("tracked as ZSB-13") gets the link and the comment, never a state change (ZSB-24).
-# Best effort: it never fails a PR. scripts/plane_link_test.py runs this script against a fake
-# Plane (CI job plane-link-script).
+# Links a merged pull request to its Plane work items. Put a ZSB-<n> key in the branch name or the
+# PR title: when the PR merges into main, the work item gets the PR as a link and a comment and
+# moves to Done. A key named only in the PR body ("tracked as ZSB-13") gets the link and the
+# comment, never a state change (ZSB-24). Nothing happens before the merge: opening, editing or
+# closing a PR no longer links it, and no work item moves to In Progress by itself.
+# Best effort: when Plane or GitHub fails, the run shows a warning and main stays green. Re-run it
+# later: a second run adds nothing twice. A merge whose commit message says [skip ci] starts no
+# run. scripts/plane_link_test.py runs this script against a fake GitHub and a fake Plane (CI job
+# plane-link-script).
 #
-# Security. The trigger is pull_request_target, so the workflow file always comes from the
-# default branch: a pull request cannot change what runs with the secrets. The job checks out
-# no code and reads the PR title, branch and body only as data through env. The secrets
-# PLANE_URL and PLANE_API_KEY live in the "plane" environment, which only the default branch
-# may use, so a workflow pushed on another branch cannot read them. Forks are skipped.
-# There is no concurrency group on purpose: GitHub drops queued runs in a group, and a
-# dropped "closed" event would leave a work item open.
+# Security. The trigger is a push to main, which takes changes only through a pull request, so an
+# unmerged pull request cannot change what runs with the secrets. Do not go back to
+# pull_request_target: GitHub has blocked it in public repositories by default since 2026-12-02,
+# and every run then failed at start. The job checks out no code and uses no action. The script
+# asks GitHub which pull request the pushed commit merged; the PR title, branch and body stay data
+# inside Python and never reach a shell, a workflow expression or the log. The secrets PLANE_URL
+# and PLANE_API_KEY live in the "plane" environment, which only main may use, so a workflow pushed
+# on another branch cannot read them. Forks are skipped.
+# There is no concurrency group on purpose: GitHub drops queued runs in a group, and a dropped
+# run would leave a work item open.
 
 on:
-  pull_request_target:
-    types: [opened, reopened, ready_for_review, edited, closed]
+  push:
+    branches: [main]
 
-permissions: {}
+permissions:
+  pull-requests: read
 
 jobs:
   link:
     name: link work items
-    if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 10
     environment: plane
     steps:
       - name: Link ZSB keys to Plane
         env:
           PLANE_URL: ${{ secrets.PLANE_URL }}
           PLANE_API_KEY: ${{ secrets.PLANE_API_KEY }}
-          PR_ACTION: ${{ github.event.action }}
-          PR_MERGED: ${{ github.event.pull_request.merged }}
-          PR_STATE: ${{ github.event.pull_request.state }}
-          PR_BASE: ${{ github.event.pull_request.base.ref }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
-          PR_BODY: ${{ github.event.pull_request.body }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PLANE_LINK_PY'
-          import html, json, os, re, sys, urllib.error, urllib.parse, urllib.request
+          import html, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 
           base = os.environ.get("PLANE_URL", "").rstrip("/")
           key = os.environ.get("PLANE_API_KEY", "")
@@ -57,18 +52,55 @@ jobs:
 
           WS, PREFIX, MAX_KEYS, MAX_PAGES = "zerosum", "ZSB", 5, 20
           env = os.environ
-          action, merged, is_open = env["PR_ACTION"], env["PR_MERGED"] == "true", env["PR_STATE"] == "open"
-          pr_url, pr_number, pr_title = env["PR_URL"], env["PR_NUMBER"], env["PR_TITLE"]
-          to_default = env["PR_BASE"] == env["DEFAULT_BRANCH"]
+          repo, sha, branch = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"], env["GITHUB_REF_NAME"]
+
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):  # never re-send a credential to another origin
+                  return None
+
+
+          opener = urllib.request.build_opener(NoRedirect)
+
+
+          def merged_pull():
+              """The pull request that this commit merged into this branch, or None."""
+              req = urllib.request.Request(
+                  "%s/repos/%s/commits/%s/pulls?per_page=100" % (env["GITHUB_API_URL"], repo, sha),
+                  headers={"Authorization": "Bearer " + env["GITHUB_TOKEN"], "Accept": "application/vnd.github+json"})
+              with opener.open(req, timeout=8) as r:
+                  for p in json.loads(r.read()):
+                      if p["merged_at"] and p["merge_commit_sha"] == sha and p["base"]["ref"] == branch:
+                          return p
+
+
+          pr, problem = None, ""
+          for wait in (0, 5, 15):  # GitHub can need a moment to connect a new commit with its pull request
+              time.sleep(wait)
+              try:
+                  pr, problem = merged_pull(), "GitHub names none"
+              except urllib.error.HTTPError as e:
+                  problem = "GitHub answered HTTP %s" % e.code
+              except Exception as e:
+                  problem = type(e).__name__
+              if pr:
+                  break
+          if not pr:
+              print("::warning::no merged pull request found for this commit (%s): nothing linked" % problem)
+              sys.exit(0)
+          if (pr["head"]["repo"] or {}).get("full_name") != repo:
+              print("pull request #%d comes from a fork: nothing to do" % pr["number"])
+              sys.exit(0)
+          pr_url, pr_number, pr_title = pr["html_url"], pr["number"], pr["title"]
 
           # Keys in order: branch, then title, then body, so the cap never drops the branch's own key.
           # A key must not touch a letter or digit on either side; at most 7 digits.
           pattern = re.compile(r"(?<![A-Za-z0-9])%s-0*([0-9]{1,7})(?![A-Za-z0-9])" % PREFIX, re.I)
           numbers, named = [], set()
-          for field in ("PR_BRANCH", "PR_TITLE", "PR_BODY"):
-              for n in pattern.findall(env.get(field, "")):
+          for text, moves in ((pr["head"]["ref"], True), (pr_title, True), (pr["body"] or "", False)):
+              for n in pattern.findall(text):
                   n = int(n)
-                  if field != "PR_BODY":  # only the branch and the title may move a work item
+                  if moves:  # only the branch and the title may move a work item
                       named.add(n)
                   if n not in numbers:
                       numbers.append(n)
@@ -78,14 +110,6 @@ jobs:
           if len(numbers) > MAX_KEYS:
               print("::warning::%d %s keys found; linking the first %d" % (len(numbers), PREFIX, MAX_KEYS))
               numbers = numbers[:MAX_KEYS]
-
-
-          class NoRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self, *args, **kwargs):  # never re-send the key to another origin
-                  return None
-
-
-          opener = urllib.request.build_opener(NoRedirect)
 
 
           def api(method, path, body=None):
@@ -110,15 +134,7 @@ jobs:
               return out
 
 
-          if action == "closed" and merged and to_default:
-              note, target = "Merged", "completed"
-          elif action == "closed" and merged:
-              note, target = "Merged into %s (not the default branch)" % env["PR_BASE"], None
-          elif action == "closed":
-              note, target = "Closed without merge", None
-          else:  # opened, reopened, ready_for_review, edited
-              note, target = "Linked", "started" if is_open else None
-          note = "%s: pull request #%s %s" % (note, pr_number, pr_url)
+          note = "Merged: pull request #%d %s" % (pr_number, pr_url)
           failed = 0
           for n in numbers:
               ident = "%s-%d" % (PREFIX, n)
@@ -127,34 +143,33 @@ jobs:
                   root = "projects/%s/issues/%s" % (item["project"], item["id"])
                   try:  # the link is a convenience: a refusal (for example a duplicate) must not stop the rest
                       if not any(l.get("url") == pr_url for l in rows(root + "/links/")):
-                          api("POST", root + "/links/", {"title": ("PR #%s: %s" % (pr_number, pr_title))[:250], "url": pr_url})
+                          api("POST", root + "/links/", {"title": ("PR #%d: %s" % (pr_number, pr_title))[:250], "url": pr_url})
                   except urllib.error.HTTPError as e:
                       print("::warning::%s: link not added (HTTP %s)" % (ident, e.code))
                   seen = (html.unescape(re.sub(r"<[^>]+>", "", c.get("comment_html") or "")) for c in rows(root + "/comments/"))
                   if not any(note in text for text in seen):
                       api("POST", root + "/comments/", {"comment_html": "<p>%s</p>" % html.escape(note)})
-                  if target and n not in named:
+                  if n not in named:
                       print("%s: named only in the body, state left as it is" % ident)
-                  elif target:
+                  else:
                       states = rows("projects/%s/states/" % item["project"])
-                      want = sorted((s for s in states if s["group"] == target), key=lambda s: s.get("sequence") or 0)
+                      want = sorted((s for s in states if s["group"] == "completed"), key=lambda s: s.get("sequence") or 0)
                       # Read the state again just before the move: another pull request may have finished the item.
                       group = {s["id"]: s["group"] for s in states}.get(api("GET", root + "/").get("state"))
-                      # Open: only pull an item forward (never reopen finished work). Merge: finish it.
-                      move = group in ("backlog", "unstarted") if target == "started" else group not in ("completed", "cancelled")
+                      move = group not in ("completed", "cancelled")
                       if move and not want:
                           failed += 1
-                          print("::warning::%s: the project has no state in group %s" % (ident, target))
+                          print("::warning::%s: the project has no state in group completed" % ident)
                       elif move:
                           api("PATCH", root + "/", {"state": want[0]["id"]})
                           print("%s -> %s" % (ident, want[0]["name"]))
-                  print("%s done (%s)" % (ident, note.split(":")[0].lower()))
+                  print("%s done" % ident)
               except urllib.error.HTTPError as e:
                   failed += 1
                   print("::warning::%s: Plane answered HTTP %s" % (ident, e.code))
-              except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+              except Exception as e:
                   failed += 1
                   print("::warning::%s: %s" % (ident, type(e).__name__))
-          # Best effort: a Plane outage must never block a pull request.
+          # Best effort: a Plane or GitHub outage must never turn main red.
           print("finished, %d of %d failed" % (failed, len(numbers)))
           PLANE_LINK_PY
