@@ -88,13 +88,19 @@ export async function listActionLog(
   return page(rows.map((r) => actionLogEntry(r, services, now)), query,
     (i) => encodeCursor("actions.recent", [rows[i]!.sort_value, rows[i]!.id]));
 }
+/**
+ * data-export.md EX-6: the IDs of one page, by the primary key ($1 tenant, $2 after, $3 until, $4 limit). The joins then touch
+ * these rows only; with the limit after the joins, every page read and sorted all rows of the tenant.
+ */
+export const idPage = (table: string, madeAt = "created_at") =>
+  `SELECT p.id FROM ${table} p WHERE p.tenant_id=$1 AND ($2::uuid IS NULL OR p.id>$2) AND p.${madeAt}<=$3 ORDER BY p.id LIMIT $4`;
 /** data-export.md EX-2, EX-6: the same redacted entries in ID order, up to an instant; the export names actors itself. */
 export async function actionLogAfter(
   tx: Transaction, tenantId: string, page: { readonly after: string | null; readonly until: Date; readonly limit: number },
   services: ReadonlyMap<string, ServiceActor>, now: Date,
 ): Promise<{ actorId: string; entry: C.ActionLogEntry }[]> {
   const rows = await qAll<ActionLogRow>(tx,
-    `${SELECT} WHERE x.tenant_id=$1 AND ($2::uuid IS NULL OR x.id>$2) AND x.created_at<=$3 ORDER BY x.id LIMIT $4`,
+    `${SELECT} WHERE x.tenant_id=$1 AND x.id IN (${idPage("actions")}) ORDER BY x.id`,
     [tenantId, page.after, page.until, page.limit]);
   return rows.map((r) => ({ actorId: r.actor_id, entry: actionLogEntry(r, services, now) }));
 }

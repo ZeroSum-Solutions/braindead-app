@@ -29,7 +29,7 @@ test("keeps Manage billing clear of the bottom tabs", async ({ page }) => {
 });
 
 for (const path of [
-  "/", "/inbox", "/calendar", "/customers", "/site", "/agents", "/account/settings", "/account/connections", "/account/plan",
+  "/", "/inbox", "/calendar", "/customers", "/site", "/agents", "/account/settings", "/account/connections", "/account/plan", "/account/export",
 ]) {
   test(`keeps the last control clear of the bottom tabs when scrolled to: ${path}`, async ({ page }) => {
     await page.goto(path);

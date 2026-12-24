@@ -103,7 +103,7 @@ export const navTo = async (p: Page, link: string, heading = link) => {
 export const openPage = async (p: Page, path: string, heading: string) => {
   await p.goto(path); await expect(h1(p, heading)).toBeVisible(); await expectIdle(p);
 };
-export const openAccountItem = async (p: Page, item: "Settings" | "Connections" | "Plan" | "Setup" | "Activity") => {
+export const openAccountItem = async (p: Page, item: "Settings" | "Connections" | "Plan" | "Setup" | "Activity" | "Export your data") => {
   await openAccountMenu(p); await p.getByRole("menuitem", { name: item }).click(); await expect(h1(p, item)).toBeVisible();
 };
 export async function openCalendar(p: Page, opts: { calendar?: string; view?: "Day" | "Week"; clock?: Date } = {}) {

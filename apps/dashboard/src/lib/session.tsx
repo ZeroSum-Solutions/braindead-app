@@ -175,3 +175,4 @@ export const useCan = (p: Permission) => { const s = useSignedIn(); return s !==
 
 export const APPROVE_REPLIES: Permission = "approve", READ_RESULTS: Permission = "reports", READ_BILLING: Permission = "billing";
 export const MANAGE_AGENTS: Permission = "agents", MANAGE_CATALOG: Permission = "publish", MANAGE_BUSINESS: Permission = "business";
+export const EXPORT_DATA: Permission = "export";

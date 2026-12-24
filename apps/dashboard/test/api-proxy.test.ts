@@ -12,15 +12,18 @@ import { chunkedBody, chunks, manualTimer, settle } from "./helpers/streams";
 const CONTACTS = ["v1", "crm", "contacts"];
 const DENY = ("healthz v1/admin/users v1/crm v1/crm/.. v2/crm/deals v1/me/x v1/approvals/.. v1/approval v1/inbox v1/home " +
   "v1/agents v1/agent/followup v1/calendar v1/business/x v1/businesses oauth/google/callback v1/enrichment v1/contacts " +
-  "v1/enrichment/.. v1/contact/c-1/enrichment v1/setup/.. v2/setup v1/billing/invoices").split(" ");
+  "v1/enrichment/.. v1/contact/c-1/enrichment v1/setup/.. v2/setup v1/billing/invoices " +
+  "v1/exports v1/exports/x-1 v1/exports/x-1/files v1/exports/x-1/files/contacts/all v1/exports/x-1/rows/contacts " +
+  "v1/exports/x-1/files/contacts.csv").split(" ");
 const GETS = ("v1/me v1/members v1/approvals v1/approvals/a-1 v1/sources v1/inbox/threads v1/inbox/threads/c_x v1/home/results " +
   "v1/agents/followup v1/agents/followup/runs v1/agents/followup/runs/r-1 v1/sites v1/sites/s-1/releases v1/transcriptions " +
   "v1/transcriptions/j-1 v1/document-intake/jobs v1/document-intake/jobs/j-1 v1/calendar/connections v1/business " +
   "v1/contacts/c-1/enrichment v1/enrichment/proposals v1/enrichment/requests/r-1 v1/billing/plan v1/wallet v1/actions " +
-  "v1/actions/x-1 v1/setup v1/browser v1/browser/runs v1/browser/runs/r-1").split(" ");
+  "v1/actions/x-1 v1/setup v1/browser v1/browser/runs v1/browser/runs/r-1 v1/exports/x-1/files/company-facts").split(" ");
 const POSTS = ("v1/approvals/a-1/approve v1/billing/portal v1/billing/plan/checkout v1/approvals v1/sources " +
   "v1/enrichment/requests v1/contacts/c-1/enrichment/block v1/agents/followup/kill v1/agents/followup/runs " +
-  "v1/setup/apply v1/setup/booking-pages/p-1/published v1/browser/kill v1/browser/resume v1/browser/targets v1/browser/runs").split(" ");
+  "v1/setup/apply v1/setup/booking-pages/p-1/published v1/browser/kill v1/browser/resume v1/browser/targets v1/browser/runs " +
+  "v1/exports").split(" ");
 const signedIn = async (options?: Parameters<typeof createLiveHarness>[0]) => {
   const { harness, jar } = await signedInOwner(options);
   return { harness, jar, go: (m: string, p: string, body?: unknown, h: Record<string, string> = {}, setup = harness.setup) =>
@@ -86,7 +89,9 @@ describe("api proxy sign-in, guards, body reader, and media routes", () => {
     for (const p of DENY) expect((await go("GET", p)).status, p).toBe(404);
     for (const m of ["PATCH", "HEAD", "OPTIONS"]) expect((await go(m, "v1/crm/deals")).status, m).toBe(404);
     for (const [m, p] of [["POST", "v1/actions"], ["POST", "v1/actions/x-1"], ["GET", "v1/actions/x-1/result"],
-      ["GET", "v1/wallet/top-ups"], ["POST", "v1/wallet/top-ups"], ["POST", "v1/wallet"]] as const) {
+      ["GET", "v1/wallet/top-ups"], ["POST", "v1/wallet/top-ups"], ["POST", "v1/wallet"],
+      ["PUT", "v1/exports"], ["POST", "v1/exports/x-1/files/contacts"], ["PUT", "v1/exports/x-1/files/contacts"],
+      ["DELETE", "v1/exports/x-1"]] as const) {
       expect((await go(m, p, m === "GET" ? undefined : {}, { "Idempotency-Key": "k-d", Origin: ORIGIN })).status, `${m} ${p}`).toBe(404);
     }
     for (const p of ("v1/browser-runner/claim v1/browser-runner/runs/r-1/finish browser-runner/v1/claim " +

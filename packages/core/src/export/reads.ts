@@ -1,7 +1,7 @@
 // data-export.md EX-1..EX-3, EX-6, EX-7: one page of one export file. Every column is named here and in EXPORT_COLUMNS.
 import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
-import { actionLogAfter, serviceActors } from "../actions/log.js";
+import { actionLogAfter, idPage, serviceActors } from "../actions/log.js";
 import { approvalStanding } from "../approvals/index.js";
 import { getBusinessProfile } from "../business/index.js";
 import { qAll, qFirst } from "../common.js";
@@ -34,10 +34,9 @@ async function loadPeople(tx: Transaction, tenantId: string) {
     member: (id: string | null) => id === null ? null : byMember.get(id) ?? id,
   };
 }
-/** EX-6, EX-7: keyset page in ID order over rows created at or before the start; `t` is the file's own table. */
-const pageOf = <T extends object>(r: Reader, sql: string, limit: number, madeAt = "created_at") => qAll<T & { id: string }>(r.tx,
-  `${sql} WHERE t.tenant_id=$1 AND ($2::uuid IS NULL OR t.id>$2) AND t.${madeAt}<=$3 ORDER BY t.id LIMIT $4`,
-  [r.tenantId, r.after, r.until, limit]);
+/** EX-6, EX-7: keyset page in ID order over rows created at or before the start; `t` is the file's own table, `table`. */
+const pageOf = <T extends object>(r: Reader, sql: string, limit: number, table: string, madeAt?: string) => qAll<T & { id: string }>(r.tx,
+  `${sql} WHERE t.tenant_id=$1 AND t.id IN (${idPage(table, madeAt)}) ORDER BY t.id`, [r.tenantId, r.after, r.until, limit]);
 
 const CONTACTS = `SELECT t.id,t.display_name,t.normalized_email,t.e164_phone,t.created_at,t.updated_at,
   e.status::text AS email_status,e.source AS email_source,e.recorded_at AS email_at,
@@ -55,7 +54,7 @@ interface ContactCols {
 /** A phone-call consent is stored as `twilio-voice:<call ID>`; the provider's ID stays out (EX-3). */
 const consentSource = (source: string | null) => isVoiceGrant(source) ? "twilio-voice" : source;
 async function contacts(r: Reader, limit: number): Promise<Cells<"contacts">[]> {
-  return (await pageOf<ContactCols>(r, CONTACTS, limit)).map((c) => ({
+  return (await pageOf<ContactCols>(r, CONTACTS, limit, "crm_contacts")).map((c) => ({
     id: c.id, name: c.display_name, email: usableEmail(c.normalized_email), phone: c.e164_phone,
     emailConsent: c.email_status, emailConsentSource: consentSource(c.email_source), emailConsentAt: c.email_at,
     smsConsent: c.sms_status, smsConsentSource: consentSource(c.sms_source), smsConsentAt: c.sms_at,
@@ -72,7 +71,7 @@ interface DealCols {
   value_minor: string | null; currency: string | null; lead_source: string | null; won_at: Date | null; created_at: Date; updated_at: Date;
 }
 async function deals(r: Reader, limit: number): Promise<Cells<"deals">[]> {
-  return (await pageOf<DealCols>(r, DEALS, limit)).map((d) => ({
+  return (await pageOf<DealCols>(r, DEALS, limit, "crm_deals")).map((d) => ({
     id: d.id, contactId: d.contact_id, contactName: d.contact_name, title: d.title, pipeline: d.pipeline, stage: d.stage,
     stageOutcome: d.outcome, valueMinor: d.value_minor === null ? null : Number(d.value_minor), currency: d.currency,
     leadSource: d.lead_source, wonAt: d.won_at, createdAt: d.created_at, updatedAt: d.updated_at,
@@ -85,7 +84,7 @@ const BOOKINGS = `SELECT t.id,b.name AS resource,b.time_zone,t.starts_at,t.ends_
   LEFT JOIN booking_resources b ON b.tenant_id=t.tenant_id AND b.id=t.resource_id
   LEFT JOIN intake_items i ON i.tenant_id=t.tenant_id AND i.id=t.intake_item_id
   LEFT JOIN booking_contacts l ON l.tenant_id=t.tenant_id AND l.booking_id=t.id
-  LEFT JOIN crm_contacts c ON c.tenant_id=t.tenant_id AND c.id=COALESCE(i.contact_id,l.contact_id)`;
+  LEFT JOIN crm_contacts c ON c.tenant_id=t.tenant_id AND c.id=CASE WHEN i.contact_id IS NULL THEN l.contact_id ELSE i.contact_id END`;
 interface BookingCols {
   resource: string | null; time_zone: string; starts_at: Date; ends_at: Date; status: string; source: string; outcome: string | null;
   cancelled_at: Date | null; cancel_reason: string | null; created_at: Date; contact_id: string | null; display_name: string | null;
@@ -93,7 +92,7 @@ interface BookingCols {
   submitted_phone: string | null; notes: string | null;
 }
 async function bookings(r: Reader, limit: number): Promise<Cells<"bookings">[]> {
-  return (await pageOf<BookingCols>(r, BOOKINGS, limit)).map((b) => ({
+  return (await pageOf<BookingCols>(r, BOOKINGS, limit, "bookings")).map((b) => ({
     id: b.id, resource: b.resource, timeZone: b.time_zone, startsAt: b.starts_at, endsAt: b.ends_at, status: b.status,
     source: b.source, outcome: b.outcome, customerContactId: b.contact_id, customerName: b.display_name ?? b.submitted_name,
     customerEmail: usableEmail(b.normalized_email) ?? usableEmail(b.submitted_email), customerPhone: b.e164_phone ?? b.submitted_phone,
@@ -111,7 +110,7 @@ interface ReplyCols {
   settled_at: Date | null; failure: string | null;
 }
 async function replies(r: Reader, limit: number): Promise<Cells<"replies">[]> {
-  return (await pageOf<ReplyCols>(r, REPLIES, limit)).map((m) => ({
+  return (await pageOf<ReplyCols>(r, REPLIES, limit, "inbox_replies")).map((m) => ({
     id: m.id, contactId: m.contact_id, contactName: m.contact_name, channel: m.channel, subject: m.subject, body: m.body, status: m.status,
     draftedBy: r.people.user(m.drafted_by), approvedBy: r.people.user(m.approved_by), createdAt: m.created_at,
     approvedAt: m.approved_at, discardedAt: m.discarded_at, settledAt: m.settled_at, failureReason: m.failure,
@@ -130,7 +129,7 @@ interface ApprovalCols {
   revoked_by: string | null; revoked_at: Date | null; revoke_note: string | null; executed_action_id: string | null; send_to: string | null;
 }
 async function approvals(r: Reader, limit: number): Promise<Cells<"approvals">[]> {
-  return (await pageOf<ApprovalCols>(r, APPROVALS, limit, "requested_at")).map((a) => ({
+  return (await pageOf<ApprovalCols>(r, APPROVALS, limit, "approvals", "requested_at")).map((a) => ({
     id: a.id, actionType: a.action_type, targetType: a.target_type, targetId: a.target_id, summary: a.summary,
     status: approvalStanding(a, r.now), requestedBy: r.people.user(a.requested_by), requestedAt: a.requested_at, expiresAt: a.expires_at,
     decidedBy: r.people.user(a.decided_by), decidedAt: a.decided_at, decisionNote: a.decision_note, revokedBy: r.people.user(a.revoked_by),

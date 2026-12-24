@@ -36,6 +36,11 @@ export const exportStartSchema = obj({
 });
 export type ExportStart = z.infer<typeof exportStartSchema>;
 export const exportStartOutputSchema = actionOutSchema(exportStartSchema);
+/** Tolerant rolling-deploy reader: a client keeps working when a file or a field is added. */
+export const exportStartReadSchema = z.object({
+  startedAt: instantSchema, expiresAt: instantSchema, rows: z.record(z.string(), nonnegInt),
+});
+export type ExportStartRead = z.infer<typeof exportStartReadSchema>;
 
 export const exportPageQuerySchema = obj({ after: idSchema.optional() });
 /** Non-strict reader: a client keeps working when a file gains a column. */
