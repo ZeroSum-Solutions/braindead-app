@@ -1,0 +1,87 @@
+// The sign-up worker (sign-up.md SU-2..SU-7): the only code that creates a signed-up user or its tenant.
+import { randomBytes, randomUUID } from "node:crypto";
+import { SIGN_UP_BUSINESS_NAME } from "@zs/contracts";
+import { markSelfSignup, type SignUpPort } from "@zs/core";
+import { asService } from "@zs/db";
+import type { Pool } from "pg";
+import { pgCode } from "../hosted.js";
+import { provisionOwner } from "../provision-owner.js";
+import { AuthAdminError, type SupabaseAuthAdmin } from "../supabase-auth-admin.js";
+import { createTenant, tenantIdForKey } from "../tenant-create.js";
+
+/** SU-7: at most this many creations at once; each pins one connection for its locks. */
+export const SIGN_UP_MAX_CREATIONS = 2;
+export const signUpTenantKey = (userId: string) => `su-${userId}`;
+
+/** SU-10: names the step and a code. The cause is dropped, because a refusal's text holds the address. */
+export class SignUpFailed extends Error {
+  constructor(readonly step: string, cause?: unknown) {
+    const code = cause instanceof AuthAdminError ? cause.message : pgCode(cause);
+    super(`Sign-up failed at ${step}${code ? `: ${code}` : ""}`);
+    this.name = "SignUpFailed";
+  }
+}
+
+export interface SignUpWorker extends SignUpPort { takeNonce(jti: string, expiresAt: Date): Promise<boolean> }
+
+export function createSignUpWorker(deps: {
+  readonly pool: Pool; readonly auth: Pick<SupabaseAuthAdmin, "findUser" | "createUser" | "setTenantClaim">;
+  readonly clock: { now(): Date }; readonly generateId?: () => string;
+}): SignUpWorker {
+  const { pool, auth, clock, generateId = randomUUID } = deps;
+  let creating = 0;
+  const at = <T>(step: string, work: Promise<T>): Promise<T> =>
+    work.catch((e: unknown) => { throw e instanceof SignUpFailed ? e : new SignUpFailed(step, e); });
+
+  const readState = (tenantId: string, userId: string, email: string) => asService(pool, async (tx) => {
+    const { rows } = await tx.query<{ elsewhere: boolean; name: string | null }>(
+      `SELECT EXISTS (SELECT 1 FROM tenant_members WHERE tenant_id<>$1 AND (email=$3 OR user_id=$2)) AS elsewhere,
+        (SELECT name FROM tenants WHERE tenant_id=$1) AS name`, [tenantId, userId, email]);
+    return rows[0]!;
+  });
+
+  return {
+    async start({ email }) {
+      if (await at("find_user", auth.findUser(email)) !== null) return { accepted: true };
+      try {
+        await auth.createUser({ email, password: randomBytes(32).toString("base64url"), appMetadata: { origin: "sign_up" } });
+      } catch (e) {
+        // Another request may have made the user first, or the answer was lost (SU-4).
+        if (await at("find_user", auth.findUser(email)) === null) throw new SignUpFailed("create_user", e);
+      }
+      return { accepted: true };
+    },
+
+    async complete({ userId, email }) {
+      const key = signUpTenantKey(userId), tenantId = tenantIdForKey(key);
+      // Every lookup of this run must still find the verified user, so nobody else is ever bound.
+      const findUser = async (address: string) => {
+        const user = await at("find_user", auth.findUser(address));
+        if (user?.id !== userId) throw new SignUpFailed("user_changed");
+        return user;
+      };
+      if ((await findUser(email)).tenantId !== null) return { outcome: "exists" };
+      const state = await at("read_state", readState(tenantId, userId, email));
+      if (state.elsewhere) return { outcome: "email_in_use" };
+      if (creating >= SIGN_UP_MAX_CREATIONS) throw new SignUpFailed("busy");
+      creating += 1;
+      try {
+        const base = { service: pool, clock, generateId };
+        await at("create_tenant", createTenant({ ...base, auth: { findUser, setTenantClaim: async () => undefined } },
+          { key, name: state.name ?? SIGN_UP_BUSINESS_NAME, ownerEmail: email, dryRun: false },
+          { onCreated: (tx, id) => markSelfSignup(tx, { tenantId: id, now: clock.now() }) }));
+        // SU-6: the claim comes after the commit. Nobody calls `complete` for a user who has one, so it must never be early.
+        await at("set_claim", provisionOwner({ ...base, auth: { findUser, setTenantClaim: (u, t) => auth.setTenantClaim(u, t) } },
+          { tenantId, email, dryRun: false }));
+      } finally { creating -= 1; }
+      return { outcome: "created" };
+    },
+
+    takeNonce: (jti, expiresAt) => asService(pool, async (tx) => {
+      await tx.query("DELETE FROM connector_request_nonces WHERE expires_at < $1", [clock.now()]);
+      return (await tx.query(
+        "INSERT INTO connector_request_nonces (jti, expires_at) VALUES ($1,$2) ON CONFLICT (jti) DO NOTHING", [jti, expiresAt],
+      )).rowCount === 1;
+    }),
+  };
+}

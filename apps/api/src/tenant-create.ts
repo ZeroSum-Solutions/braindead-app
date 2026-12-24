@@ -85,10 +85,13 @@ function refuseUnsafe(input: Checked, existing: Existing, found: { tenantId: str
   ]);
 }
 
-/** Holds session advisory locks on one dedicated connection; destroys it on unlock failure. */
+/** Holds session advisory locks on one dedicated connection; fails when it is lost, and destroys it on unlock failure. */
 export async function withSessionLocks<T>(pool: Pool, names: readonly string[], work: () => Promise<T>): Promise<T> {
   const client = await pool.connect();
-  let clean = false;
+  let clean = false, lost: Error | undefined;
+  // The connection idles while the work runs. pg-pool does not listen on it then, and an unheard error ends the process.
+  const onLost = (error: Error) => { lost ??= error; };
+  client.on("error", onLost);
   try {
     await client.query("SELECT set_config('lock_timeout', $1, false)", ["30s"]);
     for (const name of names) {
@@ -97,16 +100,25 @@ export async function withSessionLocks<T>(pool: Pool, names: readonly string[], 
         throw error;
       }
     }
-    return await work();
+    const result = await work();
+    // Without the locks nothing stopped another run, so the caller must look again.
+    if (lost) throw lost;
+    return result;
   } finally {
     try { await client.query("SELECT pg_advisory_unlock_all()"); await client.query("RESET lock_timeout"); clean = true; }
     catch { /* destroy client so session locks are dropped */ }
     client.release(!clean);
+    if (clean) client.off("error", onLost);
   }
 }
 
+export interface TenantCreateHooks {
+  readonly createOwnerUser?: () => Promise<void>;
+  /** Runs in the transaction that inserts the tenant, and only when it is inserted (sign-up.md SU-6). */
+  readonly onCreated?: (tx: Transaction, tenantId: string) => Promise<void>;
+}
 export async function createTenant(
-  deps: ProvisionOwnerDeps, raw: TenantCreateInput, hooks: { readonly createOwnerUser?: () => Promise<void> } = {},
+  deps: ProvisionOwnerDeps, raw: TenantCreateInput, hooks: TenantCreateHooks = {},
 ): Promise<TenantCreateSummary> {
   const input = checkTenantCreateInput(raw);
   return raw.dryRun ? execute(deps, input, true)
@@ -115,7 +127,7 @@ export async function createTenant(
 }
 
 async function execute(
-  deps: ProvisionOwnerDeps, input: Checked, dryRun: boolean, hooks: { readonly createOwnerUser?: () => Promise<void> } = {},
+  deps: ProvisionOwnerDeps, input: Checked, dryRun: boolean, hooks: TenantCreateHooks = {},
 ): Promise<TenantCreateSummary> {
   let found = await deps.auth.findUser(input.email);
   if (!dryRun && hooks.createOwnerUser) {
@@ -129,9 +141,10 @@ async function execute(
     const timeZoneStep: TenantCreateSummary["timeZoneStep"] = input.timeZone === null
       ? "none" : existing.zone === input.timeZone ? "unchanged" : dryRun ? "would-set" : "set";
     if (!dryRun) {
-      if (tenant === "created")
+      if (tenant === "created") {
         await tx.query("INSERT INTO tenants (tenant_id,name,provisioning_owner_email) VALUES ($1,$2,$3)", [input.tenantId, input.name, input.email]);
-      else if (existing.intendedOwner === null)
+        await hooks.onCreated?.(tx, input.tenantId);
+      } else if (existing.intendedOwner === null)
         await tx.query("UPDATE tenants SET provisioning_owner_email=$2 WHERE tenant_id=$1 AND provisioning_owner_email IS NULL",
           [input.tenantId, input.email]);
       if (timeZoneStep === "set") {

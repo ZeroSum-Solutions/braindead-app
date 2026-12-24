@@ -12,8 +12,8 @@ const API_DIR = fileURLToPath(new URL("..", import.meta.url));
 const slash = (p: string) => p.replaceAll("\\", "/");
 const WORKER_ONLY_SOURCES = [
   /\/apps\/api\/src\/vercel-[a-z-]+\.ts$/, /\/apps\/api\/src\/scripts\//,
-  new RegExp("/apps/api/src/(delivery|billing|calendar|activepieces|followup|enrichment|images|connections|outreach|intake-sweep)"
-    + "/(start|config|cron|runner|internal)\\.ts$"),
+  new RegExp("/apps/api/src/(delivery|billing|calendar|activepieces|followup|enrichment|images|connections|outreach|intake-sweep|sign-up)"
+    + "/(start|config|cron|runner|internal|worker)\\.ts$"),
 ];
 const ENV_DUMPS = [/Object\s*\.\s*(keys|entries|values)\s*\(\s*process\s*\.\s*env\b/, /\.\.\.\s*process\s*\.\s*env\b/];
 const stripComments = async (code: string) =>
@@ -51,12 +51,13 @@ describe("worker-only list, bundles & build-vercel.mjs (R-9, S-8, G-3, W-14, G-1
   it("lists unique documented vars and keeps vercel.ts & worker entries cleanly separated", async () => {
     const readme = await readFile(join(API_DIR, "README.md"), "utf8");
     const { text, inputs } = await bundleEntry("vercel.ts");
+    expect(WORKER_ONLY_ENV).toEqual(expect.arrayContaining(["SIGN_UP_WORKER", "SIGN_UP_DATABASE_URL"]));
     expect([new Set(WORKER_ONLY_ENV).size, CRON_SCHEDULE_VARIABLES.every((n) => WORKER_ONLY_ENV.includes(n)),
       WORKER_ONLY_ENV.filter((n) => !readme.includes(`\`${n}\``)), namedIn(text), /_TOKEN_PRIVATE_KEY/.test(text),
       ENV_DUMPS.filter((re) => re.test(text)).map(String), inputs.filter((p) => WORKER_ONLY_SOURCES.some((re) => re.test(p)))])
       .toEqual([WORKER_ONLY_ENV.length, true, [], [], false, [], []]);
     for (const entry of ["vercel-delivery.ts", "vercel-billing.ts", "vercel-calendar.ts", "vercel-activepieces.ts",
-      "vercel-followup.ts", "vercel-connections.ts", "vercel-outreach.ts", "vercel-intake-sweep.ts"])
+      "vercel-followup.ts", "vercel-connections.ts", "vercel-outreach.ts", "vercel-intake-sweep.ts", "vercel-sign-up.ts"])
       expect((await bundleEntry(entry)).inputs.filter((p) => /\/src\/(app|server|vercel)\.ts$/.test(p)), entry).toEqual([]);
   }, 120_000);
 
@@ -79,7 +80,7 @@ describe("worker-only list, bundles & build-vercel.mjs (R-9, S-8, G-3, W-14, G-1
       ...["cancel", "complete", "disconnect", "link", "run"].map((n) => `internal/connections/${n}`),
       ...["open", "create_hub", "redeem_claim", "sign_in", "claim_start", "claim_status", "claim_cancel", "claim_confirm", "orders"]
         .map((n) => `internal/shopify/${n}`),
-      "webhooks/shopify",
+      "webhooks/shopify", "internal/sign-up/start", "internal/sign-up/complete",
     ];
     expect([functions, config.routes.map((r) => r.src).sort(), config.routes.map((r) => r.dest).sort(), config.crons]).toEqual([
       all.map((n) => `${n}.func`).sort(), all.map((n) => `^/${n}$`).sort(), all.map((n) => `/${n}`).sort(),
@@ -110,6 +111,6 @@ describe("worker-only list, bundles & build-vercel.mjs (R-9, S-8, G-3, W-14, G-1
       await readFile(join(nonEmpty, "keep.txt"), "utf8"), await readFile(join(nonEmpty, "sub", "deep.txt"), "utf8"),
       asFile.status !== 0, asFile.stderr.includes("not a directory"), await readFile(join(fileParent, "file"), "utf8"),
       missing.status, (await stat(join(fileParent, "new", "out", "config.json"))).isFile()])
-      .toEqual([23, undefined, true, true, true, "mine", "mine too", true, true, "x", 0, true]);
+      .toEqual([25, undefined, true, true, true, "mine", "mine too", true, true, "x", 0, true]);
   }, 180_000);
 });

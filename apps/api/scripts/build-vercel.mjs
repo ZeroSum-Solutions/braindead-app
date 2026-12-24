@@ -1,4 +1,4 @@
-// Bundles Vercel ESM functions into .vercel/output for `api` (src/vercel.ts) or `worker` (crons + internal/shopify routes).
+// Bundles Vercel ESM functions into .vercel/output for `api` (src/vercel.ts) or `worker` (crons + internal/shopify/sign-up routes).
 import { cp, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import process from "node:process";
@@ -15,7 +15,8 @@ const INTERNAL_ENTRIES = [
   ...["open", "create_hub", "redeem_claim", "sign_in", "claim_start", "claim_status", "claim_cancel", "claim_confirm", "orders"]
     .map((op) => `/internal/shopify/${op}`),
   "/webhooks/shopify",
-].map((path) => ({ path, entry: "../src/vercel-connections.ts" }));
+].map((path) => ({ path, entry: "../src/vercel-connections.ts" })).concat(
+  ["start", "complete"].map((op) => ({ path: `/internal/sign-up/${op}`, entry: "../src/vercel-sign-up.ts" })));
 
 const [target, explicitOutput] = [process.argv[2], process.argv[3]];
 if (target !== "api" && target !== "worker") throw new Error("Usage: node scripts/build-vercel.mjs <api|worker> [empty-output-dir]");

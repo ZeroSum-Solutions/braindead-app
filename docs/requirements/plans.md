@@ -746,7 +746,7 @@ tenant with no plan was comped and unlimited (Evidence and decisions), so a self
 feature for free, model calls and emails included.
 
 **PL-27. The allowances of a self-signed-up tenant.** A tenant that signs itself up is marked with `free_tier`
-(PL-25) by `markSelfSignup` (`packages/core/src/billing/free-tier.ts`, service role, under the plan lock; idempotent).
+(PL-25) by `markSelfSignup` (`packages/core/src/billing/plan-grant.ts`, service role, under the plan lock; idempotent).
 Two paths call it: the Shopify hub creation (`createHub`, `apps/api/src/connections/shopify-hub.ts`, connections.md
 C-21: a merchant who installs the app makes the hub for themselves), right after the tenant is created and again on
 every retry, and the public sign-up (backlog B09) when it ships. An operator-created tenant is never marked and stays
@@ -828,5 +828,6 @@ by the PL-1 row of the plan in force; a comped tenant has no limits and passes t
 - Shopify hubs created before revision 9 stay comped until their next `createHub` (a reinstall marks them).
 - A templated run that stops on the email allowance finishes as `completed` without a stop reason: `agent_runs` has no
   `plan_limit` stop reason yet (follow-up ticket).
-- The public sign-up (B09) does not exist yet; it must call `markSelfSignup` when it ships.
+- The public sign-up (B09, `sign-up.md`) is off by default. Its worker calls `markSelfSignup` in the transaction
+  that inserts the tenant (SU-6), and never again for that tenant.
 - The company budget (B11) will start from these allowances; it is not part of this rule.
