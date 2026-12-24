@@ -92,9 +92,11 @@ tenant's, another owner's or an unknown ID is 404. An hour after the start every
 `export_expired`. Answers carry `Cache-Control: no-store`.
 
 **EX-7. Which rows.** A page holds rows created at or before the start (`requested_at` for approvals),
-so records made during the download neither move the pages nor appear in some files only. It is not a
-snapshot: a row changed after the start is exported as it is when its page is read. Company facts are
-the current ones. The `actions` file includes the export's own row.
+so a record made during the download does not move the pages. It is not a snapshot: a row changed
+after the start is exported as it is when its page is read, and a record that was still being saved
+at the start can be missing, or be in one file and not in another. So `rows` is an estimate for a
+progress display and a difference from the rows delivered is not an error. Company facts are the
+current ones. The `actions` file includes the export's own row.
 
 **EX-8. Limit.** A business can start 5 exports in any 24 hours, all owners together. The next start
 is 409 `export_limit` and writes nothing. Starts of one tenant are counted under a transaction lock

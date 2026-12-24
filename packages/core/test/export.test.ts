@@ -4,7 +4,7 @@ import {
   EXPORT_COLUMNS, EXPORT_DAILY_LIMIT, EXPORT_FILES, EXPORT_START_ACTION, type ExportCell, type ExportFile, type ExportPage,
 } from "@zs/contracts";
 import {
-  ACTION_PERMISSIONS, agentActorId, approvalPolicy, approvedDispatch, createExportSession, directDispatch,
+  ACTION_PERMISSIONS, agentActorId, approvalPolicy, approvedDispatch, createExportSession, directDispatch, inboundEmailActorId,
 } from "../src/index.js";
 import { cannotBeApproved } from "../src/approvals/index.js";
 import { readExportPage } from "../src/export/reads.js";
@@ -125,8 +125,9 @@ async function seed(t: string, owner: { userId: string; memberId: string }, staf
   [t, uid(), address.id, SECRET.provider, SECRET.inbound, at(-40), uid()]));
   const agent = await insAction(t, agentActorId(t), "calendar.google.connect", -30,
     { payload: { refreshTokenSealed: SECRET.payload }, result: { status: "active", token: SECRET.result } });
+  const service = await insAction(t, inboundEmailActorId(t), "inbound.email.receive", -25);
   const gone = uid(), former = await insAction(t, gone, "contact.upsert", -20, { result: { preview: SECRET.result } });
-  return { ...id, handle: address.handle, mail, phone, agent, gone, former, send, member: `owner-${owner.memberId.slice(0, 8)}@example.com` };
+  return { ...id, handle: address.handle, mail, phone, agent, service, gone, former, send, member: `owner-${owner.memberId.slice(0, 8)}@example.com` };
 }
 
 beforeAll(async () => {
@@ -199,8 +200,8 @@ describe("what an export holds (EX-1..EX-3, EX-7)", () => {
     expect(byId(files.actions, exportId)).toEqual({ id: exportId, createdAt: iso(0), actionType: EXPORT_START_ACTION, actor: A.member,
       targetType: "tenant", targetId: env.a, approvalId: null, approvalStatus: null, outcome: "done" });
     expect(byId(files.actions, A.send)).toMatchObject({ approvalId: A.sent, approvalStatus: "approved" });
-    expect([byId(files.actions, A.agent), byId(files.actions, A.former)])
-      .toMatchObject([{ actor: "agent:inquiry_followup", outcome: "active" }, { actor: A.gone }]);
+    expect([A.agent, A.service, A.former].map((id) => byId(files.actions, id))).toMatchObject(
+      [{ actor: "agent:inquiry_followup", outcome: "active" }, { actor: "system:inbound_email" }, { actor: A.gone }]);
   });
 
   it("holds no secret, token or signed link that the same tables carry", async () => {
