@@ -12,11 +12,12 @@ import { loadApproval, standing } from "../approvals/records.js";
 import { STANDING_COLUMNS, isReadOnly, type PlanStandingRow } from "../billing/plan-gate.js";
 import { leaseLost } from "../automation/worker-loop.js";
 import { parseOrFail } from "../crm/rows.js";
+import { derivedId } from "../edge/ids.js";
 import { requireMember } from "../members/access.js";
 import { readGlobalKilled } from "./controls.js";
 import { agentActorId, seatActorId } from "./principals.js";
 import { iso, qOne, qRows, resolveNew } from "./shared.js";
-import { requireAgentsRunning } from "./stop.js";
+import { readTenantStopped, requireAgentsRunning } from "./stop.js";
 
 interface TaskRow {
   id: string; seat: Seat; task_type: AgentTaskType; input: Record<string, string>; status: AgentTaskStatus; requested_by: string;
@@ -75,6 +76,18 @@ const move = ({ tx, tid, row, now }: Omit<Step<unknown>, "p" | "clock">, status:
 const requireLease = ({ row, now }: Step<unknown>, token: string) => {
   if (row.status !== "claimed" || row.lease_token !== token || row.lease_expires_at! <= now) throw leaseLost();
 };
+export const taskIdFor = (tid: string, key: string) => derivedId(tid, key, "agent_task");
+export const runTaskKey = (runId: string) => `run:${runId}`;
+/** G-29: work done under a claim goes on only while the claim holds. */
+export async function requireClaim(tx: Transaction, tid: string, taskId: string, leaseToken: string, now: Date) {
+  const row = await taskRow(tx, tid, taskId, false);
+  if (row?.status !== "claimed" || row.lease_token !== leaseToken || row.lease_expires_at! <= now) throw leaseLost();
+}
+/** G-16, G-29: refuses while a worker has the run. The task is locked before the run, as in the tenant stop, so no claim comes in between. */
+export async function requireRunUnheld(tx: Transaction, tid: string, runId: string, clock: () => Date) {
+  const row = await qOne<TaskRow>(tx, `SELECT ${COLS} FROM agent_tasks WHERE tenant_id=$1 AND id=$2 FOR SHARE`, [tid, taskIdFor(tid, runTaskKey(runId))]);
+  if (row?.status === "claimed" && row.lease_expires_at! > clock()) throw new Conflict("A worker has this run", { reason: "lease_active" });
+}
 /** G-26: back to queued, or failed once this type has happened too often. */
 const failed = (s: Step<unknown>, failure: TaskFailure) => {
   const n = (s.row.failure_counts[failure] ?? 0) + 1, delay = taskRetryDelay(failure, n);
@@ -133,7 +146,8 @@ export const agentTaskHandlers: Readonly<Record<string, ActionHandler>> = Object
     const own = [seatActorId(s.tid, seat), ...SEAT_CATALOG[seat].agentKinds.map((k) => agentActorId(s.tid, k))];
     if (!approval || !own.includes(approval.requested_by)) throw new TenantDenied();
     await move(s, "waiting_approval", { approval_id: approval.id });
-  }),
+    // The stop's lock first: approving takes it while it holds the approval, which this step locks after its task.
+  }, bySeat, async (tx, tid) => { await readTenantStopped(tx, tid, true); }),
   // The approval record decides, never the caller. Locked first, then read: a send that is committing holds it shared.
   [TASK_SETTLE_ACTION]: step(settleTaskCommandSchema, async (s) => {
     if (s.row.status !== "waiting_approval") throw new Conflict("The task waits for no approval", { reason: "task_not_waiting" });

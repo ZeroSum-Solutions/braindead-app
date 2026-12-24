@@ -138,6 +138,7 @@ export async function runAgentLoop<C, S extends string, D extends { status: stri
     } catch (error) {
       if (error instanceof Conflict) {
         const r = String(error.details.reason ?? "");
+        if (r === "lease_lost") throw error; // G-29: another worker may have the run now, so nothing of it is ours to write.
         if (r === "run_limit" || r === "run_closed" || o.breakConflict?.includes(r)) break;
         if (o.ignoreConflict?.includes(r)) continue;
         const done = r === "id_in_use" ? await o.decidedElsewhere(c).catch(() => null) : null;
