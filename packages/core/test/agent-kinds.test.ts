@@ -123,7 +123,7 @@ describe("usage, cost caps and stalled runs (G-15..G-17)", () => {
     await eq(w.database.db.tenant(w.a, (tx) => reserveModelCall(tx, w.a, {
       callKeyBase: `agent:inquiry_followup:model:${done.id}:late`, runId: done.id, kind: "inquiry_followup",
       subjectId: uid(), lane: "personal_data", model: FAKE_MODEL_ID,
-    }, worst, w.clk.clock.now())), { status: "run_closed" });
+    }, worst, w.clk.clock.now)), { status: "run_closed" });
     await w.dueInquiries(1);
     const key = `schedule:${uid()}`, midId = followUpRunId(w.a, key);
     const mid = await runFollowUps({
@@ -183,6 +183,7 @@ describe("agent kinds and runtime role tables (G-14, G-15)", () => {
       () => o.killAgentKind("inquiry_followup", {}, uid()),
     ], "ValidationFailed");
     await expectErr(upd({ enabled: true, config: { maxPagesPerDocument: 10 } }), "Conflict", "kind_not_available");
+    await expectErr(upd({ enabled: true, config: {}, expectedRevision: 0 }, "voice_receptionist"), "Conflict", "kind_not_available");
     await upd({ enabled: false, config: { maxPagesPerDocument: 10 } });
     await staleErr(upd({ config: {} }), 1);
     const warn = { agentKind: "review_request", localDate: "2026-11-20" };

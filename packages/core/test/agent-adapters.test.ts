@@ -72,8 +72,15 @@ describe("Cerebras & DeepSeek adapters", () => {
     const err = await rejected(createCerebrasModel({ apiKey: "k", fetch: replay("vendor-error").fetch }).complete(req)) as Error;
     expect([followUpDraftSchema.safeParse(trunc.output).success, err.message, err.message.includes("Halden")])
       .toEqual([false, "Cerebras request failed with status 429", false]);
-    await expect(createCerebrasModel({ apiKey: "k", fetch: replay("wrong-shape").fetch }).complete(req))
-      .rejects.toThrow("unexpected shape");
+    expect(await createCerebrasModel({ apiKey: "k", fetch: replay("wrong-shape").fetch }).complete(req))
+      .toMatchObject({ output: null, usage: { inputTokens: 1, outputTokens: 1 } });
+    const answer = (body: unknown) => createCerebrasModel({ apiKey: "k",
+      fetch: async () => ({ ok: true, status: 200, json: async () => body }) }).complete(req);
+    const usage = { prompt_tokens: 412, completion_tokens: 58 }, billed = { inputTokens: 412, outputTokens: 58 };
+    for (const choices of [undefined, null, [], [{}], [{ message: { content: 7 } }], "x"])
+      expect(await answer({ id: 7, choices, usage })).toEqual({ output: null, usage: billed, model: CEREBRAS_DEFAULT_MODEL });
+    for (const bad of [undefined, {}, { ...usage, completion_tokens: -1 }])
+      await expect(answer({ choices: [{ message: { content: "{}" } }], usage: bad })).rejects.toThrow("unexpected shape");
     let seen: AbortSignal | undefined;
     const hang: FetchLike = (_u, init) => { seen = init.signal; return new Promise(() => undefined); };
     const ac = new AbortController(), pending = createCerebrasModel({ apiKey: "k", fetch: hang }).complete(req, ac.signal);

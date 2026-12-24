@@ -48,7 +48,7 @@ const SUGGESTIONS: Record<C.TemplatedKind, Record<C.DeliveryChannel, { subject: 
   },
 };
 
-export function createDemoTemplates(ctx: S.DemoCtx & { globalKilled(): boolean }) {
+export function createDemoTemplates(ctx: S.DemoCtx & { globalKilled(): boolean; companyBudget(now: Date): C.CompanyBudget }) {
   const fresh = (k: C.TemplatedKind): KindState => ({
     settings: { ...C.defaultAgentKindSettings(k), timeZone: S.DEMO_ZONE }, revision: 0, updatedAt: null, revisions: [], suggestions: [],
   });
@@ -60,8 +60,10 @@ export function createDemoTemplates(ctx: S.DemoCtx & { globalKilled(): boolean }
     const p = C.templatedKindSchema.safeParse(raw); if (!p.success) throw S.notFound(); return p.data;
   };
   const currentOf = (s: KindState) => s.revisions.at(-1) ?? null;
+  const spentOn = (s: KindState, now: Date) =>
+    s.suggestions.filter((at) => Date.parse(at) > now.getTime() - S.DAY_MS).length * SUGGESTION_COST_MICROS;
   const costMeta = (s: KindState, now: Date) => {
-    const spent = s.suggestions.filter((at) => Date.parse(at) > now.getTime() - S.DAY_MS).length * SUGGESTION_COST_MICROS;
+    const spent = spentOn(s, now);
     const cap = s.settings.maxCostMicrosPerDay;
     return { costSpentMicros: spent, costCapMicros: cap, costWarning: cap > 0 && spent * 5 >= cap * 4 };
   };
@@ -94,6 +96,7 @@ export function createDemoTemplates(ctx: S.DemoCtx & { globalKilled(): boolean }
     return {
       agentKind: kind, settings: S.clone(state.settings), revision: state.revision, updatedAt: state.updatedAt,
       killed: null, globalKilled: ctx.globalKilled(), canRun: reason === null, blockedBy: reason, ...costMeta(state, now),
+      companyBudget: ctx.companyBudget(now),
     };
   };
   const writeRevision = (
@@ -153,7 +156,10 @@ export function createDemoTemplates(ctx: S.DemoCtx & { globalKilled(): boolean }
     async suggestTemplate(rawKind: C.TemplatedKind, input: C.SuggestTemplateRequest, opts: WriteOptions) {
       if (!suggestionsOn) { await ctx.wait(); throw S.notFound(); }
       return withKind("template.suggest", rawKind, input, opts, C.suggestTemplateRequestSchema, (kind, req): C.TemplateSuggestion => {
-        const state = kinds[kind], now = ctx.now(); state.suggestions.push(now.toISOString());
+        const state = kinds[kind], now = ctx.now(), company = ctx.companyBudget(now);
+        if (spentOn(state, now) + SUGGESTION_COST_MICROS > state.settings.maxCostMicrosPerDay) throw S.conflict("cost_cap");
+        if (company.spentMicros + SUGGESTION_COST_MICROS > company.capMicros) throw S.conflict("company_budget");
+        state.suggestions.push(now.toISOString());
         const { subject, body } = SUGGESTIONS[kind][req.channel];
         return {
           agentKind: kind, channel: req.channel, subject, body,
@@ -168,6 +174,7 @@ export function createDemoTemplates(ctx: S.DemoCtx & { globalKilled(): boolean }
         return { ...S.makeRun(ctx.newId(), kind, ctx.actor().userId, at, at, blockedBy(kinds[kind], now)), decisions: [] };
       }),
     setTemplateSuggestions(v: boolean) { suggestionsOn = v; },
+    suggestionSpend: (now: Date) => Object.values(kinds).reduce((sum, s) => sum + spentOn(s, now), 0),
     hasUsableApproval: (kind: C.TemplatedKind) => view(kind).revisions.some((r) => r.current && r.approved),
     seedWording(
       kind: C.TemplatedKind, draft: { channel: C.DeliveryChannel; subject: string | null; body: string; timingHours: number },

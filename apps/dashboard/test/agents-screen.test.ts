@@ -11,7 +11,7 @@ import { AgentsView, runCounts } from "../src/components/agents/agents-view";
 import { actorName, AGENT_AUTHOR } from "../src/components/inbox/inbox-view";
 import { agentActorId } from "../src/lib/agent-actor";
 import {
-  agentState, blockedSentence, CHANNEL_LABELS, costLine, currentRevisionOf, dollars, ENABLE_NEEDS_REVIEW_LINK,
+  agentState, blockedSentence, CHANNEL_LABELS, companyCostLine, costLine, currentRevisionOf, dollars, ENABLE_NEEDS_REVIEW_LINK,
   KIND_COPY, kindRunToast, kindState, minuteLabel, NEEDS_APPROVAL_NOTE, quietHoursLabel, readReviewLink,
   readSettingsForm, readTemplateForm, revisionState, SKIP_REASONS, STOP_REASONS, timeToMinute, timeZoneChoices,
   timingSentence, toSettingsForm, toTemplateForm, UNAPPROVES_WARNING, unknownPlaceholders, VARIABLE_HELP, zoneName,
@@ -242,6 +242,21 @@ describe("agents & connections screens, copy, forms, and actor ID", () => {
       { ok: true, reviewUrl: "https://g.page/r/halden/review" }, { ok: true, reviewUrl: undefined },
       { ok: false, message: "Enter a full link that starts with https://." }, false,
     ]);
+    const budget = (spentMicros: number, warning = false) => ({ companyBudget: { spentMicros, capMicros: 3_000_000, warning } });
+    const full = { canDraft: false, blockedBy: "company_budget" as const };
+    expect([companyCostLine(fu()), companyCostLine(fu(budget(870))), companyCostLine(fu(budget(2_400_000, true))),
+      bs(fu({ ...full, ...budget(3_000_000, true) })), bs(fu(full)), kindRunToast({ ...run, status: "stopped", stopReason: "company_budget" })]).toEqual([
+      null, { text: "All your agents together, last 24 hours: $0.01 of the company's daily limit of $3.00.", warning: false },
+      { text: "All your agents together, last 24 hours: $2.40 of the company's daily limit of $3.00. That is over 80% of the limit.", warning: true },
+      "All your agents together used the company's daily limit of $3.00 for the writing service. It drafts again as that cost drops.",
+      "All your agents together used the company's daily limit for the writing service. It drafts again as that cost drops.",
+      "It sent nothing: your agents together reached the company's daily limit for the writing service.",
+    ]);
+    const locked = fu({ canDraft: false, blockedBy: "cost_cap", companyBudget: { spentMicros: 0, capMicros: 0, warning: false } });
+    expect([bs(locked), companyCostLine(locked)]).toEqual(["Your business is read-only until billing is fixed. Open Account, then Plan.", null]);
+    const shown = renderAgents(fu(budget(2_400_000, true)));
+    expect([stripHtml(shown).includes("All your agents together, last 24 hours: $2.40 of the company's daily limit of $3.00."), renderAgents(fu()).includes("company-cost")])
+      .toEqual([true, false]);
     matches(bs(fu({ canDraft: false, blockedBy: "daily_cap" }))!, /^It drafted 10 follow-ups in the last 24 hours/);
     expect(!subj.ok && subj.errors.subject).toMatch(/^\{name\} is not a variable for review requests\./);
     for (const t of [DEMO_TENANT_ID, "00000000-0000-4000-8000-000000000001", "f47ac10b-58cc-4372-a567-0e02b2c3d479"]) {

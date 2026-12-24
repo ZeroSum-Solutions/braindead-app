@@ -134,6 +134,13 @@ The migration `20261111100000_plan_grant.sql` must be applied first. Deploy the 
 before the API: a granted tenant's plan read carries a `grant` key that an older dashboard's
 strict schema rejects.
 
+The company model budget (agents.md G-22) has the same order: apply its migration
+(`..._company_budget.sql`), then deploy the dashboard, then the API and the workers. A worker that runs before
+the migration cannot store the stop reason `company_budget`; an older dashboard rejects the
+`companyBudget` key of the agent status and every run list that holds that stop reason. To roll back,
+roll back the API and the workers only: keep the dashboard and the migration, because a stored
+`company_budget` run stays. Older workers do not hold the company budget.
+
 ## Environment
 
 | Variable | Meaning |
@@ -955,11 +962,12 @@ against the pinned Supabase Root 2021 CA.
 5. **Deploy.** From the repo root (`.vercelignore` keeps secrets and build output out of the
    upload), with `VERCEL_TOKEN` in the environment:
    ```sh
-   # Workers first, always (see "Moving the crons out of a single project"). Vercel Cron runs only
-   # on a production deployment, so the workers' cron fires after --prod.
+   # Workers first, except as below (see "Moving the crons out of a single project"). Vercel Cron runs
+   # only on a production deployment, so the workers' cron fires after --prod.
    # When a release adds a key to a response the dashboard parses strictly (for example the plan
    # read's `grant`, plans.md PL-22), deploy the dashboard before the API, and reload open dashboard
-   # tabs: a tab opened before the deploy keeps the old schema and shows an error on that page.
+   # tabs: a tab opened before the deploy keeps the old schema and shows an error on that page. When the
+   # workers store a new value the dashboard parses strictly (agents.md G-22), deploy it before them too.
    VERCEL_ORG_ID=team_ZovXSbiQdKR8CvRpDYfAzbAr VERCEL_PROJECT_ID=prj_9lJeWdmlzOJ8WMx99PaCU7l8UGdl \
      mise exec -- pnpm dlx vercel@latest deploy --yes [--environment preview | --prod]   # cron workers
    VERCEL_ORG_ID=team_ZovXSbiQdKR8CvRpDYfAzbAr VERCEL_PROJECT_ID=prj_rQtMc5wZyNnH6MnVmFvfRwFepawQ \

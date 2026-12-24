@@ -65,9 +65,10 @@ billing, and requiring a plan of a tenant that never had one (Known limits).
   because a free creator publishes its link page with a `sites:publish` token (PL-25, hosting step 5: one link-page
   site and one token per tenant); that is the one row above Solo's 0, and a tenant that moves to Solo keeps the token
   it holds (only a new one is refused). Model-assisted agents are
-  off as on Solo, and the 5-cent cap applies to each agent kind on its own: the template suggestions (the only model
-  calls left, for the reminder and the review-request kinds) are bounded at about 10 cents a day, about $3 a month per
-  tenant, and at 5 cents a day together once the company budget holds (agents.md G-22, revision 11). 100 emails bound abuse of our sending domain while covering a small practice's booking mail. The numbers
+  off as on Solo. The 5-cent cap applies to each agent kind on its own, and since revision 11 the company budget
+  (agents.md G-22) holds all kinds of a free tenant to 5 cents in 24 hours together, about $1.50 a month: the template
+  suggestions are the only model calls left, for the reminder and the review-request kinds. 100 emails bound abuse of
+  our sending domain while covering a small practice's booking mail. The numbers
   are `FREE_PLAN_LIMITS` in `packages/contracts` and change with a later revision.
 
 ## Numbered rules
@@ -671,8 +672,8 @@ list of what is live:
   4. `disabled`: the tenant's setting is off, which is the default; for text back, `voice_numbers.textback_enabled`.
   5. `stopped`: the tenant's kill switch.
   6. `quiet_hours`: the tenant's quiet hours hold now (G-5).
-  7. `no_budget`: the follow-up's daily model budget (G-15) or, since revision 11, the company's (G-22; not built yet,
-     see that file's build state) is zero or used up. A templated kind makes no model call and never reads either.
+  7. `no_budget`: the follow-up's daily model budget (G-15) or, since revision 11, the company's (G-22) is
+     zero or used up. A templated kind makes no model call and never reads either.
   8. `not_approved`: a message kind has no current revision under a usable standing approval (G-19, A-15), so a
      scheduled run would stop at `template_not_approved`.
   9. `missing_setup`: a message kind is approved but a run could not send it: an SMS wording with no sending number
@@ -802,7 +803,7 @@ model budget (agents.md G-22) holds for a comped tenant too.
   cannot commit between its cap read and its insert, and it reads the clock after its locks, so a wait cannot decide at
   an instant that has passed. Each offer on the plan page (PL-26) decides `no_budget` again: the kind's spend against the
   lower of that plan's cap and the kind's own cap, and the company's spend against that plan's company budget
-  (agents.md G-22, revision 11, not built yet).
+  (agents.md G-22, revision 11).
 - **Emails.** The allowance counts `message.send_requested` outbox events with `channel: "email"` that the tenant
   queued in the 30 days before the clock (a rolling window like PL-25's, from the injected clock, never a SQL
   interval; `outbox_tenant_type_created` serves the count, so no new table or counter can drift). After the handler,
