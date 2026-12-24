@@ -25,7 +25,7 @@ Pilot data only (the invented Halden & Rowe tenant). Everything is in US East.
 
 | Piece | Production | Preview |
 |---|---|---|
-| Supabase project (org Zerosumsolutions-Projects, Micro, Postgres 17) | `zs-business`, ref `ubzyxrflvxymikpijnto` | `zs-business-preview`, ref `cmpnzcijdumzyddoubga` |
+| Supabase project (Postgres 17) | `zs-business`, ref `ubzyxrflvxymikpijnto` (org Zerosumsolutions-Projects, Micro) | `zs-business-preview`, ref `cmpnzcijdumzyddoubga` (another org; **paused since 2026-12-10** to save cost, so every preview deploy that needs the database fails until it is restored) |
 | API (Vercel `zs-business-api`, root `apps/api`, build `pnpm build:vercel`) | https://api.zerosumsolutions.com | https://zs-business-api-preview.vercel.app |
 | Cron workers (Vercel `prj_9lJeWdmlzOJ8WMx99PaCU7l8UGdl`, root `apps/api`, build `pnpm build:vercel:worker`) | no public domain; Vercel Cron calls `/cron/*` | same project, preview deployments (no schedule; call `/cron/*` by hand with the bearer) |
 | Dashboard (Vercel `zs-business-dashboard`, root `apps/dashboard`) | https://app.zerosumsolutions.com | https://zs-business-dashboard-preview.vercel.app (Vercel Authentication on) |
