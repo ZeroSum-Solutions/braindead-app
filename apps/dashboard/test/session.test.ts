@@ -23,13 +23,14 @@ describe("the company of a tab", () => {
   });
 
   it("asks the server who is signed in, outside the demo", async () => {
-    const answers = [Response.json({ tenantId: "b", userId: "u", role: "owner" }), Response.json({ error: "unavailable" }, { status: 502 })];
+    const answers = [Response.json({ tenantId: "b", userId: "u", role: "owner" }), Response.json({ error: "unavailable" }, { status: 502 }),
+      new Response("<html>gateway</html>")];
     const asked = vi.fn(async () => { const next = answers.shift(); if (!next) throw new TypeError("Failed to fetch"); return next; });
     vi.stubGlobal("fetch", asked);
     try {
       const read = sessionReader({ mode: "live", demo: null });
-      expect([await read(), await read(), await read()])
-        .toEqual([{ status: "signed_in", tenantId: "b", userId: "u", role: "owner" }, { status: "unavailable" }, { status: "unavailable", offline: true }]);
+      expect([await read(), await read(), await read(), await read()]).toEqual([{ status: "signed_in", tenantId: "b", userId: "u", role: "owner" },
+        { status: "unavailable" }, { status: "unavailable" }, { status: "unavailable", offline: true }]);
       expect(asked).toHaveBeenCalledWith("/api/session", { cache: "no-store", credentials: "same-origin" });
     } finally { vi.unstubAllGlobals(); }
   });

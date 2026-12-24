@@ -220,7 +220,13 @@ test("without a signal the owner reads why at once, and an old reason does not c
   await expectGone(page.getByRole("main").getByRole("alert"));
 });
 
-const ELSEWHERE = "You signed in to another company in another tab. Setup can't go on in this tab until you reload the page.Reload the page";
+/** This tab stopped: it shows and holds nothing of either company. */
+const expectStopped = async (page: Page) => {
+  await expect(h1(page, "Another company is signed in")).toBeVisible();
+  await expect(tid(page, "signed-out")).toContainText("open Setup to see if it went through");
+  await expectGone(page.getByRole("main").getByRole("alert"), btn(page, /^Set up/));
+  await expect.poll(() => page.evaluate(() => window.__zsQueryClient!.getQueryCache().getAll().filter((q) => q.state.data !== undefined).length)).toBe(0);
+};
 const signInTo = (page: Page, tenantId: string) => page.evaluate((id) => { window.__zsDemo!.signInElsewhere(id); }, tenantId);
 /** The setup that was written, or the one asked for here when there was none. */
 const writtenOr = (page: Page, id: "crafts") => page.evaluate((t) => window.__zsDemo!.applyTemplateElsewhere(t).templateId, id);
@@ -233,30 +239,26 @@ for (const [id, press] of [["general", "Set up my business"], ["fitness", "Set u
     }
     await signInTo(page, "another-company");
     await clickBtn(page, press);
-    await expectAlert(page.getByRole("main"), ELSEWHERE);
-    // Signed in to this company again, the tab can still hold what it read from the other one.
-    await signInTo(page, DEMO_TENANT_ID);
-    await clickBtn(page, press);
-    await expect(btn(page, press)).toHaveAttribute("aria-busy", "false");
-    await expectAlert(page.getByRole("main"), ELSEWHERE);
+    await expectStopped(page);
     expect(await writtenOr(page, "crafts")).toBe("crafts");
-    await Promise.all([page.waitForEvent("load"), clickBtn(page, "Reload the page")]);
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-    await expectGone(page.getByRole("main").getByRole("alert"));
+    await signInTo(page, DEMO_TENANT_ID);
+    await page.goBack(); // Also after a sign-in to this company again, only a reload goes on.
+    await expectStopped(page);
+    await Promise.all([page.waitForEvent("load"), clickLnk(page, "Reload the page")]);
+    await expect(h1(page, "Setup")).toBeVisible();
   });
 }
 
-test("a sign-in to another company after a lost answer keeps the doubt, and reads nothing from there", async ({ page }) => {
+test("a sign-in to another company after a lost answer stops the tab, and reads nothing from there", async ({ page }) => {
   await openDetails(page);
   await fillDetails(page);
   await clickBtn(page, "Check the result");
   await page.evaluate(() => { window.__zsDemo!.loseNextResponse({ signInTo: "another-company" }); });
   await clickBtn(page, "Set up my business");
-  await expect(tid(page, "details-unsure")).toBeVisible();
-  await expect(page.getByRole("main").getByRole("alert").first()).toHaveText(ELSEWHERE);
-  // A read of the setup would replace this step.
+  await expectStopped(page);
   await page.waitForTimeout(500);
-  await expect(h1(page, "Check and confirm")).toBeVisible();
+  await expectStopped(page);
+  await expectGone(page.getByRole("status").getByText(/./));
   expect(await writtenOr(page, "crafts")).toBe("general");
 });
 
@@ -294,8 +296,7 @@ test("pressing again after a lost answer ends with the new name and the new cale
   await clickBtn(page, "Set up my business");
   // Wherever the owner goes from here, the doubt stays until an answer comes.
   const unsure = tid(page, "details-unsure");
-  await expect(unsure).toHaveText("We don't know if your business was set up, because the connection dropped. " +
-    "Confirm again or reload the page to find out.");
+  await expect(unsure).toHaveText("We don't know if your business was set up, because the connection dropped. Confirm again to find out.");
   await expect.poll(() => clearOfTabBar(page, unsure)).toBe(true);
   await clickBtn(page, "Change the details");
   await expect(h1(page, "About your business")).toBeFocused();

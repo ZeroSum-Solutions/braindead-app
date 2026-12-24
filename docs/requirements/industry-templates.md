@@ -193,11 +193,12 @@ data), and any vertical integration beyond the connections catalog (`connections
   shows the new name at once. Going back keeps what was typed. After `stale_revision` the screen
   loads the profile again, keeps what the owner typed, shows the newly saved value under each field where
   the two differ, and waits for a new confirm (the Settings form drops the draft instead, BP-7).
-  While the dashboard cannot read every saved fact (`factsUnavailable`), the form does not open, and a form
-  that is open already cannot be confirmed. So it replaces nothing the owner has not seen. Before each apply
-  of any template, and before it asks again after a lost answer, the dashboard checks that the company on
-  screen is still the one signed in: another tab can have signed in to another company. Once it finds
-  another company, this tab applies nothing until the page is reloaded. After a lost answer the `general`
+  While the dashboard cannot read every saved fact (`factsUnavailable`), the form does not open. If the facts
+  were saved again while it was open and cannot all be read, it cannot be confirmed. So it replaces nothing
+  the owner has not seen. Before each apply of any template, and before it asks again after a lost answer,
+  the dashboard checks that the company on screen is still the one signed in: another tab can have signed in
+  to another company. Then this tab drops what it holds, says so, and does nothing until it is reloaded.
+  After a lost answer the `general`
   form says that it does not know whether the business was set up, until an answer comes.
 
 - **IT-8 Recommended connections.** After apply, the connections screen lists the template's

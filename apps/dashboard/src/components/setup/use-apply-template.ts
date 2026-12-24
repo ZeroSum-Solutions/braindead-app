@@ -81,16 +81,14 @@ export function useApplyTemplate({ id, label }: Pick<IndustryTemplatePreview, "i
         if (!open.current && !signedOut()) toast(CHANGED_MEANWHILE, "danger");
         return;
       }
-      const elsewhere = isOtherCompany(e), lost = sent.current && (elsewhere || !isDefinitive(e));
-      const reason = isApiError(e, "conflict") ? e.reason : undefined;
+      const lost = sent.current && !isDefinitive(e), reason = isApiError(e, "conflict") ? e.reason : undefined;
       if (lost) void onEnd?.("unsure");
       else if (reason === "template_already_applied" || reason === "setup_facts_differ") void onEnd?.("done");
       // The setup that won replaces this screen, so the reason goes in a toast.
       if (reason === "template_already_applied") toast(input.facts ? DETAILS_NOT_SAVED : e.message, "info");
       else if (reason === "setup_facts_differ") toast(e.message, "info");
-      else if (!open.current) toast(!lost ? e.message : elsewhere ? `${NOT_SURE} ${e.message}` : NOT_SURE, "danger");
-      // After a lost answer the setup may have gone through, so every page reads it again. Not from another company.
-      if (elsewhere) return;
+      else if (!open.current) toast(lost ? NOT_SURE : e.message, "danger");
+      // After a lost answer the setup may have gone through, so every page reads it again.
       if (lost) void invalidateAll(qc, setupKeys(keys));
       else if (isApiError(e, "conflict")) void qc.invalidateQueries({ queryKey: keys.setup });
     },

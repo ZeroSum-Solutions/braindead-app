@@ -18,7 +18,7 @@ import { ActionButton, FactList, invalidateAll, LINK_CLS, useIntentMutation } fr
 import { KIND_COPY, timeZoneChoices, zoneName } from "@/lib/agents";
 import { useApi } from "@/lib/api/react";
 import { browserZone, useBusinessProfile, useCalendarConnections, useKeys, useSetup } from "@/lib/queries";
-import { isOtherCompany, MANAGE_BUSINESS, useCan, useSession } from "@/lib/session";
+import { MANAGE_BUSINESS, useCan, useSession } from "@/lib/session";
 import { calendarConnected, durationLabel, initialZone } from "@/lib/setup";
 import { formatDay } from "@/lib/time";
 import { GeneralSetup, useSetupDraft } from "./general-setup";
@@ -133,7 +133,7 @@ export function ApplyTemplate({ template, profileZone, onBack }: {
               Your opening hours and appointments use this zone. It is saved to your business details.
             </p>
           </div>
-          {apply.isError ? <ErrorNote error={apply.error} reload={isOtherCompany(apply.error)} /> : null}
+          {apply.isError ? <ErrorNote error={apply.error} /> : null}
           <ActionButton type="submit" busy={apply.isPending}
             label="Set up with this template" busyLabel="Set up with this template" />
         </form>

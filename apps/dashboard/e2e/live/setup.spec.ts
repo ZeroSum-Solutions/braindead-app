@@ -1,4 +1,4 @@
-import { btn, clickBtn, expectAlert, expectStatus, expectTids, h1, openAccountItem, openPage, tid } from "../helpers";
+import { clickBtn, clickLnk, expectStatus, expectTids, h1, openAccountItem, openPage, tid } from "../helpers";
 import { LIVE } from "./env";
 import { expect, test } from "./fixtures";
 
@@ -19,12 +19,11 @@ test("a setup asks the server which company is signed in before it is sent", asy
     await route.fulfill({ response: answer, json: { ...((await answer.json()) as object), tenantId: "another-company" } });
   });
   await clickBtn(page, "Set up with this template");
-  await expectAlert(page.getByRole("main"), "You signed in to another company in another tab.", true);
-  await page.unroute(SESSION);
-  await clickBtn(page, "Set up with this template");
-  await expect(btn(page, "Set up with this template")).toHaveAttribute("aria-busy", "false");
-  await expect(btn(page.getByRole("main"), "Reload the page")).toBeVisible();
+  await expect(h1(page, "Another company is signed in")).toBeVisible();
   expect(sent).toEqual([]);
+  await page.unroute(SESSION);
+  await clickLnk(page, "Reload the page");
+  await expect(h1(page, "Setup")).toBeVisible();
 
   // A setup cannot be undone, and both projects share one database. So only the last one goes through with it.
   if (info.project.name !== "desktop") return;

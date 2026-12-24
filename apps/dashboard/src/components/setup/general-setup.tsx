@@ -20,7 +20,6 @@ import { browserZone, useBusinessProfile, useKeys } from "@/lib/queries";
 import {
   readable, readSetupForm, savedInstead, SETUP_FIELDS, toSetupForm, type GeneralRequest, type SetupField, type SetupForm, type SetupFormRead,
 } from "@/lib/setup-facts";
-import { isOtherCompany } from "@/lib/session";
 import { useSetupSteps } from "./setup-steps";
 import { hoursNodes, PreviewCard, TemplatePreview } from "./template-preview";
 import { useApplyTemplate } from "./use-apply-template";
@@ -32,7 +31,7 @@ const NEWS = {
   unread: "The business details were saved again since you started, and we couldn't load them. Nothing is set up yet. Try again.",
   hidden: "The business details were saved again since you started, and this page can't show all of them. Nothing is set up yet. " +
     "Reload the page to start again from the saved details.",
-  unsure: "We don't know if your business was set up, because the connection dropped. Confirm again or reload the page to find out.",
+  unsure: "We don't know if your business was set up, because the connection dropped. Confirm again to find out.",
   done: "This business is set up. Reload the page to see it.",
 } as const;
 type News = keyof typeof NEWS;
@@ -125,7 +124,7 @@ function DetailsFlow({ template, draft, onDraft, reload, onBack }: {
   // Nothing to confirm: the details changed elsewhere, the page was reloaded, or Forward came after an edit.
   const nothing = steps.confirming && checked === null;
   useEffect(() => { if (nothing) back(template.id); }, [nothing, back, template.id]);
-  const failed = apply.isError && !isSettingsChanged(apply.error) ? <ErrorNote error={apply.error} reload={isOtherCompany(apply.error)} /> : null;
+  const failed = apply.isError && !isSettingsChanged(apply.error) ? <ErrorNote error={apply.error} /> : null;
   useEffect(() => heading.current?.focus(), [confirming]);
   // Only when it appears: with an older notice, the confirm step opens at its heading.
   const told = !busy && (news !== null || failed !== null);
