@@ -18,6 +18,10 @@ export interface DemoActor { role: DemoRole; userId: string }
 interface KillMark { at: string; by: string; note: string | null }
 export interface DemoCtx {
   now(): Date; newId(): string; wait(): Promise<void>; actor(): DemoActor;
+  /** `wait`, plus the time that `delayNextWrite` asked for. */
+  waitToWrite(): Promise<void>;
+  /** The answer to a write that went through, unless `loseNextResponse` asked to lose it. */
+  answer<T>(result: T): T;
   idempotent<T>(op: string, payload: unknown, options: WriteOptions, run: () => T): Promise<T>;
   parse<T extends z.ZodType>(schema: T, value: unknown): z.output<T>;
 }

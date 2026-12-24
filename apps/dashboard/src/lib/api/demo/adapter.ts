@@ -73,16 +73,19 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const nowIso = () => clock.now().toISOString();
   const wait = async () => { await delay(); if (offline) throw S.networkError(); if (expired) throw demoError("Unauthorized"); };
 
+  const waitToWrite = async () => {
+    await wait();
+    if (delayNext > 0) { const ms = delayNext; delayNext = 0; await new Promise((r) => setTimeout(r, ms)); }
+  };
+  const answer = <R>(result: R): R => {
+    if (loseNext) { offline = loseNext.goOffline; loseNext = null; throw S.networkError(); }
+    return S.clone(result);
+  };
   async function idempotent<R>(operation: string, payload: unknown, opts: T.WriteOptions, run: () => R): Promise<R> {
     const key = opts?.idempotencyKey;
     if (!key) throw new TypeError(`${operation} needs an Idempotency-Key from the caller`);
-    await wait();
-    if (delayNext > 0) { const ms = delayNext; delayNext = 0; await new Promise((r) => setTimeout(r, ms)); }
+    await waitToWrite();
     const log = (outcome: DemoWrite["outcome"]) => writes.push({ operation, idempotencyKey: key, payload: S.clone(payload), outcome });
-    const answer = (result: R): R => {
-      if (loseNext) { offline = loseNext.goOffline; loseNext = null; throw S.networkError(); }
-      return S.clone(result);
-    };
     const fp = S.canonicalFingerprint(actor.userId, operation, payload), prev = replays.get(key);
     if (prev) {
       if (prev.fingerprint !== fp) { log("rejected"); throw S.conflict("idempotency_key_reused"); }
@@ -92,7 +95,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     try { result = run(); } catch (err) { log("rejected"); throw err; }
     log("applied"); replays.set(key, { fingerprint: fp, result: S.clone(result) }); return answer(result);
   }
-  const ctx: S.DemoCtx = { now: () => clock.now(), newId, wait, idempotent, parse: S.parseWith, actor: () => actor };
+  const ctx: S.DemoCtx = { now: () => clock.now(), newId, wait, waitToWrite, answer, idempotent, parse: S.parseWith, actor: () => actor };
 
   // Business profile state (formerly demo/business.ts).
   let profile: C.BusinessProfile = {
