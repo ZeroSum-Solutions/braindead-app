@@ -1,6 +1,6 @@
 # M3c: Inbox v1 and Home
 
-Status: contract for M3c (2026-10-20), revision 7 (2026-12-24). Code follows this file; a change to a
+Status: contract for M3c (2026-10-20), revision 8 (2026-12-24). Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Revision 2 sends replies through M3b's
 approval records (`approvals.md`): I-5..I-8, H-6 and H-8 changed, and `inbox.approve` gave way
 to M3b's `approve`. Revision 3 (hub review): I-4 keeps each step's record through later steps,
@@ -13,6 +13,7 @@ and I-8 its summary; member sessions only. Slice 3 extends these rules to custom
 The I-6 notes of 2026-11-22 (ZSB-41) follow `approvals.md` A-16 and `delivery.md`
 revision 6: the proposal and the send event bind the customer's address. Revision 6 (ZSB-73): I-3, I-5 and I-6 name
 the order reply (`connections.md` C-33). Revision 7 (ZSB-73): I-4 names its erasure (C-34).
+Revision 8 (ZSB-35): H-9 to H-13, the briefing on Home.
 
 Scope: the owner's Inbox (one thread per customer, built from what people send through the
 website forms and the bookings they make, plus the business's replies) and Home (leads,
@@ -240,3 +241,53 @@ proposed again once withdrawn or expired, a visitor request
 kept out of a matched contact's thread until linked, Home results with a fixed clock across a
 DST week, won date on move in and out of a won stage, and set-details revision conflicts.
 Dashboard e2e: a website booking shows in Calendar, Customers, Inbox and Home.
+
+**H-9. The briefing.** `GET /v1/home/briefing?zone` (an IANA zone, default `UTC`) tells a member in a
+few short lines what waits, what is on today and what the agents did. Permission `inbox.drafts`,
+member sessions only; a line that a member may not see is left out. One database snapshot gives every
+figure. The lines, in this order:
+
+| `kind` | Counts | `target` | Who |
+|---|---|---|---|
+| `approvals` | pending requests, as `approvals.md` A-17 | `approvals` | who may `approve` |
+| `threads` | every thread with `needsReply` or `needsReview` (I-8), sender threads included | `inbox` | all |
+| `bookings_today` | `confirmed` bookings that start in the zone's local day | `calendar` | all |
+| `new_leads` | contacts created since the last briefing (H-4) | `customers` | all |
+| `reply_drafts` | replies drafted since then by the Assistant seat or a kind in it (`agents.md` G-23) | `agents` | all |
+| `reminders`, `review_requests` | sends that the Front desk's kinds queued since then (`agent_decisions`) | `agents` | all |
+
+A line is `{ kind, seat, count, text, target }`: `seat` names the seat on an agent's line and is null
+on the others, and `target` names the screen that the line opens. A line with a count of 0 is not
+sent. The other seats have nothing that works for them yet; the change that gives a seat work adds its
+line here. "Queued" is not "sent": delivery decides that later (`delivery.md`).
+
+**H-10. Since the last briefing.** `home_briefings` keeps, for each member, when their briefing was
+last opened and where it starts. A briefing stays the current one for 4 hours after it was opened, so
+a reload tells the same things. The next one starts at the instant the last one was opened. A member's
+first briefing covers 24 hours. The read writes nothing: it answers `asOf`, `since` and `opened`. A
+screen that shows a briefing with `opened: false` then sends `POST /v1/home/briefing/open` `{ asOf }`
+with that `asOf` (action `home.briefing.open`, permission `inbox.drafts`). The server records the
+earlier of `asOf` and its own clock, and changes nothing while a briefing is current, so two screens
+open one briefing. What came in after `asOf` also belongs to the next briefing: it may be told twice.
+On a read-only plan (`plans.md` PL-8) the action is refused and the next briefing keeps its start.
+
+**H-11. Figures come from the reads.** The server writes each `text` from the count. The text names
+that figure once and no other: `briefingLineSchema` refuses a line whose text differs from its
+`count`, and the tests and the dashboard parse every answer with it. No model writes or shortens the
+briefing in this revision, because each line is one short sentence already. A later revision may let
+a model shorten the wording. Its lines must then pass the same schema, or the server's own text is
+used; every call reserves against the company budget (`agents.md` G-22), and no call is made while the
+agents are stopped (G-28).
+
+**H-12. No data yet.** When there is no line and the tenant has no contact, booking or website
+request, an owner gets `setup: { step, text, target: "setup" }`, the next step: `choose_template`
+(nothing applied), `publish_booking_page` (applied, the page is off) or `share_booking_page` (the page
+is on). Otherwise `setup` is null, and an empty briefing says that nothing waits.
+
+**H-13. Storage and tests.** Migration `20261224130000_home_briefings.sql`: `home_briefings`
+(`tenant_id`, `member_id`, `opened_at`, `covers_from`; PK `(tenant_id, member_id)`; removed with its
+member), forced RLS with `tenant_scope`; runtime may SELECT, INSERT and UPDATE the two times. Tests
+under `zs_runtime`: every figure against its own count of the rows, a text with another figure
+refused, the edges of each window, a day with a clock change, two opens at once, staff, another
+tenant, a removed member and each setup step. Known limit: a record whose transaction is still open
+when a briefing is read can be missing from that briefing and from the next one.

@@ -60,7 +60,11 @@ export const CORE_V1_ROUTES = [
     ...([["approve", "approveReply"], ["discard", "discardReply"]] as const).map(([sub, op]): RouteDef =>
       ["post", `/replies/:id/${sub}`, async (c) => s(c)[op](pid(c), await body(c), key(c))]),
   ])],
-  ["/v1/home", routes([["get", "/results", (c) => s(c).homeResults(c.req.query())]])],
+  ["/v1/home", routes([
+    ["get", "/results", (c) => s(c).homeResults(c.req.query())],
+    ["get", "/briefing", (c) => s(c).homeBriefing(c.req.query())],
+    ["post", "/briefing/open", async (c) => s(c).openBriefing(await body(c), key(c))],
+  ])],
   ["/v1", routes([
     ["get", "/wallet", (c) => s(c).getWallet()],
     ["get", "/wallet/top-ups", (c) => s(c).listTopUps()],
