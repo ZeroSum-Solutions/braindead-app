@@ -74,7 +74,7 @@ link or a password that someone pasted into such a text is in the file, and `abo
 Records that exist and are not in an export yet, so the screen must not call it "everything":
 website requests without a booking, received email, researched company details of a contact, sites
 and media, outreach campaigns, texts and automatic messages, voicemails and transcripts, the team
-list, connected accounts, and the plan and wallet records.
+list, the tasks of the agents, connected accounts, and the plan and wallet records.
 
 **EX-4. Start.** `POST /v1/exports` with an `Idempotency-Key` runs the action `tenant.export` on the
 tenant itself with an empty payload, and answers 201 `{ actionId, result: { startedAt, expiresAt,

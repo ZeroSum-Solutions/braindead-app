@@ -17,7 +17,7 @@ export const EXPORT_LISTS: Readonly<Record<ExportFile, { label: string; holds: s
 };
 export const NOT_EXPORTED = [
   "website requests without a booking", "received email", "company details looked up for a customer", "your site and its images",
-  "outreach campaigns", "texts and automatic messages", "voicemails", "transcripts", "your team list", "connected accounts",
+  "outreach campaigns", "texts and automatic messages", "voicemails", "transcripts", "your team list", "your agents' tasks", "connected accounts",
   "your plan and payments",
 ] as const;
 

@@ -21,7 +21,7 @@ const person = (id: string | null | undefined) => (id ? [DEMO_OWNER, DEMO_STAFF]
 
 function rowsOf(s: DemoExportSource): Rows {
   const name = (id: string | null) => (id ? s.contacts.get(id)?.displayName ?? null : null);
-  const actor = (a: C.ActionLogEntry["actor"]) => a.kind === "agent" ? `agent:${a.agent}` : a.kind === "system" ? `system:${a.name}`
+  const actor = (a: C.ActionLogEntry["actor"]) => a.kind === "agent" ? `agent:${a.agent}` : a.kind === "seat" ? `seat:${a.seat}` : a.kind === "system" ? `system:${a.name}`
     : a.role === "staff" ? DEMO_STAFF.email : DEMO_OWNER.email;
   const p = s.profile, marks = p.factMarks;
   const fact = (key: string, label: string | null, value: string | null | undefined, mark?: { setBy: string; setAt: string }) =>
