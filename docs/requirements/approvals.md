@@ -19,6 +19,9 @@ Revision 10 (2026-12-24, ZSB-25): A-16's re-approve rule also covers an `approve
 ID (A-6), so a send whose address changed comes back to the queue instead of staying approved
 and unsent. A-11 says when a read takes the time.
 Revision 11 (2026-12-24, ZSB-25): A-12 says which cards of the approvals queue may offer "Approve".
+Revision 12 (2026-12-24, ZSB-73): A-16, nothing more is proposed about an order reply that is no longer a draft (`connections.md` C-34).
+Revision 13 (2026-12-24, ZSB-30): A-7 refuses to run an action type that can never be approved,
+however its row was written.
 Revision 14 (2026-12-24, ZSB-25): two rules of A-16. A retry of `approveReply` never approves an address that no answer
 has shown, and `inbox.reply.rebind` moves an approval only when the address differs from the one it names.
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
@@ -123,7 +126,8 @@ note it carries, returns the stored decision action, and goes to the run (A-7). 
 same `createDispatcher` registry as direct writes, with:
 - command = the stored action type, target (with tenant) and payload, approval reference
   `{tenantId, id: approvalId}`, idempotency key `approval:<approvalId>`;
-- `authorize`: the caller is a member holding `ACTION_PERMISSIONS[actionType]`;
+- `authorize`: the caller is a member holding `ACTION_PERMISSIONS[actionType]`, and the action
+  type is one that can be approved (not `cannotBeApproved`); otherwise `TenantDenied`;
 - `resolveApproval`: reads the approval `FOR SHARE` (so it serializes with A-8) and returns
   the binding only when the record exists in the tenant, its status is `approved`, `now <
   expires_at` with `now` read from the injected clock after the lock is granted (a wait on
@@ -297,8 +301,11 @@ message to one address, not to whatever address the contact has when the worker 
 - Order replies (revision 9, `connections.md` C-33). A reply that tells a customer about a matched order may go only
   to the address the order was placed from. It is never proposed or drafted again for another address: while the
   contact's address is not the matched one, the proposal, the approval (`approveReply` or by its ID) and the send answer
-  409 `order_reply_address` and write nothing: no proposal is withdrawn and none is made. An approval that was decided
-  before the address changed stays `approved` and runs only once the address is the matched one again.
+  409 `order_reply_address` and write nothing: no proposal is withdrawn and none is made. (An address that is saved at the
+  same moment as an approval or a send: `connections.md` C-33.) An approval that was decided
+  before the address changed stays `approved` and runs only once the address is the matched one again. Once such a reply is
+  no longer a draft, `approval.request` for any action on it answers 409 `not_draft` (revision 12), so that nobody's words about the
+  order are stored after its erasure (C-34).
 - Read. A-11 records of `inbox.reply.send` carry `send: {contactId, channel, destination,
   subject, body}`: the bound address from the stored payload and the reply's words, so the
   queue shows what the owner approves. Other action types carry `send: null`.

@@ -96,7 +96,8 @@ describe("calendar.google connections, staged grants and runtime role (G-1, G-2,
       "requested_by,requested_at,expires_at,status,decided_by,decided_at) VALUES ($1,$2,$3,'calendar_connection',$4,$5,'Connect',$6,$7," +
       "$8,'approved',$6,$7)", [tid, aid, CALENDAR_GOOGLE_CONNECT_ACTION, cb.target.id, JSON.stringify(cb.payload),
       ownerId, NOW, new Date(Date.parse(NOW) + 3_600_000)]));
-    await expect(approvedDispatch(deps(), tid, ownerId)(aid)).rejects.toSatisfy(onlyCb);
+    // The connect action can never be approved, so the approved path refuses it before the handler runs.
+    await expect(approvedDispatch(deps(), tid, ownerId)(aid)).rejects.toBeInstanceOf(TenantDenied);
     expect(await row(tid, cb.target.id)).toBeUndefined();
     await connAs(tid, ownerId, cb); expect((await row(tid, cb.target.id))!.status).toBe("active");
   });

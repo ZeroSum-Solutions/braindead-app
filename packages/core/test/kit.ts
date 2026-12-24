@@ -189,3 +189,15 @@ export const afterFirstTenantTx = (env: TestEnv, hook: () => Promise<unknown>) =
     return out;
   } } as typeof db;
 };
+
+/** A gate: whoever comes to a statement like this one waits there until it is opened. */
+export function makeGate(env: TestEnv, at: RegExp) {
+  let arrived = () => {}, open = () => {};
+  const reached = new Promise<void>((r) => { arrived = r; }), opened = new Promise<void>((r) => { open = r; });
+  const wrap = <T extends { query: unknown }>(tx: T): T => ({ ...tx, query: async (sql: string, p?: unknown[]) => {
+    if (at.test(sql)) { arrived(); await opened; }
+    return (tx.query as (q: string, v?: unknown[]) => Promise<unknown>)(sql, p);
+  } });
+  const db = env.database.db;
+  return { reached, open: () => open(), wrap, db: { ...db, tenant: ((t, work, opts) => db.tenant(t, (tx) => work(wrap(tx)), opts)) as typeof db.tenant } };
+}

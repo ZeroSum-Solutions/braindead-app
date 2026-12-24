@@ -46,5 +46,7 @@ export const dueKindTenants = (tx: Transaction, kind: TemplatedKind, now: Date, 
 export interface StalledRun { readonly tenantId: string; readonly runId: string; readonly agentKind: AgentKind }
 export const stalledRuns = async (tx: Transaction, now: Date, stallAfterMs: number, limit = 100): Promise<StalledRun[]> =>
   (await qRows<{ tenant_id: string; id: string; agent: AgentKind }>(tx,
-    "SELECT tenant_id, id, agent FROM agent_runs WHERE status='running' AND started_at < $1 ORDER BY started_at, id LIMIT $2",
-    [new Date(now.getTime() - stallAfterMs), limit])).map((r) => ({ tenantId: r.tenant_id, runId: r.id, agentKind: r.agent }));
+    `SELECT tenant_id, id, agent FROM agent_runs r WHERE status='running' AND started_at < $1
+      AND NOT EXISTS (SELECT 1 FROM agent_tasks t WHERE t.tenant_id=r.tenant_id AND t.input->>'runId'=r.id::text
+        AND t.status='claimed' AND t.lease_expires_at > $3)
+     ORDER BY started_at, id LIMIT $2`, [new Date(now.getTime() - stallAfterMs), limit, now])).map((r) => ({ tenantId: r.tenant_id, runId: r.id, agentKind: r.agent }));

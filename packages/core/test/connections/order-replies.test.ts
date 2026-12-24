@@ -6,7 +6,7 @@ import {
   ConnectorUnavailable, createFakeProvider, createSession, orderReplyBody, type ConnectorPort, type EdgeDependencies, type FakeProvider, type ShopifyPort,
 } from "../../src/index.js";
 import { memberDispatch } from "../../src/edge/session.js";
-import { catchActionError, createTestEnv, expectErr, makeDeliveryWorker, mkCmd, type TestEnv } from "../kit.js";
+import { catchActionError, createTestEnv, expectErr, makeDeliveryWorker, makeGate, mkCmd, type TestEnv } from "../kit.js";
 
 const START = "2026-12-01T09:00:00.000Z";
 const ORDER: OrderStatus = {
@@ -128,6 +128,16 @@ describe("drafting an order reply (C-33)", () => {
     expect([both[0], (await counts())[0]]).toEqual([both[1], before[0]! + 1]);
   });
 
+  it("writes one draft for two calls with the same key at once, although both may ask", async () => {
+    const { contactId } = await customer(), key = randomUUID(), before = await counts();
+    let other: Promise<unknown> | null = null;
+    // The second call comes while the store is answering the first, and is done before it.
+    during = async () => { during = null; other = draft(contactId, key); await other; };
+    const first = await draft(contactId, key);
+    expect([await other, asked.length, charged.length]).toEqual([first, 2, 4]);
+    expect(await counts()).toEqual(before.map((n) => n + 1));
+  });
+
   it("writes nothing when the store cannot answer, and says which it was", async () => {
     const { contactId } = await customer(), before = await counts();
     for (const [outcome, reason] of [["not_connected", "store_not_connected"], ["needs_reconnect", "store_needs_reconnect"],
@@ -191,7 +201,12 @@ describe("drafting an order reply (C-33)", () => {
       "UPDATE connections SET status=$2::connection_status, reauthorize_reason=CASE WHEN $2::text='reauthorize' THEN 'auth_error'::connection_reauthorize_reason END WHERE id=$1", [connId, v]));
     during = () => status("reauthorize");
     try { await expectErr(draft(contactId), "Conflict", { reason: "store_not_connected" }); } finally { await status("active"); }
-    during = null;
+    // Anything that happened to the connection counts, a privacy request included (C-34), and so does an answer about another one.
+    during = () => env.service((tx) => tx.query("UPDATE connections SET updated_at=updated_at + interval '1 microsecond' WHERE id=$1", [connId]));
+    await expectErr(draft(contactId), "Conflict", { reason: "concurrent_update" });
+    during = null; answer = { ...matched(), connectionId: randomUUID() } as typeof answer;
+    await expectErr(draft(contactId), "Conflict", { reason: "store_not_connected" });
+    answer = matched();
     const id = randomUUID(), payload = { replyId: id, contactId, orderNumber: "1001" };
     await expectErr(memberDispatch(env.deps(extra()), { tenantId: env.a, actorId: owner })(
       mkCmd(env.a, ORDER_REPLY_DRAFT_ACTION, "inbox_reply", id, payload)), "ValidationFailed");
@@ -302,6 +317,52 @@ describe("the address lock (C-33, A-16)", () => {
     await expectErr(s(owner).approveApproval(m.approvalId, {}, randomUUID()), "Conflict", LOCKED);
     expect([(await replyOf(m.replyId)).status, (await proposals(m.replyId)).map((p) => p.status)]).toEqual(["draft", ["approved"]]);
     expect(await env.count("SELECT 1 FROM outbox WHERE event_type='message.send_requested' AND payload->>'messageId'=$1", [m.replyId])).toBe(0);
+  });
+
+  it("never reaches a new address that is saved while an approval or a send is being saved, on both approve routes", async () => {
+    type M = Awaited<ReturnType<typeof drafted>>;
+    /** Saves a new address while the step stands at a statement. The step holds nothing that the change would wait for. */
+    const movedAt = async (m: M, at: RegExp, run: (as: ReturnType<typeof s>) => Promise<unknown>) => {
+      const hold = makeGate(env, at);
+      const done = run(env.session(env.a, owner, { ...extra(), db: hold.db })).then(() => "done", (e: { details: unknown }) => e.details);
+      await hold.reached;
+      await setE(m.contactId, m.next);
+      hold.open();
+      return done;
+    };
+    const queued = (id: string) => env.rows<{ to: string }>(
+      "SELECT payload->>'destination' AS to FROM outbox WHERE event_type='message.send_requested' AND payload->>'messageId'=$1", [id]);
+    for (const route of [(m: M) => (as: ReturnType<typeof s>) => as.approveReply(m.replyId, {}, randomUUID()),
+      (m: M) => (as: ReturnType<typeof s>) => as.approveApproval(m.approvalId, {}, randomUUID())]) {
+      // During the approval: it is recorded, and the send that follows refuses.
+      const early = await drafted();
+      expect(await movedAt(early, /record_action_and_event/, route(early))).toEqual(LOCKED);
+      expect([(await replyOf(early.replyId)).status, (await proposals(early.replyId)).map((p) => p.status), await queued(early.replyId)])
+        .toEqual(["draft", ["approved"], []]);
+      // During the send, after it read the address: it is queued for the matched address, and the worker sends it nowhere.
+      const late = await drafted();
+      expect(await movedAt(late, /UPDATE inbox_replies SET status='approved'/, route(late))).toBe("done");
+      expect(await queued(late.replyId)).toEqual([{ to: late.email }]);
+      env.advance(60_000);
+      await worker().runOnce();
+      expect([(await replyOf(late.replyId)).status, provider.calls.length]).toEqual(["failed", 0]);
+      expect(await entriesOf(late.contactId)).toEqual([{ id: late.replyId, reason: "destination_changed", locked: true }]);
+    }
+  });
+
+  it("sends nothing more to either address once an attempt had an unknown outcome and the address changed", async () => {
+    for (const [lookup, ends, status] of [[true, "destination_changed", "failed"], [false, "outcome_unknown", "approved"]] as const) {
+      provider = createFakeProvider({ clock: env.clock, lookup });
+      provider.queue("timeout");
+      const m = await drafted();
+      await approve(m.replyId);
+      await worker().runOnce();
+      await setE(m.contactId, m.next);
+      for (let i = 0; i < 3; i += 1) { env.advance(3_600_000); await worker().runOnce(); }
+      expect(provider.calls.map((c) => c.to)).toEqual([m.email]);
+      expect((await env.one("SELECT final_reason FROM message_deliveries WHERE message_id=$1", [m.replyId])).final_reason).toBe(ends);
+      expect((await replyOf(m.replyId)).status).toBe(status);
+    }
   });
 
   it("answers a repeated approval as the first time, whatever the address is by then", async () => {

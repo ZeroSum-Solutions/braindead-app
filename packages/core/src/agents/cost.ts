@@ -106,6 +106,8 @@ export async function executeReservedCall<T>(o: {
   tenantId: string; runId: string | null; prices: ModelPrices; model: string;
   reserved: Extract<Reservation, { status: "reserved" }>; onOverrun: (error: ModelBillOverrun) => void;
   warn: (at: Date) => Promise<void>; now: () => Date;
+  /** G-29: refuses once the worker no longer has the run. */
+  requireClaim?: ((tx: Transaction) => Promise<void>) | undefined;
   timeoutMs: number; timeoutError: () => Error; timers?: Timers;
   poll?: { intervalMs: number; check: () => Promise<string | null> };
   invoke: (signal: AbortSignal) => Promise<TextModelResult>; validate: (out: unknown) => T | null;
@@ -128,6 +130,8 @@ export async function executeReservedCall<T>(o: {
       : "UPDATE agent_model_calls SET outcome=$3, provider_request_id=$4 WHERE tenant_id=$1 AND call_key=$2 AND outcome='started'",
     usage ? [o.tenantId, callKey, outcome, usage.inputTokens, usage.outputTokens, billed, reqId]
       : [o.tenantId, callKey, outcome, reqId]);
+    // G-29: last. The call of a worker that lost its run stays `started`, so the next worker does not make it again. A bill above it is kept (G-22).
+    if (!overrun) await o.requireClaim?.(tx);
   });
   if (overrun) {
     o.onOverrun(new ModelBillOverrun(o.model, reservedMicros, billed));

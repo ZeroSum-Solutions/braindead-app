@@ -9,7 +9,7 @@ import { idSchema, int, isPostgresText, jsonValueSchema, obj, pageQuerySchema, p
 export const SERVER_IDEMPOTENCY_PREFIXES = Object.freeze([
   "approval:", "public:", "unsubscribe:", "sms-inbound:", "sms-status:", "email-feedback:", "inbox:",
   "activepieces:", "oauth-google:", "agent:", "transcript:", "image-job:", "enrichment:", "twilio-voice:",
-  "document-intake:", "connect:", "template:", "outreach:", "manage:", "confirm:", "email-inbound:",
+  "document-intake:", "connect:", "template:", "outreach:", "manage:", "confirm:", "email-inbound:", "redacted:",
 ] as const);
 const missingKeyMsg = "An idempotency key is required: send a unique value, such as a UUID, once per operation and reuse it "
   + "when you retry (the Idempotency-Key header over HTTP, idempotencyKey in a tool call).";
