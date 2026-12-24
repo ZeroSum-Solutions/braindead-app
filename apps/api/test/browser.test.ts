@@ -55,8 +55,15 @@ const httpHooks = (c: BrowserClaim): BrowserHooks => {
     if (res.status !== ok) throw new Error(`${path} ${res.status} ${JSON.stringify(res.body)}`);
     return res.body;
   };
+  let step = 0;
   return {
-    beforeStep: async () => browserAdmissionSchema.parse(await check("/control", 200)), recordStep: (body) => check("/events", 201, { body }),
+    beforeStep: async () => {
+      const admission = browserAdmissionSchema.parse(await check("/control", 200));
+      if (admission.stop === null) step = admission.step;
+      expectErr(await runnerCall(`/runs/${c.runId}/control`, { lease: c.leaseToken }), 409, "Conflict", { reason: "step_open" });
+      return admission;
+    },
+    recordStep: (body) => check("/events", 201, { body: { ...body, step } }),
     saveArtifact: (i) => check(`/artifacts?kind=${i.kind}&name=${encodeURIComponent(i.name)}`, 201, { raw: i.bytes }),};
 };
 
@@ -95,7 +102,7 @@ describe("owner routes & runner interface over HTTP", () => {
     expect(new TextDecoder().decode((await file.arrayBuffer()).slice(0, 5))).toBe("%PDF-");
     expect(browserRunListSchema.parse((await a.get("/runs")).body).items).toHaveLength(1);
     expect(browserStatusSchema.parse((await a.get("")).body)).toMatchObject({ runsToday: 1 });
-    expect((await runnerCall(`/runs/${runId}/events`, { lease: claimed.leaseToken, body: { action: "open" } })).status).toBe(403);
+    expect((await runnerCall(`/runs/${runId}/events`, { lease: claimed.leaseToken, body: { step: 1, action: "open" } })).status).toBe(403);
     expect([(await b.get(`/runs/${runId}`)).status, (await b.get("/runs")).body.items.length,
       (await app.request(artPath, { headers: { Authorization: `Bearer ${bTok}` } })).status,
       (await b.post("/runs", { targetId, month: "2026-09" })).status,]).toEqual([404, 0, 404, 409]);
