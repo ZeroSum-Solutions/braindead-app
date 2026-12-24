@@ -20,7 +20,7 @@ const decide = (id: string, status: "approved" | "rejected") => env.exec(
 const list = (s = m.o(), q: Partial<ListApprovalsQuery> = {}) => s.listApprovals({ status: "pending", ...q });
 const ids = (p: { items: ApprovalView[] }) => p.items.map((i) => i.id);
 const find = async (id: string, s = m.o()) => (await list(s, { limit: 100 })).items.find((i) => i.id === id);
-const contact = async (email: string, displayName = "Mara Quill") =>
+const contact = async (email: string, displayName: string | null = "Mara Quill") =>
   (await m.o().upsertContact({ displayName, email }, uid())).result.contact.id;
 const emailOf = async (memberId: string) =>
   (await env.one<{ email: string }>("SELECT email FROM tenant_members WHERE id=$1", [memberId])).email;
@@ -44,6 +44,16 @@ describe("status=pending is what can still be decided (A-11)", () => {
     // Without a status the history still shows expired requests, and says so.
     const all = await m.o().listApprovals({ limit: 5 });
     expect([ids(all), all.items.map((i) => [i.status, i.standing])]).toEqual([dead, dead.map(() => ["pending", "expired"])]);
+  });
+
+  it("pages requests made at the same instant once each, and counts past one page", async () => {
+    const all: string[] = [], seen: string[] = [];
+    for (let i = 0; i < 55; i += 1) all[i] = await put();
+    for (let cursor: string | null | undefined; cursor !== null;) {
+      const next = await list(m.o(), { limit: 20, ...(cursor ? { cursor } : {}) });
+      seen.splice(seen.length, 0, ...ids(next)); cursor = next.nextCursor;
+    }
+    expect([seen, await m.o().countApprovals()]).toEqual([all.sort(), { pending: 55 }]);
   });
 
   it("drops a request at the instant it expires, also between two pages", async () => {
@@ -104,6 +114,14 @@ describe("what a card needs (A-12, A-16, A-17)", () => {
       requester: { kind: "system", name: "enrichment" } });
     expect(await find(agent)).toMatchObject({ contact: null, requester: { kind: "agent", agent: "inquiry_followup" } });
     expect(await find(gone)).toMatchObject({ requester: { kind: "person", memberId: null, role: null, email: null } });
+  });
+
+  it("names only a contact target, one with no name too, and who asked rather than who decided", async () => {
+    const id = await contact("nameless@example.com", null), staff = { kind: "person", memberId: m.staff.memberId };
+    const [nameless, sameId] = [await put({ target: ["contact", id] }), await put({ target: ["booking", id] })];
+    await decide(nameless, "approved");
+    expect(await m.o().getApproval(nameless)).toMatchObject({ contact: { id, displayName: null }, requester: staff });
+    expect(await find(sameId)).toMatchObject({ contact: null, requester: staff });
   });
 
   it("never names another tenant's contact or member", async () => {
