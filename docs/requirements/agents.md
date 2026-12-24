@@ -569,8 +569,8 @@ call reserved before the stop is aborted within seconds and its answer is not us
 messages and booking notices are not agent work and still go out. A second stop keeps the first one's
 who, when and why, and sweeps again.
 
-The Inbox refuses to approve an agent's draft before it writes the approval. An approval given through
-the approvals list (`/v1/approvals`), or in the Inbox in the instant the stop commits, is saved although
+An owner's approval of an agent's draft is refused before it is written, so the request stays open. Only
+when the stop commits in the instant between the approval and its send is the approval saved although
 the send is refused. It sends nothing by itself. After the resume the same owner approves once more, and
 only then the reply goes out. Once that approval has expired (`approvals.md` A-5), the approvals list
 refuses it and an approval in the Inbox is a new one (`inbox-home.md` I-6).

@@ -4,7 +4,7 @@ import { TenantDenied } from "@zs/contracts";
 import {
   createFakeFollowUpModel, createFakeProvider, createSeatSession, creditWallet, dueFollowUpTenants, mapError, type FakeBehaviour,
 } from "../src/index.js";
-import { DAY, HOUR, eq, expectAll, expectErr, holdLock, match, mkDeliveryWorker, openFollowUpWorld, uid } from "./edge-helpers.js";
+import { DAY, HOUR, eq, expectAll, expectErr, holdLock, match, mkDeliveryWorker, openFollowUpWorld, rejection, uid } from "./edge-helpers.js";
 
 let w: Awaited<ReturnType<typeof openFollowUpWorld>>, provider: ReturnType<typeof createFakeProvider>, contactId: string, intakeItemId: string;
 const worker = () => mkDeliveryWorker(w.service, provider, w.clk.clock, `stop-${uid().slice(0, 8)}`);
@@ -202,10 +202,16 @@ describe("while stopped, and after", () => {
     await match(w.o().stopAgents({ note: "Again" }, uid()).then((r) => r.result), { stoppedBy: w.owner, note: "Again", stoppedAt: w.clk.clock.now().toISOString() });
   });
 
-  it("sends nothing by itself for an approval that the approvals list saved while the agents were stopped", async () => {
+  it("saves no approval of an agent's draft while stopped, and one saved in the instant before sends nothing by itself", async () => {
     const [draft] = await drafts(1), approval = () => w.one<{ id: string; status: string }>("SELECT id, status FROM approvals WHERE tenant_id=$1 AND target_id=$2", [w.a, draft]);
-    await stop(); await expectErr(w.o().approveApproval((await approval()).id, {}, uid()), "Conflict", "agents_stopped");
-    await match(approval(), { status: "approved" }); await resume(); await run(); expect(provider.calls).toHaveLength(0);
+    const { id } = await approval(); await stop();
+    await expectAll([() => w.o().approveApproval(id, {}, uid()), () => w.o().approveReply(draft!, {}, uid())], "Conflict", "agents_stopped");
+    await match(approval(), { status: "pending" }); await resume();
+    // The approval has passed its check and is not committed; the stop waits for it, then comes before the send.
+    const gate = await holdLock(w.service, "LOCK TABLE approvals IN SHARE MODE", []), late = rejection(w.o().approveApproval(id, {}, uid())); await blocked(1);
+    const stopping = stop(); await blocked(2); gate.release(); await match(stopping.then((r) => r.result), { heldSends: 0 });
+    expect(mapError(await late).body.error.details).toEqual({ reason: "agents_stopped" }); await match(approval(), { status: "approved" });
+    await resume(); await run(); expect(provider.calls).toHaveLength(0);
     await w.o().approveReply(draft!, {}, uid()); await run(); await match(row(draft!), { status: "sent" });
   });
 

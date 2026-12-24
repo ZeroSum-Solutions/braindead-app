@@ -1,7 +1,6 @@
 // Inbox reply workflows (inbox-home.md I-5..I-7, approvals.md A-5..A-8, A-16).
 import * as C from "@zs/contracts";
 import type { Transaction, TransactionOptions } from "@zs/db";
-import { requireReplyRunning } from "../agents/stop.js";
 import { readClock } from "../booking/slots.js";
 import { qFirst } from "../common.js";
 import {
@@ -62,8 +61,6 @@ export function createReplyMethods(host: ReplyFlowHost) {
         const reply = await loadReply(tx, tenantId, id);
         const bound = (await qFirst<{ id: string }>(tx,
           SQL_BOUND, [tenantId, k, RESUME_REPLY_ACTION, SEND_REPLY_ACTION, id]))?.id ?? null;
-        // G-28: the send would refuse it too, but only after the owner's approval is written.
-        if (!bound && reply?.status === "draft") await requireReplyRunning(tx, tenantId, id);
         const copy = reply?.status === "failed" && reply.deliveryReason === "destination_changed"
           ? await loadReply(tx, tenantId, copyId) : null;
         const copyOpen = copy ? await openSendApproval(tx, tenantId, copyId, now) : null;

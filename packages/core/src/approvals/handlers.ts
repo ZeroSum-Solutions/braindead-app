@@ -2,6 +2,7 @@
 import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
+import { requireReplyRunning } from "../agents/stop.js";
 import { pgErrCode, pgErrConstraint } from "../common.js";
 import { idInUse, parseOrFail, tenantVisible } from "../crm/rows.js";
 import { SEND_REPLY_ACTION, replySendPayload } from "../inbox/replies.js";
@@ -76,8 +77,13 @@ const decide = (status: "approved" | "rejected", schema: DecisionParser, check?:
     if (standing(row, now) === "expired") throw new C.Conflict("The approval has expired", { reason: "approval_expired" });
   }, check);
 export const approveApprovalHandler = decide("approved", C.approveApprovalCommandSchema,
-  // connections.md C-33: an order reply whose customer has another address now is refused before it is marked approved.
-  async (tx, t, row) => { if (row.action_type === SEND_REPLY_ACTION && row.target_type === "inbox_reply") await replySendPayload(tx, t, row.target_id); });
+  // Refused before it is marked approved: an order reply whose customer has another address now (connections.md C-33), and an
+  // agent's draft while the agents are stopped (agents.md G-28).
+  async (tx, t, row) => {
+    if (row.action_type !== SEND_REPLY_ACTION || row.target_type !== "inbox_reply") return;
+    await replySendPayload(tx, t, row.target_id);
+    await requireReplyRunning(tx, t, row.target_id);
+  });
 export const rejectApprovalHandler = decide("rejected", C.rejectApprovalCommandSchema);
 export const revokeApprovalHandler = transition("revoked", C.revokeApprovalCommandSchema, null,
   "revoked_by=$4,revoked_at=$5,revoke_note=$6", "revokedBy", false, (row, access, actorId) => {
