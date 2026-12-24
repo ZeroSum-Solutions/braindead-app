@@ -199,15 +199,17 @@ const factsWithGeneralOnly = (req: { templateId: string; facts?: SetupFacts | un
     ctx.addIssue({ code: "custom", path: ["facts"], message: "Only the general template takes business facts" });
 };
 export const applyTemplateRequestSchema = obj({
-  templateId: z.string().min(1).max(64), timeZone: z.string().min(1).max(100), facts: setupFactsSchema.optional(),
+  templateId: z.string().min(1).max(64), timeZone: z.string().trim().min(1).max(100), facts: setupFactsSchema.optional(),
 }).superRefine(factsWithGeneralOnly);
 export type ApplyTemplateRequest = z.infer<typeof applyTemplateRequestSchema>;
 export const applyTemplatePayloadSchema = obj({
-  templateId: industryTemplateIdSchema, timeZone: bookingTimeZoneSchema, facts: setupFactsSchema.optional(),
+  templateId: industryTemplateIdSchema, timeZone: z.string().trim().pipe(bookingTimeZoneSchema), facts: setupFactsSchema.optional(),
 }).superRefine(factsWithGeneralOnly);
 // Shape only: facts stored under older limits must stay readable. `expectedRevision` drops out, because the first apply raised it.
-const comparableFactsSchema = z.object({ timeZone: z.string(), facts: z.object({
-  displayName: z.string(), description: z.string(), services: z.array(z.string()),
+// Trimmed here too, because the stored payload is as it was sent.
+const trimmed = z.string().trim();
+const comparableFactsSchema = z.object({ timeZone: trimmed, facts: z.object({
+  displayName: trimmed, description: trimmed, services: z.array(trimmed),
   hours: z.object(Object.fromEntries(WEEKDAYS.map((d) => [d, z.object({ open: z.string(), close: z.string() }).nullable()]))),
 }) });
 /** IT-12: whether a replay repeats the zone and the facts that the first apply stored. */

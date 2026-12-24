@@ -52,6 +52,11 @@ describe("demo adapter: setup", () => {
     er.actAs("staff");
     await expectFail(er.applyTemplate({ templateId: "nope", timeZone: "Mars/Olympus" }), { ...FB, status: 403 });
     er.actAs("owner");
+    // The demo has no screen for the facts yet, so it does not take them and then drop them.
+    const nine = { open: "09:00", close: "17:00" }, facts = { expectedRevision: 1, displayName: "Rowe Pianos", description: "We tune pianos.",
+      services: ["Tuning"], hours: { mon: nine, tue: null, wed: null, thu: null, fri: null, sat: null, sun: null } };
+    await expectFail(er.applyTemplate({ templateId: "general", timeZone: "UTC", facts } as { templateId: string; timeZone: string }), { ...NF, status: 404 });
+    expect((await er.getSetup()).applied).toBeNull();
     await expectFails([[er.applyTemplate({ templateId: "nope", timeZone: "Mars/Olympus" }), { ...NF, status: 404 }],
       [er.applyTemplate({ templateId: "jewelry", timeZone: "Mars/Olympus" }),
         { kind: "validation", status: 422, reason: "invalid_time_zone" }],

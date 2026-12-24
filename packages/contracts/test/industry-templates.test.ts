@@ -125,6 +125,12 @@ describe("IT-12 confirmed facts", () => {
       { hours: { ...week, mon: open("10:00", "17:00") } }])
       expect(same(patch), JSON.stringify(patch)).toBe(false);
     expect(same({}, "Europe/London")).toBe(false);
+    // The stored payload is as it was sent, so both sides are trimmed.
+    const spaced = { timeZone: " UTC ", facts: { ...base.facts, displayName: " Halden & Rowe ", description: "We tune pianos.\n",
+      services: [" Tuning", "Repairs "] } };
+    expect([C.sameSetupFacts(base, spaced), C.sameSetupFacts(spaced, base),
+      ...[C.applyTemplateRequestSchema, C.applyTemplatePayloadSchema].map((schema) => schema.parse({ ...spaced, templateId: "general" }))])
+      .toEqual([true, true, base, base]);
     // Facts stored under another limit are still compared; something that holds no facts never matches.
     const short = { ...base, facts: { ...base.facts, hours: { ...week, mon: open("09:00", "09:10") } } };
     expect([C.sameSetupFacts(short, structuredClone(short)), C.sameSetupFacts(base, short), C.sameSetupFacts(base, null),

@@ -88,7 +88,8 @@ export function createDemoSetup(ctx: SetupCtx) {
     async applyTemplate(input: { templateId: string; timeZone: string }) {
       await ctx.wait();
       const req = ctx.parse(C.applyTemplateRequestSchema, input); S.requireOwner(ctx.actor);
-      if (!C.isIndustryTemplateId(req.templateId)) throw S.notFound();
+      // `general` is refused here until the screen that asks for its facts exists.
+      if (!C.isIndustryTemplateId(req.templateId) || req.templateId === C.GENERAL_TEMPLATE_ID) throw S.notFound();
       if (!zoneKnown(req.timeZone)) throw invalidZone();
       if (stored) {
         if (stored.result.templateId !== req.templateId) throw S.conflict("template_already_applied");

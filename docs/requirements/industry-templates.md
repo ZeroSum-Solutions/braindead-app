@@ -115,7 +115,7 @@ data), and any vertical integration beyond the connections catalog (`connections
   and listed in `NEVER_APPROVED_ACTIONS`. Order: authorize (owner), validate the template id
   (404) and the IANA `timeZone` (422 `invalid_time_zone`), read the setup row (replay or 409), and
   only then reserve the key, so a staff call or a bad id never stores the key. Owner first: staff
-  get 403 whatever else is wrong with the request. The handler repeats the checks that guard the
+  get 403 whatever else is wrong with the request. The zone is read without the spaces around it. The handler repeats the checks that guard the
   writes (the server's `template:<templateId>` key, a zone PostgreSQL knows, no setup row yet),
   so a direct dispatch cannot skip them. In one transaction
   it: writes the confirmed zone to the business profile (the owner confirmed it on the preview;
@@ -162,9 +162,10 @@ data), and any vertical integration beyond the connections catalog (`connections
   in the dashboard API proxy.
   Dashboards built before revision 5 refuse a whole answer that names an id they do not know, and the
   API and the dashboard deploy on their own. So the `general` preview is in `templates` only when the
-  request says `?general=1`, and either may deploy first (the migration goes before both). `applied`
-  always tells the truth: a tab opened before the deploy must be reloaded once its tenant applied
-  `general`.
+  request says `?general=1`. `applied` always tells the truth, so an older dashboard refuses the whole
+  setup answer once its tenant applied `general`. **Deploy order:** the migration, then a dashboard that
+  knows `general` (one built from revision 5), then the API. Nobody applies `general` before that dashboard
+  is live. A tab opened before the deploy must be reloaded once its tenant applied `general`.
 
 - **IT-7 Dashboard first run.** `/setup` shows the templates as cards, `general` last (label, summary, stage
   list, appointment type and hours, booking page title, recommended connections). The owner picks

@@ -99,8 +99,9 @@ export const applyTemplateHandler: ActionHandler = {
     if (facts) {
       const { expectedRevision: _, ...confirmed } = facts;
       await saveProfile(tx, { tenantId: tid, actorId: binding.actorId, memberId, at, cur, changes: { ...confirmed, timeZone } });
-    } else await tx.query("UPDATE business_profiles SET time_zone=$2, revision=revision+1, updated_by=$3, updated_at=$4 WHERE tenant_id=$1",
-      [tid, timeZone, binding.actorId, at]);
+    } else if (!(await qHit(tx, `UPDATE business_profiles SET time_zone=$2, revision=revision+1, updated_by=$3, updated_at=$4
+      WHERE tenant_id=$1 RETURNING tenant_id`, [tid, timeZone, binding.actorId, at])))
+      throw new NotFound("The business profile is missing");
     const stages = tpl.pipeline.stages.map((s, pos) => ({ id: id.stages[pos], name: s.name, position: pos, outcome: s.outcome }));
     await tx.query(
       `WITH p AS (INSERT INTO crm_pipelines (tenant_id,id,name) VALUES ($1,$2,$3) RETURNING tenant_id,id)

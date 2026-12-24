@@ -304,6 +304,28 @@ describe("general template and confirmed facts (IT-6, IT-12)", () => {
     expect((await facts(t.tenantId)).display_name).toBe("Rowe & Daughters");
   });
 
+  it("trims the facts and the zone on both sides, also after a direct dispatch", async () => {
+    const [t, u] = [await env.freshTenant(), await env.freshTenant()];
+    const spaced = req("general", " UTC ", { displayName: " Rowe Pianos ", description: `${FACTS.description}\n`, services: [" Tuning", "Repairs "] });
+    await run(t, spaced);
+    expect(await facts(t.tenantId)).toMatchObject({ display_name: "Rowe Pianos", services: FACTS.services, time_zone: "UTC" });
+    for (const body of [spaced, req("general")]) expect(await s(t.tenantId, t.ownerId).applyTemplate(body)).toMatchObject({ replayed: true });
+    const sess = s(u.tenantId, u.ownerId), first = await sess.applyTemplate(req("agency", " UTC "));
+    expect([first.result.timeZone, await sess.applyTemplate(req("agency", " UTC "))]).toEqual(["UTC", { ...first, replayed: true }]);
+  });
+
+  it.each(["agency", "general"] as const)("aborts %s when the profile update changes no row (IT-4)", async (id) => {
+    const t = await env.freshTenant(), command = mkCmd(t.tenantId, TEMPLATE_APPLY_ACTION, "tenant_setup", t.tenantId, req(id), `template:${id}`);
+    const { idempotencyKey: _key, ...bound } = command;
+    const work = env.database.db.tenant(t.tenantId, (tx) => {
+      const query = (text: string, values?: unknown[]) => tx.query(text.replace(/^(UPDATE business_profiles .*?WHERE tenant_id=\$\d+)/s, "$1 AND false"), values);
+      return applyTemplateHandler.handle({ tx: { ...tx, query } as typeof tx, command, config: {}, now: env.clock.now(), clock: env.clock.now,
+        generateId: randomUUID, actionId: randomUUID, binding: { ...bound, tenantId: t.tenantId, actorId: t.ownerId } });
+    });
+    expect(await err(work)).toBeInstanceOf(NotFound);
+    expect((await counts(t.tenantId)).tenant_setups).toBe(0);
+  });
+
   // On the free plan the winner also uses up the one bookable resource, and the loser must not hear `plan_limit` (PL-27).
   it.each([["the same facts", req("general"), req("general"), null],
     ["other facts", req("general"), req("general", "UTC", { displayName: "Rowe" }), "setup_facts_differ"],
