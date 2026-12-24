@@ -87,7 +87,7 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
     const form = (fill: (c: QueryClient) => void) => render(h(GeneralSetup, { template: general, draft: null, onDraft: () => undefined, onBack: () => undefined }), fill);
     const html = form((c) => c.setQueryData(keys.business, { ...business, services: ["Tuning", "Repairs"], hours: {
       mon: { open: "09:00", close: "24:00" }, tue: null, wed: null, thu: null, fri: null, sat: null, sun: null } }));
-    has(html, "About your business", `value="${business.displayName.replace("&", "&")}"`, "Tuning\nRepairs", 'value="09:00"', 'value="00:00"',
+    has(html, "About your business", `value="${business.displayName}"`, "Tuning\nRepairs", 'value="09:00"', 'value="00:00"',
       "Check the result");
     expect([html.match(/data-testid="hours-/g)?.length, html.match(/type="time"/g)?.length, html.includes("details-changed")])
       .toEqual([7, 2, false]);
