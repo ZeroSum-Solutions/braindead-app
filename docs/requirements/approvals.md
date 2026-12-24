@@ -266,7 +266,7 @@ message to one address, not to whatever address the contact has when the worker 
   `destination_changed` and nothing is recorded. A proposal made during the call that binds
   another address than the one the call checked (the address changed in between) is left
   pending with the same 409, not approved. That answer may be lost, so a retry with the same key gives it again until the
-  call names the bound address; the same goes for a call that failed between the proposal and the approval (revision 13,
+  call names the bound address; the same goes for a call that stopped, or still runs, between the proposal and the approval (revision 13,
   not for an order reply, which has one address). A call that withdrew a stale proposal and failed
   before proposing again finishes both steps on a retry with the same key.
   An approval another owner decided stays theirs (409 `approved_by_other`) before any of this.

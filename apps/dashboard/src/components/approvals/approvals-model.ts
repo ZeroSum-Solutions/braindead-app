@@ -53,7 +53,9 @@ export const canRetry = ({ error }: Failure) => !(isApiError(error, "conflict") 
 export function queueRows(items: readonly ApprovalView[], failures: Failures, more = false): QueueRow[] {
   const here = new Set(items.map((a) => a.id)), last = more ? items.at(-1)?.requestedAt : undefined;
   const older = (a: ApprovalView) => last !== undefined && a.requestedAt <= last;
-  const closed = (f: Failure | undefined) => f !== undefined && (f.lateReject === true || !canRetry(f));
+  // Only the run asks for an address, so `no_email` says that the approval was recorded.
+  const closed = (f: Failure | undefined) => f !== undefined
+    && (f.lateReject === true || !canRetry(f) || (isApiError(f.error, "conflict") && f.error.reason === "no_email"));
   return [
     ...items.map((approval) => ({ approval, failure: failures.get(approval.id) ?? null, gone: closed(failures.get(approval.id)) })),
     ...[...failures.values()].filter((f) => !here.has(f.approval.id))

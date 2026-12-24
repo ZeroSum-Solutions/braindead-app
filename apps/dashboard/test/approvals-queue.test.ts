@@ -145,6 +145,8 @@ describe("what a card says and keeps", () => {
     // The answer counts before a list that did not reload, and before one that may go on.
     expect([gone([a, b], failed(b, err("approval_not_pending"), "reject"), false), gone([a, b], failed(c, err("destination_changed")), true),
       gone([a, b], { ...failed(c, OFF), lateReject: true }, true), gone([a, b], failed(b, err("plan_read_only")), false)]).toEqual([true, true, true, false]);
+    // Approved and then refused for want of an address: decided, wherever the list ends.
+    expect([gone([a, b], failed(c, err("no_email")), true), gone([a, b], failed(b, err("no_email")), false)]).toEqual([true, true]);
   });
 
   it("moves on to the card itself, then the next ones, then the ones before", () => {
