@@ -13,6 +13,7 @@ import { loadReply } from "../reads/inbox.js";
 
 export const DRAFT_REPLY_ACTION = "inbox.reply.draft", SEND_REPLY_ACTION = "inbox.reply.send"; // I-6: approval-gated.
 export const DISCARD_REPLY_ACTION = "inbox.reply.discard", RESUME_REPLY_ACTION = "inbox.reply.resume";
+export const REBIND_REPLY_ACTION = "inbox.reply.rebind"; // A-16; its handler is in approvals/rebind.ts.
 /** D-6 rev 6: customer's normalized email right now, or null if none is usable. */
 export async function currentEmail(tx: Transaction, t: string, contactId: string): Promise<string | null> {
   const c = await qFirst<{ normalized_email: string | null; e164_phone: string | null }>(tx,

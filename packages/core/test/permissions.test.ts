@@ -26,7 +26,7 @@ const BY_PERM: Record<string, string[]> = {
   customers: ["crm.contact.create-or-find", "crm.deal.create", "crm.deal.move-stage", "crm.deal.set-details",
     "crm.stage.create", "crm.stage.rename", "crm.stage.reorder", "crm.stage.archive", "crm.stage.restore", "contact.enrichment.block"],
   "inbox.drafts": ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", ORDER_REPLY_DRAFT_ACTION, "agent.kill", "agent.kind.kill", "browser.kill"],
-  approve: ["inbox.reply.resume", "approval.approve", "approval.reject"],
+  approve: ["inbox.reply.resume", "inbox.reply.rebind", "approval.approve", "approval.reject"],
   intake: ["intake.item.link", "intake.item.reject"],
   members: ["member.invite", "member.change-role", "member.remove"],
   publish: ["media.asset.upload", "media.variant.generate", "media.variant.approve", "media.variant.reject", "site.create",

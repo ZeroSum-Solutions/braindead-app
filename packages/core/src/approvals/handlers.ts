@@ -8,7 +8,7 @@ import { SEND_REPLY_ACTION, replySendPayload } from "../inbox/replies.js";
 import { PUBLIC_REQUEST_ACTION } from "../intake/public-request.js";
 import { requireMember } from "../members/access.js";
 import { cannotBeApproved } from "./policy.js";
-import { approvalRecord, loadApproval, standing } from "./records.js";
+import { approvalRecord, insertApproval, loadApproval, standing } from "./records.js";
 
 const result = async (tx: Transaction, tId: string, id: string, now: Date, status: string, key: string, actor: string) => {
   const row = await loadApproval(tx, tId, id);
@@ -35,11 +35,7 @@ export const requestApprovalHandler: ActionHandler = {
     // A-16: bind server-read destination address; requester cannot name one.
     const proposed = action.actionType === SEND_REPLY_ACTION && action.target.type === "inbox_reply"
       ? await replySendPayload(tx, t, action.target.id) : action.payload;
-    await tx.query(
-      `INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [t, p.approvalId, action.actionType, action.target.type, action.target.id, JSON.stringify(proposed),
-        p.summary, actorId, now, new Date(now.getTime() + p.expiresInMinutes * 60_000)]);
+    await insertApproval(tx, t, actorId, now, { ...p, action: { ...action, payload: proposed } });
     return result(tx, t, p.approvalId, now, "requested", "requestedBy", actorId);
   },
   mapError: (err) => pgErrCode(err) === "23505" && pgErrConstraint(err) === "approvals_pkey"

@@ -11,6 +11,7 @@ export const isApprovalAction = (t: string) => t.startsWith("approval.");
 export const isSiteAction = (t: string) => t.startsWith("site.");
 /** Member actions that require their dedicated edge route, worker principal, or direct decision. */
 export const NEVER_APPROVED_ACTIONS: ReadonlySet<string> = new Set([
+  "inbox.reply.rebind", // A-16: only the by-ID approve runs it.
   "calendar.google.connect", "wallet.topup.create", "plan.checkout.create", "connection.connect", "connection.disconnect",
   "catalog.intake.upload", "media.asset.upload", "media.variant.generate", "media.variant.stage", "media.variant.fail",
   "media.variant.reject", "tenant.template.apply", C.OUTREACH_CAMPAIGN_CREATE_ACTION, C.OUTREACH_PROSPECTS_IMPORT_ACTION,
