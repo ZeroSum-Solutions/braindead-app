@@ -15,6 +15,7 @@ describe("runFailure", () => {
     ["followup", { due: 2, finished: 0, drafted: 0, skipped: 0, stopped: 0, errors: 2 },
       { due: 2, finished: 1, drafted: 1, skipped: 0, stopped: 0, errors: 1 },
       { due: 0, finished: 0, drafted: 0, skipped: 0, stopped: 0, errors: 0 }],
+    ["followup", { due: 0, resumed: 0, errors: 1 }, { due: 1, resumed: 1, errors: 1 }, { due: 0, resumed: 0, errors: 0 }],
     ["calendar", { passes: 1, counts: { stepsFailed: 2, synced: 0, pushed: 0, notifications: 0 } },
       { passes: 1, counts: { stepsFailed: 1, synced: 3 } }, { passes: 1, counts: { stepsFailed: 0, synced: 0 } }],
     ["connections", { disconnected: 0, swept: 0, checked: 2, failed: 2, succeeded: 0 },

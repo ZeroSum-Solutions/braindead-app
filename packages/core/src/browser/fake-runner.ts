@@ -116,13 +116,21 @@ export function createFakeBrowserRunner(options: FakeRunnerOptions): FakeBrowser
       };
 
       for (;;) {
-        const stop = await hooks.beforeStep();
-        if (stop) return stopped(stop);
+        const admission = await hooks.beforeStep();
+        if (admission.stop) return stopped(admission.stop);
+        const { stepLimits } = admission;
         const input = { goal: { month: claim.month, startUrl: redact.url(startUrl) }, page: redact.deep(page),
           history: redact.deep(history), placeholders: ["{{username}}", "{{password}}"] };
+        const ask = { system: BROWSER_PLANNER_SYSTEM, input, schema: plannerActionSchema,
+          maxOutputTokens: Math.min(300, stepLimits.maxOutputTokens) };
+        if (options.model.requestBytes(ask) > stepLimits.maxRequestBytes) { // BT-9: nothing was sent, so the step costs nothing.
+          await hooks.recordStep({ action: "stop",
+            usage: { lane: "personal_data", model: options.model.model, inputTokens: 0, outputTokens: 0 } });
+          return stopped("cost_cap");
+        }
         modelRequests.push(JSON.stringify(input));
         let result;
-        try { result = await options.model.complete({ system: BROWSER_PLANNER_SYSTEM, input, schema: plannerActionSchema, maxOutputTokens: 300 }, signal); }
+        try { result = await options.model.complete(ask, signal); }
         catch (err) { if (signal?.aborted) throw err; return stopped("model_error"); }
         const usage = { lane: "personal_data" as const, model: result.model, ...result.usage };
         const parsed = plannerActionSchema.safeParse(result.output);
@@ -135,53 +143,60 @@ export function createFakeBrowserRunner(options: FakeRunnerOptions): FakeBrowser
         const real = (href: string) => matchRedacted(
           [...(cur?.elements.map((e) => e.href) ?? []), ...(cur?.forms.map((f) => f.action) ?? []), cur?.url, startUrl]
             .filter((s): s is string => typeof s === "string"), (s) => s, href) ?? href;
+        /** BT-9: the model answered, so its usage is reported although the step failed. */
+        const fail = async (reason: BrowserStopReason) => { await hooks.recordStep({ action: "stop", usage }); return stopped(reason); };
         let denied: BrowserStopReason | null = null;
         let eventUrl: string | undefined;
         let eventAction: "sign_in" | "open" | "click_link" | "set_date_filter" | "download" = "open";
         const track = (res: Awaited<ReturnType<typeof request>>) => { if ("denied" in res) denied = res.denied; return res; };
 
-        if (act.action === "sign_in") {
-          const form = cur?.forms.find((f) => f.fields.includes("password"));
-          if (!creds) return stopped("needs_owner");
-          if (!form) return stopped("runner_error");
-          const body = new URLSearchParams(Object.entries(act.fields).map(([k, v]) =>
-            [k, v.replaceAll("{{username}}", creds.username).replaceAll("{{password}}", creds.password)]));
-          eventAction = "sign_in";
-          const res = track(await request("POST", (eventUrl = resolve(form.action)), "form", body));
-          if (!("denied" in res) && res.status === 401) return stopped("needs_owner");
-          if (!("denied" in res)) page = parsePage(res.url, new TextDecoder().decode(res.bytes));
-        } else if (act.action === "open") track(await load((eventUrl = real(act.url))));
-        else if (act.action === "click_link" || act.action === "click_button") {
-          eventAction = "click_link";
-          const el = act.action === "click_link"
-            ? matchRedacted((cur?.elements ?? []).filter((e) => e.href !== null), (e) => e.href!, act.href)
-            : cur?.elements.filter((e) => e.kind === "button")[act.index];
-          if (!el) return stopped("runner_error");
-          eventUrl = el.href ? resolve(el.href) : cur?.url;
-          for (const line of el.requests) {
-            const [verb, path] = line.split(/\s+/, 2);
-            if ("denied" in track(await request(verb ?? "GET", resolve(path ?? "/"), "fetch"))) {
-              eventUrl = resolve(path ?? "/"); break;
+        try {
+          if (act.action === "sign_in") {
+            const form = cur?.forms.find((f) => f.fields.includes("password"));
+            if (!creds) return fail("needs_owner");
+            if (!form) return fail("runner_error");
+            const body = new URLSearchParams(Object.entries(act.fields).map(([k, v]) =>
+              [k, v.replaceAll("{{username}}", creds.username).replaceAll("{{password}}", creds.password)]));
+            eventAction = "sign_in";
+            const res = track(await request("POST", (eventUrl = resolve(form.action)), "form", body));
+            if (!("denied" in res) && res.status === 401) return fail("needs_owner");
+            if (!("denied" in res)) page = parsePage(res.url, new TextDecoder().decode(res.bytes));
+          } else if (act.action === "open") track(await load((eventUrl = real(act.url))));
+          else if (act.action === "click_link" || act.action === "click_button") {
+            eventAction = "click_link";
+            const el = act.action === "click_link"
+              ? matchRedacted((cur?.elements ?? []).filter((e) => e.href !== null), (e) => e.href!, act.href)
+              : cur?.elements.filter((e) => e.kind === "button")[act.index];
+            if (!el) return fail("runner_error");
+            eventUrl = el.href ? resolve(el.href) : cur?.url;
+            for (const line of el.requests) {
+              const [verb, path] = line.split(/\s+/, 2);
+              if ("denied" in track(await request(verb ?? "GET", resolve(path ?? "/"), "fetch"))) {
+                eventUrl = resolve(path ?? "/"); break;
+              }
             }
+            if (!denied && el.href) track(await load(resolve(el.href)));
+          } else if (act.action === "set_date_filter") {
+            const form = cur?.forms.find((f) => f.fields.includes("month"));
+            if (!form) return fail("runner_error");
+            const t = new URL(resolve(form.action)); t.searchParams.set("month", act.month);
+            eventAction = "set_date_filter"; track(await load((eventUrl = t.href)));
+          } else if (act.action === "download") {
+            eventAction = "download";
+            const res = track(await request("GET", (eventUrl = resolve(real(act.href))), "document"));
+            if (!("denied" in res)) {
+              const name = redact.text(new URL(res.url).pathname.split("/").pop() ?? "invoice.pdf");
+              if (!(await hooks.saveArtifact({ kind: "invoice_pdf", name, bytes: res.bytes })).duplicate) artifacts += 1;
+            }
+          } else {
+            const form = cur?.forms[act.index];
+            if (!form) return fail("runner_error");
+            eventAction = "click_link";
+            track(await request(form.method, (eventUrl = resolve(form.action)), "form", new URLSearchParams()));
           }
-          if (!denied && el.href) track(await load(resolve(el.href)));
-        } else if (act.action === "set_date_filter") {
-          const form = cur?.forms.find((f) => f.fields.includes("month"));
-          if (!form) return stopped("runner_error");
-          const t = new URL(resolve(form.action)); t.searchParams.set("month", act.month);
-          eventAction = "set_date_filter"; track(await load((eventUrl = t.href)));
-        } else if (act.action === "download") {
-          eventAction = "download";
-          const res = track(await request("GET", (eventUrl = resolve(real(act.href))), "document"));
-          if (!("denied" in res)) {
-            const name = redact.text(new URL(res.url).pathname.split("/").pop() ?? "invoice.pdf");
-            if (!(await hooks.saveArtifact({ kind: "invoice_pdf", name, bytes: res.bytes })).duplicate) artifacts += 1;
-          }
-        } else {
-          const form = cur?.forms[act.index];
-          if (!form) return stopped("runner_error");
-          eventAction = "click_link";
-          track(await request(form.method, (eventUrl = resolve(form.action)), "form", new URLSearchParams()));
+        } catch (err) { // The run ends with this error; the bill must still arrive.
+          await hooks.recordStep({ action: "stop", usage }).catch(() => undefined);
+          throw err;
         }
         const loc = eventUrl ? { url: eventUrl } : {};
         if (denied) return await record({ action: "stop", ...loc, usage }), stopped(denied);

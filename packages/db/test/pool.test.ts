@@ -102,6 +102,8 @@ describe("runtime pool bounds and readiness", () => {
       }, so);
     await check(async (db) => {
       const running = qa(db, "SELECT pg_sleep(5)"); let pid: number | undefined;
+      // The lost connection can reject this before the terminate below answers; "return running" still checks the error.
+      running.catch(() => undefined);
       for (let i = 0; i < 100 && pid === undefined; i++) {
         pid = (await pq<{ pid: number }>(
           "SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND query LIKE 'SELECT pg_sleep(5)%' LIMIT 1")).rows[0]?.pid;

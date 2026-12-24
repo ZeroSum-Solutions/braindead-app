@@ -4,12 +4,14 @@ import {
   type AgentKindStatus, type CreateTemplateRevisionRequest, type DeliveryChannel, type FollowUpRun, type FollowUpSettings,
   type FollowUpSkipReason, type FollowUpStatus, type FollowUpStopReason, type TemplatedKind, type TemplateRevision,
 } from "@zs/contracts";
+import { READ_ONLY_MESSAGE } from "./api/errors";
 import { listed, plural } from "./plural";
 
 export const STOP_REASONS: Record<FollowUpStopReason, string> = {
   global_killed: "support paused the agent", disabled: "the agent was turned off", tenant_killed: "the team stopped the agent",
   quiet_hours: "it was quiet hours", daily_cap: "it reached the daily draft limit",
   cost_cap: "it reached the daily cost limit for the writing service", stalled: "the run stopped answering, so it was closed",
+  company_budget: "your agents and website tasks together reached the company's daily limit",
 };
 export const SKIP_REASONS: Record<FollowUpSkipReason, string> = {
   no_email: "no email address on file",
@@ -77,19 +79,25 @@ export const dollars = (micros: number) => {
 };
 export function costLine(status: Pick<FollowUpStatus, "costSpentMicros" | "costCapMicros" | "costWarning">) {
   const text = `Writing service cost in the last 24 hours: ${dollars(status.costSpentMicros)} of ${dollars(status.costCapMicros)}.`;
-  return { text: status.costWarning ? `${text} That is over 80% of the limit.` : text, warning: status.costWarning };
+  return { text: status.costWarning ? `${text} That is 80% of the limit or more.` : text, warning: status.costWarning };
+}
+/** agents.md G-22: what every agent and website task spent together. Null while the API does not send it, and while the business is read-only. */
+export function companyCostLine({ companyBudget: b }: Pick<FollowUpStatus, "companyBudget">) {
+  if (!b?.capMicros) return null;
+  const text = `Your agents and website tasks together, last 24 hours: ${dollars(b.spentMicros)} of the company's daily limit of ${dollars(b.capMicros)}.`;
+  return { text: b.warning ? `${text} That is 80% of the limit or more.` : text, warning: b.warning };
 }
 
 function blockedText(
   blockedBy: FollowUpStopReason | null,
   s: { quietStartMinute: number; quietEndMinute: number; timeZone: string },
-  c: { disabled: string | null; verb: string; quiet: string; daily: string; cost: string },
+  c: { disabled: string | null; verb: string; quiet: string; daily: string; cost: string; company: string | null },
 ): string | null {
   if (!blockedBy) return null;
   const msgs: Record<FollowUpStopReason, string | null> = {
     disabled: c.disabled, global_killed: `Support paused it. Nothing is ${c.verb} until support turns it back on.`,
     tenant_killed: `It is stopped. Nothing is ${c.verb} until an owner resumes it.`,
-    quiet_hours: `It is quiet hours (${quietHoursLabel(s)}). ${c.quiet}`, daily_cap: c.daily, cost_cap: c.cost,
+    quiet_hours: `It is quiet hours (${quietHoursLabel(s)}). ${c.quiet}`, daily_cap: c.daily, cost_cap: c.cost, company_budget: c.company,
     stalled: "A run stopped answering and was closed. The next run starts fresh.",
   };
   return msgs[blockedBy];
@@ -97,13 +105,18 @@ function blockedText(
 export function blockedSentence(status: FollowUpStatus, reach: AgentReach = { runnable: true }): string | null {
   if (!reach.runnable && !status.globalKilled && !status.killed && status.settings.enabled)
     return "No writing service is connected yet, so it drafts nothing.";
-  const [spent, cap] = [dollars(status.costSpentMicros), dollars(status.costCapMicros)];
+  const [spent, cap] = [dollars(status.costSpentMicros), dollars(status.costCapMicros)], shared = status.companyBudget;
+  // Only a read-only business has no budget at all (G-22), and only fixing its billing helps.
+  if (shared?.capMicros === 0 && (status.blockedBy === "cost_cap" || status.blockedBy === "company_budget"))
+    return READ_ONLY_MESSAGE;
   return blockedText(status.blockedBy, status.settings, {
     disabled: "It is turned off. An owner can turn it on in the agent's settings.",
     verb: "drafted", quiet: "It drafts again when they end.",
     daily: `It drafted ${status.settings.maxDraftsPerDay} follow-ups in the last 24 hours, its daily limit. ` +
       "It drafts again as that count drops.",
     cost: `The writing service cost ${spent} in the last 24 hours, its daily limit of ${cap}. It drafts again as that cost drops.`,
+    company: `Your agents and website tasks together used the company's daily limit${shared ? ` of ${dollars(shared.capMicros)}` : ""}. ` +
+      "It drafts again as that cost drops.",
   });
 }
 export const kindBlockedSentence = (status: AgentKindStatus): string | null => blockedText(status.blockedBy, status.settings, {
@@ -111,6 +124,7 @@ export const kindBlockedSentence = (status: AgentKindStatus): string | null => b
   daily: "It sent the most messages allowed in a day. It sends again as that count drops.",
   cost: `The writing service cost ${dollars(status.costSpentMicros)} in the last 24 hours, its daily limit. ` +
     "Suggestions wait until that cost drops.",
+  company: null, // The server never blocks these kinds with it (G-22).
 });
 
 export interface SettingsForm {

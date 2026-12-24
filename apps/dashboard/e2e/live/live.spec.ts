@@ -226,13 +226,32 @@ test("answers slots for an unknown calendar with 403 and says so in the booking 
     const url = new URL(route.request().url()); url.searchParams.set("resourceId", unknown); return route.continue({ url: url.toString() });
   });
   await page.goto("/calendar");
-  await expectAlert(page.getByRole("main"), CALENDAR_UNAVAILABLE); await expectGone(btn(page, "Try again"));
+  // The calendar opens on Week when nothing is booked today, and on Day otherwise.
+  for (const view of ["Week", "Day"]) {
+    await clickBtn(page, view, true);
+    await expect(btn(page, `Previous ${view.toLowerCase()}`)).toBeVisible();
+    await expectAlert(page.getByRole("main"), CALENDAR_UNAVAILABLE); await expectGone(btn(page, "Try again"));
+  }
   await clickBtn(page, "Book appointment");
   const dialog = dlg(page, "Book an appointment");
   await expectAlert(dialog, CALENDAR_UNAVAILABLE); await expectGone(btn(page, "Try again"));
   await expectDialogInset(page);
   await dialog.evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
   await viewportShot(page, "17-calendar-unavailable", info.project.name, LIVE_PREFIX);
+});
+
+test("says when a week's open times could not load, and shows them after another try", async ({ page }, info) => {
+  const slots = `${LIVE.webUrl}/api/v1/booking/slots?*`;
+  await page.route(slots, (route) => route.fulfill({ status: 500, json: demoErrorBody("Internal") }));
+  await page.goto("/calendar"); await clickBtn(page, "Week", true); await clickBtn(page, "Next week");
+  const main = page.getByRole("main"), openDays = main.locator('[data-day-status="Open"]');
+  // The page tries a 500 three times over 3 seconds before it says so.
+  await expect(main.getByRole("alert")).toHaveText(/^Open times could not load\. Something went wrong on our side\. Try again\./, { timeout: 10_000 });
+  await expectGone(openDays); expect(await seriousAxe(page)).toEqual([]);
+  await viewportShot(page, "23-week-open-times-failed", info.project.name, LIVE_PREFIX);
+  await page.unroute(slots);
+  await clickBtn(main, "Try again");
+  await expect(openDays.first()).toBeVisible(); await expectGone(main.getByRole("alert"));
 });
 
 test("retries a booking whose answer was lost with the same key, and the API replays it", async ({ page }) => {
@@ -298,7 +317,9 @@ test("shows no sample data anywhere and turns off writes that would not reach th
   await expect(business.getByLabel("Business name")).toBeEnabled();
   await expect(business.getByLabel("Business name")).not.toHaveValue("");
   await expect(btn(business, "Save changes")).toBeDisabled();
-  await expectGone(page.getByRole("switch"));
+  // The opening hours save through the API with "Save changes" (business-profile.md BP-16); no other switch may appear here.
+  await expect(page.getByRole("switch")).toHaveCount(7);
+  await expect(page.getByRole("switch", { name: /^Open on (Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day$/ })).toHaveCount(7);
 });
 
 test("reloads and allows a retry when the API reports a concurrent update", async ({ page }, info) => {
@@ -323,6 +344,7 @@ test("keeps a deal unmovable, and says so, when the reload after a conflict fail
   await page.route(stage, (r) => r.fulfill({ status: 409, json: apiError("Conflict", { reason: "stale_revision" }) }));
   await openPipeline(page, info.project.name === "phone", "Design");
   const card = dealCard(page, title);
+  await expect(card).toBeVisible(); // Only the reload may fail: on desktop the first load can still be on its way here.
   let abort = true;
   await page.route(`${LIVE.webUrl}/api/v1/crm/deals?*`, (r) => (abort ? r.abort("connectionreset") : r.continue()));
   await card.getByRole("combobox").selectOption({ label: "Deposit" });

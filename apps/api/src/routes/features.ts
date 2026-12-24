@@ -1,8 +1,8 @@
 import { CONNECT_ATTEMPT_HEADER, CONNECT_GRANT_HEADER, SITE_BLOB_MAX_BYTES } from "@zs/contracts";
 import {
   apiErrorBody, createAutomationAdmin, createAutomationInbound, createAutomationSites, type AutomationEdgeConfig,
-  type AutomationKeySecrets, type EdgeDependencies, type EnrichmentSession, type FollowUpAgent, type TemplateSession,
-  type TemplatedAgents, type createConnectionsSession, type createOutreachSession, type createShopifyClaimsSession,
+  type AutomationKeySecrets, type EdgeDependencies, type EnrichmentSession, type ExportSession, type FollowUpAgent,
+  type TemplateSession, type TemplatedAgents, type createConnectionsSession, type createOutreachSession, type createShopifyClaimsSession,
 } from "@zs/core";
 import { takeTokenLimit } from "../mcp/routes.js";
 import type { RateLimit, RateLimiter } from "../public/limiter.js";
@@ -47,6 +47,15 @@ export const followUpRoutes = (agentFor?: (c: AppContext) => FollowUpAgent) => r
   ["get", "/runs", (c) => c.var.session.listFollowUpRuns(c.req.query())],
   ["get", "/runs/:id", (c) => c.var.session.getFollowUpRun(pid(c))],
   ...(agentFor ? ([["post", "/runs", async (c) => agentFor(c).runForMember(c.var.session.principal, await body(c), key(c)), 201]] satisfies RouteDef[]) : []),
+]);
+
+/** G-28: the tenant stop, and the owner's decision on each send it holds. */
+export const agentStopRoutes = () => routes([
+  ["get", "/", (c) => c.var.session.getAgentStop()],
+  ["post", "/", async (c) => c.var.session.stopAgents(await body(c), key(c))],
+  ["post", "/resume", async (c) => c.var.session.resumeAgents(await body(c), key(c))],
+  ["post", "/sends/:id/release", async (c) => c.var.session.releaseHeldSend(pid(c), await body(c), key(c))],
+  ["post", "/sends/:id/discard", async (c) => c.var.session.discardHeldSend(pid(c), await body(c), key(c))],
 ]);
 
 export function agentKindRoutes(templates?: TemplateRouteFactories) {
@@ -102,6 +111,12 @@ export const outreachRoutes = (session: (c: AppContext) => ReturnType<typeof cre
   ["post", "/prospects/:id/stop", (c) => session(c).stopProspect(pid(c), key(c))],
   ["get", "/mailboxes", (c) => session(c).listMailboxes()],
 ]);
+
+/** data-export.md EX-4, EX-6. */
+export const exportRoutes = (session: (c: AppContext) => ExportSession) => routes([
+  ["post", "/", (c) => session(c).start(key(c)), 201],
+  ["get", "/:id/files/:file", (c) => session(c).readFile(pid(c), pid(c, "file"), c.req.query())],
+], noStoreApp());
 
 export const shopifyClaimsRoutes = (session: (c: AppContext) => ReturnType<typeof createShopifyClaimsSession>) => routes([
   ["post", "/", (c) => session(c).start(c.var.signal), 201],

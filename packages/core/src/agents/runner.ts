@@ -1,4 +1,4 @@
-// M6 run loop (agents.md G-6..G-9, G-15..G-17).
+// M6 run loop (agents.md G-6..G-9, G-15..G-17, G-22, G-29).
 import {
   followUpDecisionOutputSchema, followUpDraftSchema, followUpRunOutputSchema, isStopReason,
   type ActionCommand, type ActionResult, type AgentKind, type FollowUpRunDetail,
@@ -34,6 +34,8 @@ export interface FollowUpRunDeps {
   readonly modelPrices?: ModelPrices; readonly modelTimeoutMs?: number;
   readonly timers?: RunTimers; readonly killPollMs?: number;
   readonly dispatch: (command: ActionCommand) => Promise<ActionResult>;
+  /** G-29: throws `lease_lost` once the run is another worker's, so no more model calls are paid for it. */
+  readonly requireClaim?: (tx: Transaction) => Promise<void>;
 }
 const KIND: AgentKind = "inquiry_followup";
 export const followUpRunId = (tenantId: string, key: string) => derivedId(tenantId, key, "agent-run");
@@ -45,19 +47,35 @@ async function precheck(tx: Transaction, tenantId: string, candidate: Candidate,
   return stop ? { stop, skip: null } : { stop: null, skip: await checkCandidate(tx, tenantId, candidate, controls.settings, now) };
 }
 
-export async function runFollowUps(
-  deps: FollowUpRunDeps, tenantId: string, input: { readonly key: string; readonly requestedBy: string | null },
+export interface FollowUpRunRef { readonly runId: string; readonly requestedBy: string | null }
+/** G-6: opens the run, or answers it as it stands when it is open or closed already. */
+export async function openFollowUpRun(
+  { db, dispatch, config }: Pick<FollowUpRunDeps, "db" | "dispatch" | "config">, tenantId: string, { runId, requestedBy }: FollowUpRunRef,
 ): Promise<FollowUpRunDetail> {
-  const runId = followUpRunId(tenantId, input.key);
+  const detail = () => db.tenant(tenantId, (tx) => getRun(tx, tenantId, runId));
+  const found = await detail();
+  if (found) return found;
+  parseOrFail(followUpRunOutputSchema, await dispatch(agentCommand(tenantId, START_RUN_ACTION, `agent:start:${runId}`, "agent_run", runId,
+    { runId, requestedBy, maxDecisions: config.maxCandidatesPerRun })));
+  return (await detail())!;
+}
+export const finishFollowUpRun = async (
+  dispatch: FollowUpRunDeps["dispatch"], tenantId: string, runId: string, stopReason: FollowUpStopReason | null,
+) => parseOrFail(followUpRunOutputSchema,
+  // The reason is in the key: whoever comes second with another one gets the closed run as it stands.
+  await dispatch(agentCommand(tenantId, FINISH_RUN_ACTION, `agent:finish:${runId}${stopReason ? `:${stopReason}` : ""}`, "agent_run", runId,
+    { runId, stopReason }))).result;
+
+export async function runFollowUps(deps: FollowUpRunDeps, tenantId: string, input: FollowUpRunRef): Promise<FollowUpRunDetail> {
+  const { runId } = input;
   const read = <T>(work: (tx: Transaction) => Promise<T>) => deps.db.tenant(tenantId, work);
   const now = () => new Date(deps.clock.now().getTime());
   const prices = deps.modelPrices ?? FAKE_MODEL_PRICES;
   const timeoutMs = deps.modelTimeoutMs ?? DEFAULT_MODEL_TIMEOUT_MS;
   priceFor(prices, deps.model.model);
-  const cmd = (action: string, key: string, type: "agent_run" | "agent_followup", id: string, payload: Record<string, unknown>) =>
-    deps.dispatch(agentCommand(tenantId, action, key, type, id, payload));
   const decide = async (action: string, key: string, payload: Record<string, unknown> & { followupId: string }) =>
-    parseOrFail(followUpDecisionOutputSchema, await cmd(action, key, "agent_followup", payload.followupId, payload)).result;
+    parseOrFail(followUpDecisionOutputSchema, await deps.dispatch(
+      agentCommand(tenantId, action, key, "agent_followup", payload.followupId, payload))).result;
   const warn = (at: Date) => warnCost(deps.dispatch, tenantId, KIND, COST_WARN_ACTION,
     async () => (await read((tx) => loadControls(tx, tenantId, false))).settings.timeZone, at,
     (error) => deps.report?.({ tenantId, runId, intakeItemId: "", error }));
@@ -66,10 +84,10 @@ export async function runFollowUps(
 
   return runAgentLoop<Candidate, FollowUpStopReason, FollowUpRunDetail>({
     read, tenantId, runId, loadDetail: (tx) => getRun(tx, tenantId, runId),
-    start: async () => parseOrFail(followUpRunOutputSchema, await cmd(START_RUN_ACTION, `agent:start:${runId}`, "agent_run", runId,
-      { runId, requestedBy: input.requestedBy, maxDecisions: deps.config.maxCandidatesPerRun })),
-    loadCandidates: (rem) => read(async (tx) =>
-      findCandidates(tx, tenantId, (await loadControls(tx, tenantId, false)).settings, now(), rem, runId)),
+    start: () => openFollowUpRun(deps, tenantId, input),
+    // Never more than this worker's own limit, which its lease and the scheduler's budget are made for (G-13, G-29).
+    loadCandidates: (rem) => read(async (tx) => findCandidates(tx, tenantId, (await loadControls(tx, tenantId, false)).settings, now(),
+      Math.min(rem, deps.config.maxCandidatesPerRun), runId)),
     itemKey: (c) => `agent:item:${runId}:${c.intakeItemId}`,
     decidedElsewhere: async (c) => {
       const done = await read((tx) => loadDecision(tx, tenantId, derivedId(tenantId, `agent:item:${runId}:${c.intakeItemId}`, "agent-followup")));
@@ -77,8 +95,7 @@ export async function runFollowUps(
     },
     isStop: (r): r is FollowUpStopReason => isStopReason(r as never),
     onError: (c, error) => deps.report?.({ tenantId, runId, intakeItemId: c.intakeItemId, error }),
-    finish: (stopReason) => cmd(FINISH_RUN_ACTION, `agent:finish:${runId}`, "agent_run", runId, { runId, stopReason })
-      .then((res) => parseOrFail(followUpRunOutputSchema, res)),
+    finish: (stopReason) => finishFollowUpRun(deps.dispatch, tenantId, runId, stopReason),
     async step(c, key) {
       const followupId = derivedId(tenantId, key, "agent-followup");
       const ref = { followupId, runId, intakeItemId: c.intakeItemId, contactId: c.contactId };
@@ -86,19 +103,26 @@ export async function runFollowUps(
       if (checked.stop) return checked.stop;
       if (checked.skip) { await decide(SKIP_ACTION, `${key}:skip`, { ...ref, reason: checked.skip }); return null; }
       const prompt = await read((tx) => buildPrompt(tx, tenantId, c));
-      const res = await read((tx) => reserveModelCall(tx, tenantId, {
-        callKeyBase: `agent:${KIND}:model:${runId}:${c.intakeItemId}`, runId, kind: KIND,
-        subjectId: c.intakeItemId, lane: deps.model.lane, model: deps.model.model,
-      }, worstCase(prices, deps.model.model, deps.model.request(prompt)), now));
+      const res = await read(async (tx) => {
+        const reserved = await reserveModelCall(tx, tenantId, {
+          callKeyBase: `agent:${KIND}:model:${runId}:${c.intakeItemId}`, runId, kind: KIND,
+          subjectId: c.intakeItemId, lane: deps.model.lane, model: deps.model.model,
+        }, worstCase(prices, deps.model, deps.model.request(prompt)), now);
+        await deps.requireClaim?.(tx); // Last, because the claim can end while this waits for its locks.
+        return reserved;
+      });
       if (res.status === "run_closed") return null;
       if (res.status === "cost_cap") {
         if (atWarningLine(res.spent, res.capMicros)) await warn(now());
         return "cost_cap";
       }
-      if (res.status === "exists") throw new Error("A model call for this inquiry is already out");
+      if (res.status === "company_budget") return "company_budget";
+      if (res.status === "agents_stopped") return "tenant_killed";
+      // G-29: a worker that died left this call out. Its answer is lost and may be billed, so only the next run asks again.
+      if (res.status === "exists") { await decide(SKIP_ACTION, `${key}:skip`, { ...ref, reason: "model_error" }); return null; }
       const call = await executeReservedCall({
-        read, tenantId, runId, callKey: res.callKey, prices, model: deps.model.model,
-        spentAfter: res.spentAfter, capMicros: res.capMicros, warn, now, timeoutMs,
+        read, tenantId, runId, prices, model: deps.model.model, reserved: res, warn, now, timeoutMs, requireClaim: deps.requireClaim,
+        onOverrun: (error) => deps.report?.({ tenantId, runId, intakeItemId: c.intakeItemId, error }),
         timeoutError: () => new ModelTimedOut(timeoutMs), timers: deps.timers ?? globalThis,
         poll: { intervalMs: deps.killPollMs ?? DEFAULT_KILL_POLL_MS,
           check: () => read(async (tx) => gate(await loadControls(tx, tenantId, false), await readGlobalKilled(tx, false), deps.clock.now())) },

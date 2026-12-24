@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { AGENT_KINDS, NotFound, TenantDenied, actionLogPageSchema } from "@zs/contracts";
+import { AGENT_KINDS, NotFound, SEATS, TenantDenied, actionLogPageSchema } from "@zs/contracts";
 import {
   agentActorId, automationActorId, emailFeedbackActorId, enrichmentActorId, imageActorId, inboundSmsActorId,
-  intakeWorkerActorId, outreachOperatorActorId, publicIntakeActorId, smsStatusActorId, transcriptionActorId,
+  intakeWorkerActorId, outreachOperatorActorId, publicIntakeActorId, seatActorId, smsStatusActorId, transcriptionActorId,
   unsubscribeActorId, voiceActorId,
 } from "../src/index.js";
 import { derivedId } from "../src/edge/ids.js";
@@ -138,6 +138,7 @@ describe("action log", () => {
       [(t: string) => automationActorId(t, tokenId), "automation"],
     ] as [(t: string) => string, string][]) expect(map.get(fn(env.a))).toEqual({ kind: "system", name });
     for (const a of AGENT_KINDS) expect(map.get(agentActorId(env.a, a))).toEqual({ kind: "agent", agent: a });
+    for (const s of SEATS) expect(map.get(seatActorId(env.a, s))).toEqual({ kind: "seat", seat: s });
   });
 
   it("pages newest first stably, keeps tied timestamps apart, and refuses bad cursors/limit", async () => {

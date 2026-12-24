@@ -2,7 +2,7 @@ import { z } from "zod";
 import { cmdSchema, httpsUrl, idSchema, int, intRange, nonnegInt, obj } from "./primitives.js";
 import type { FollowUpStopReason } from "./agents.js";
 
-/** Hub plan subscriptions (plans.md PL-1..PL-27). */
+/** Hub plan subscriptions (plans.md PL-1..PL-29). */
 export const PLAN_CHECKOUT_CREATE_ACTION = "plan.checkout.create";
 export const hubPlanSchema = z.enum(["solo", "studio", "pro"]);
 export type HubPlan = z.infer<typeof hubPlanSchema>;
@@ -26,15 +26,22 @@ const mkLimits = (
 });
 export const PLAN_CATALOG: Readonly<Record<HubPlan, PlanCatalogEntry>> = Object.freeze({
   solo: { plan: "solo", name: "Solo", prices: { month: 4_900, year: 49_000 }, foundingPrices: null,
-    limits: mkLimits(2, 1, 1, 0, false, false, 100, 1_000) },
+    limits: mkLimits(2, 1, 1, 0, true, false, 100, 1_000) },
   studio: { plan: "studio", name: "Studio", prices: { month: 9_900, year: 99_000 },
     foundingPrices: { month: 6_900, year: 69_000 }, limits: mkLimits(6, 3, 3, 2, true, false, 100, 4_000) },
   pro: { plan: "pro", name: "Pro", prices: { month: 19_900, year: 199_000 },
     foundingPrices: { month: 13_900, year: 139_000 }, limits: mkLimits(15, 10, 10, 10, true, true, 300, 15_000) },
 });
 export const FREE_PLAN_LIMITS: PlanLimits = Object.freeze(mkLimits(1, 1, 1, 1, false, false, 5, 100));
+/** PL-29: what a tester code gives, with no card. */
+export const TESTER_GRANT = Object.freeze({ plan: "solo", days: 14 } as const);
 export const EMAIL_ALLOWANCE_WINDOW_DAYS = 30;
 export const planModelCapMicros = (limits: PlanLimits) => limits.agentDailyCapCents * 10_000;
+/** What all agents of one company may spend on model calls in 24 hours, in USD cents (agents.md G-22). */
+export const COMPANY_DAILY_BUDGET_CENTS: Readonly<Record<HubPlan | "free" | "comped", number>> = Object.freeze({
+  free: 5, solo: 100, studio: 100, pro: 300, comped: 300,
+});
+export const companyDailyBudgetMicros = (standing: HubPlan | "free" | "comped") => COMPANY_DAILY_BUDGET_CENTS[standing] * 10_000;
 
 export const PLAN_FEATURE_KINDS = ["appointment_reminder", "review_request", "inquiry_followup", "missed_call_textback"] as const;
 export const planFeatureKindSchema = z.enum(PLAN_FEATURE_KINDS);
@@ -44,12 +51,13 @@ export const PLAN_FEATURE_OFF_REASONS = [
 ] as const;
 export type PlanFeatureOffReason = (typeof PLAN_FEATURE_OFF_REASONS)[number];
 export type PlanFeatureSwitch = "on" | PlanFeatureOffReason;
-export const PLAN_FEATURE_BLOCKS = ["global_killed", "disabled", "tenant_killed", "quiet_hours", "cost_cap"] as const;
+export const PLAN_FEATURE_BLOCKS = ["global_killed", "disabled", "tenant_killed", "quiet_hours", "cost_cap", "company_budget"] as const;
 export type PlanFeatureBlock = (typeof PLAN_FEATURE_BLOCKS)[number];
 export const planFeatureBlock = (reason: FollowUpStopReason | null): PlanFeatureBlock | null =>
   reason !== null && (PLAN_FEATURE_BLOCKS as readonly string[]).includes(reason) ? (reason as PlanFeatureBlock) : null;
 const BLOCK_REASONS: Readonly<Record<PlanFeatureBlock, PlanFeatureOffReason>> = Object.freeze({
   global_killed: "paused", disabled: "disabled", tenant_killed: "stopped", quiet_hours: "quiet_hours", cost_cap: "no_budget",
+  company_budget: "no_budget",
 });
 interface PlanFeatureInputs {
   readonly readOnly: boolean; readonly running: boolean; readonly blockedBy: PlanFeatureBlock | null;

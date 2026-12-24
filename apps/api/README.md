@@ -134,6 +134,18 @@ The migration `20261111100000_plan_grant.sql` must be applied first. Deploy the 
 before the API: a granted tenant's plan read carries a `grant` key that an older dashboard's
 strict schema rejects.
 
+The company model budget (agents.md G-22) has the same order: apply its migration
+(`..._company_budget.sql`), then deploy the dashboard, then the API and the workers. A worker that runs before
+the migration cannot store the stop reason `company_budget`; an older dashboard rejects the
+`companyBudget` key of the agent status and every run list that holds that stop reason. To roll back,
+roll back the API and the workers only: keep the dashboard and the migration, because a stored
+`company_budget` run stays. Older workers do not hold the company budget.
+
+The tenant stop (agents.md G-28) too: its migration (`..._agent_tenant_stop.sql`), the dashboard, the
+workers, then the API. An older worker ignores holds and would send a held message, so the workers never
+go after the API. Nobody uses the stop until the old API's last request has ended (30 seconds). To roll back, roll back the API only, and first settle the tenants that are stopped or
+have held messages: the older API can neither resume them nor stop their agents (G-28 has the steps).
+
 ## Environment
 
 | Variable | Meaning |
@@ -283,10 +295,18 @@ The verifiers (`createHs256Verifier`, `createJwksVerifier`) and the steps above 
 | `GET /v1/inbox/threads?limit&(cursor|offset)` | page of `ThreadSummary`, latest activity first: one `customer` thread (`c_<contactId>`) per contact with a website request or a reply that is not discarded, one `visitor` thread (`v_<intakeItemId>`) per request not linked to a contact. Owners and staff |
 | `GET /v1/inbox/threads/:threadId` | the summary plus `phone`, `entries` (requests and replies, oldest first, the latest 200) and `olderEntries`; 400 for a malformed ID, 404 for an unknown or another tenant's thread. Owners and staff |
 | `POST /v1/inbox/replies` `{ contactId, body, subject? }` | 201 draft reply (body 1..5000 characters, subject one line 1..200, default "Message from <business name>"), plus a pending approval to send it (`inbox.reply.send`, see `/v1/approvals`); 403 for another tenant's contact. Owners and staff |
-| `POST /v1/inbox/replies/:id/approve` `{ destination? }` | 200 approved reply: approves the reply's open approval (proposing a new one if it expired or was withdrawn) and runs the send as this owner, writing one outbox event `message.send_requested` with the exact subject and text and the bound `destination` (approvals.md A-16); a same-key retry replays. 409 `not_draft` (with `status`), `no_email`, or `approved_by_other` (with `approvedBy`) when another owner approved it and must finish the send. 409 `destination_changed` (with the current `destination` and the new `approvalId`, and `replyId` for a redrafted copy) when the customer's address is not the one the proposal bound or the optional `destination` names: the stale proposal is withdrawn and a new one proposed, so approving again sends to the current address. Owners only. Nothing is sent here (M3d) |
+| `POST /v1/inbox/order-replies` `{ contactId, orderNumber }` | 201 `{ actionId, result: { replyId, approvalId, matched, connectionId, orderId } }`: looks the order up in the connected native Shopify store and drafts a fixed-text reply plus its pending approval (connections.md C-33). `matched` is true only when the customer's email is the address the order was placed from; otherwise the draft names no order. 409 `no_email`, `plan_read_only`, `store_not_connected`, `store_needs_reconnect`, `order_access_denied` or `concurrent_update` (the customer's address changed meanwhile), 429, 503, and 404, with no limit charged, while `ORDER_REPLIES` is off (a repeated key still gets its first answer), or when the API has no native Shopify tier. Owners and staff. A matched reply can go only to that address. While the customer has another one or none, proposing, approving and sending it are 409 `order_reply_address`, and the delivery worker sends nothing (C-33) |
+| `POST /v1/inbox/replies/:id/approve` `{ destination? }` | 200 approved reply: approves the reply's open approval (proposing a new one if it expired or was withdrawn) and runs the send as this owner, writing one outbox event `message.send_requested` with the exact subject and text and the bound `destination` (approvals.md A-16); a same-key retry replays. 409 `not_draft` (with `status`), `no_email`, or `approved_by_other` (with `approvedBy`) when another owner approved it and must finish the send. 409 `destination_changed` (with the current `destination` and the new `approvalId`, and `replyId` for a redrafted copy) when the customer's address is not the one the proposal bound or the optional `destination` names: the stale proposal is withdrawn and a new one proposed, so approving again sends to the current address. A reply about a matched order is the exception: while the customer's address is not the matched one it is 409 `order_reply_address`, and nothing is withdrawn, proposed or redrafted; the way forward is a new `POST /v1/inbox/order-replies`. Owners only. Nothing is sent here (M3d) |
 | `POST /v1/inbox/replies/:id/discard` `{}` | 200 discarded reply, and its pending approval withdrawn where the caller may; 409 `not_draft` (with `status`). Owners and staff |
+| `GET /v1/approvals?[status&]limit&(cursor|offset)` | page of approvals, newest first (approvals.md A-11, A-17). `status=pending` leaves out expired requests before the page is cut; the other values are the stored status. Each record carries the exact `payload`, the `send` view for a reply (bound address, subject, text), `contact` (the customer's id and name) and `requester` (a member with role and email, an agent, or a named service). Owners see all, staff only their own requests |
+| `GET /v1/approvals/summary` | `{ pending }`: how many approvals that caller's `status=pending` list holds |
+| `GET /v1/approvals/:id` | one approval, same fields; 404 for one the caller may not see |
+| `POST /v1/approvals/:id/approve` `{ note? }` | `{ approval, execution }`: records the decision, then runs the exact stored action as this owner (approvals.md A-6, A-7); a same-key retry replays, and a failed run is retried by approving again. 409 `approval_not_pending`, `approval_expired`, or the action's own refusal. For a reply whose customer has a new address: 409 `destination_changed` with the current `destination` and the `approvalId` of the new request to approve (A-16); nothing is sent. Owners only |
+| `POST /v1/approvals/:id/reject` `{ note? }` | the rejected approval; nothing runs. 409 `approval_not_pending` or `approval_expired`. Owners only |
 | `GET /v1/home/results?[zone&][weekStart]` | `HomeResults`: leads, bookings, won deals and revenue by source, this week so far against the same span of last week; `zone` an IANA zone (default `UTC`), `weekStart` `monday` (default) or `sunday`; both ranges as UTC instants from the injected clock. Owners only |
 | `GET /v1/me?[include=profile]` | `{ tenantId, userId, memberId, role, permissions }`, any member. `include=profile` adds `businessName` (the tenant's name) and `email` (the membership's own address) (2026-10-22, audit U1-2/U3-1, so the dashboard names the right business and person); without it the shape is unchanged, so an older dashboard keeps working |
+| `POST /v1/exports` | With `Idempotency-Key` and no body: 201 `{ actionId, result: { startedAt, expiresAt, rows } }`, the owner's data export (data-export.md): `actionId` is the export's ID and `rows` counts each file. The same key replays it. Works on a read-only plan. 409 `export_limit` after 5 starts in 24 hours. Owners only |
+| `GET /v1/exports/:id/files/:file?[after]` | `{ file, items, nextAfter }`, one page of `contacts`, `deals`, `bookings`, `replies`, `company-facts`, `approvals` or `actions`, in ID order (not by date); pass `nextAfter` back as `after` until it is null. Only for the owner who started the export, for one hour: then 409 `export_expired`; 404 for any other ID. `Cache-Control: no-store` |
 | `GET /v1/members` | `{ items: Member[] }`, owners only |
 | `POST /v1/members` `{ email, role }` | 201 pending invite (no user yet); 409 `member_exists`; owners only |
 | `POST /v1/members/:id/role` `{ role }` | 200 member; 409 `last_owner` when it would leave no owner; owners only |
@@ -721,7 +741,7 @@ checks the health of live connections.
 docs/requirements/connections.md C-21 to C-24. The App Store app "ZS Business Connections" installs through
 Shopify's managed install, signs in the embedded page with App Bridge session tokens and reads orders with
 expiring offline tokens that only the worker holds, sealed with AES-256-GCM. All or none: with no `SHOPIFY_`
-variable set (below) the eight signed operations and the webhook endpoint answer 404; one set requires the
+variable set (below) the ten signed operations and the webhook endpoint answer 404; one set requires the
 required ones, and the `CONNECTIONS_` variables above. Errors name the variable, never the value.
 
 | Variable | Meaning |
@@ -733,6 +753,7 @@ required ones, and the `CONNECTIONS_` variables above. Errors name the variable,
 | `SHOPIFY_TOKEN_SEAL_KEY_PREVIOUS`, `SHOPIFY_TOKEN_SEAL_KEY_PREVIOUS_ID` | Optional pair, during a rotation: opens rows sealed with the old key. |
 | `SHOPIFY_API_VERSION` | Pinned Admin API version, default `2026-10` (a quarterly release). |
 | `SHOPIFY_PLAN_GRACE_DAYS` | Days of grace on a Shopify-billed plan (1 to 30, default 7). |
+| `ORDER_REPLIES` | `on` or `off`, default `off`. On, the worker answers the order lookup of connections.md C-32. Leave it off in production until the three conditions there are met. Setting it alone does not turn the tier on. The API project has the same switch (below). |
 | `ZS_TARGET_REF`, `SUPABASE_SERVICE_ROLE_KEY` | The Supabase project and its `service_role` key, for the hub the worker makes for a new merchant. |
 | `HUB_SIGN_IN_URL` | The dashboard's `/auth/confirm` URL (`https://<dashboard>/auth/confirm`). The worker builds the one-time sign-in link from it: `?token_hash=<generated>&type=magiclink&next=/`. |
 
@@ -749,6 +770,7 @@ holds `COMPOSIO_API_KEY`, an auth config ID or the service database login.
 | `CONNECTIONS_ENV`, `CONNECTIONS_INTERNAL_SECRET` | The same values as in the workers project (the API signs each worker call with them). |
 | `CONNECTIONS_STATE_SECRET` | 32+ characters, different from the internal secret. Signs the attempt and grant tokens (10 minutes). |
 | `CONNECTIONS_STATE_PREVIOUS_SECRET` | Optional, during a rotation: tokens it signed keep verifying; must differ from the current one. |
+| `ORDER_REPLIES` | `on` or `off`, default `off`; not one of the all-or-none variables. Off, `POST /v1/inbox/order-replies` is a 404 before any limit is charged, except for a repeated key, which still gets its first answer. Deploy the workers, this project and the dashboard before it goes on anywhere. Then turn it on in the workers project first, and off here first. It stays off in production until the rest of the list in connections.md C-32 is done. |
 | `CONNECTIONS_RETURN_URL` | The dashboard page the callback sends the owner back to (`https://<dashboard host>/account/connections`). |
 | `CONNECTIONS_EMBEDDED_ADDRESS_SECRET` | Optional (32+ characters, must differ from the other connections secrets; the dashboard holds the same value): verifies the dashboard's signed note of the browser's address, so the embedded Shopify app's limits count each browser and not the dashboard's own address (connections.md C-30). Unset: the address the host gives counts, which on Vercel is the dashboard's for every merchant. |
 
@@ -969,11 +991,12 @@ against the pinned Supabase Root 2021 CA.
 5. **Deploy.** From the repo root (`.vercelignore` keeps secrets and build output out of the
    upload), with `VERCEL_TOKEN` in the environment:
    ```sh
-   # Workers first, always (see "Moving the crons out of a single project"). Vercel Cron runs only
-   # on a production deployment, so the workers' cron fires after --prod.
+   # Workers first, except as below (see "Moving the crons out of a single project"). Vercel Cron runs
+   # only on a production deployment, so the workers' cron fires after --prod.
    # When a release adds a key to a response the dashboard parses strictly (for example the plan
    # read's `grant`, plans.md PL-22), deploy the dashboard before the API, and reload open dashboard
-   # tabs: a tab opened before the deploy keeps the old schema and shows an error on that page.
+   # tabs: a tab opened before the deploy keeps the old schema and shows an error on that page. When the
+   # workers store a new value the dashboard parses strictly (agents.md G-22), deploy it before them too.
    VERCEL_ORG_ID=team_ZovXSbiQdKR8CvRpDYfAzbAr VERCEL_PROJECT_ID=prj_9lJeWdmlzOJ8WMx99PaCU7l8UGdl \
      mise exec -- pnpm dlx vercel@latest deploy --yes [--environment preview | --prod]   # cron workers
    VERCEL_ORG_ID=team_ZovXSbiQdKR8CvRpDYfAzbAr VERCEL_PROJECT_ID=prj_rQtMc5wZyNnH6MnVmFvfRwFepawQ \
@@ -996,7 +1019,7 @@ against the pinned Supabase Root 2021 CA.
    | Project | Build command | Output |
    |---|---|---|
    | API (`prj_rQtMc5wZyNnH6MnVmFvfRwFepawQ`) | `pnpm build:vercel` | One Node 24 function from `src/vercel.ts` for every path. No cron functions, no crons. **The build fails while any `*_CRON_SCHEDULE` is set**, so a deploy cannot drop a live cron unnoticed. |
-   | Workers (`prj_9lJeWdmlzOJ8WMx99PaCU7l8UGdl`) | `pnpm build:vercel:worker` | Twenty-five functions, `/cron/delivery`, `/cron/billing`, `/cron/calendar`, `/cron/activepieces`, `/cron/followup`, `/cron/connections`, `/cron/outreach`, `/cron/intake-sweep`, the five `/internal/connections/<operation>` routes, the nine `/internal/shopify/<operation>` routes with `/webhooks/shopify`, and the two `/internal/sign-up/<operation>` routes, each reached only by its exact path (anchored routes, `^/cron/<name>$`), and the `crons` from the `*_CRON_SCHEDULE` build variables. No API app: any other path matches no route and is a 404. |
+   | Workers (`prj_9lJeWdmlzOJ8WMx99PaCU7l8UGdl`) | `pnpm build:vercel:worker` | Twenty-six functions, `/cron/delivery`, `/cron/billing`, `/cron/calendar`, `/cron/activepieces`, `/cron/followup`, `/cron/connections`, `/cron/outreach`, `/cron/intake-sweep`, the five `/internal/connections/<operation>` routes, the ten `/internal/shopify/<operation>` routes with `/webhooks/shopify`, and the two `/internal/sign-up/<operation>` routes, each reached only by its exact path (anchored routes, `^/cron/<name>$`), and the `crons` from the `*_CRON_SCHEDULE` build variables. No API app: any other path matches no route and is a 404. |
 
    `build-vercel.mjs <api|worker> [dir]` cleans only its default `.vercel/output`; a directory
    given as `dir` must not exist or be empty, or the script stops before writing anything.
@@ -1055,6 +1078,7 @@ against the pinned Supabase Root 2021 CA.
    | `SIGN_UP_WORKER`, `SIGN_UP_DATABASE_URL` (with `ZS_TARGET_REF` and `SUPABASE_SERVICE_ROLE_KEY`, above) | **no** | yes (preview only) |
    | `SIGN_UP_ENV`, `SIGN_UP_INTERNAL_SECRET`, `SIGN_UP_INTERNAL_PREVIOUS_SECRET` | not yet (the API side of sign-up.md comes next) | yes (preview only) |
    | `CONNECTIONS_ENV`, `CONNECTIONS_INTERNAL_SECRET`, `CONNECTIONS_INTERNAL_PREVIOUS_SECRET` (the signing secrets and environment; the same values in both projects) | yes (the API signs with them) | yes |
+   | `ORDER_REPLIES` (the switch of order replies; no secret; the same value in both projects) | yes (off: the route is 404) | yes |
    | `CONNECTIONS_WORKER_URL`, `CONNECTIONS_STATE_SECRET`, `CONNECTIONS_STATE_PREVIOUS_SECRET`, `CONNECTIONS_RETURN_URL`, `CONNECTIONS_EMBEDDED_ADDRESS_SECRET` (the API side only; the last one also on the dashboard project) | yes | no |
    | `DELIVERY_CRON_SCHEDULE`, `BILLING_CRON_SCHEDULE`, `CALENDAR_CRON_SCHEDULE`, `ACTIVEPIECES_CRON_SCHEDULE`, `FOLLOWUP_CRON_SCHEDULE`, `CONNECTIONS_CRON_SCHEDULE`, `OUTREACH_CRON_SCHEDULE`, `INTAKE_SWEEP_CRON_SCHEDULE` (build time) | **no** (the API build fails if one is set) | yes (production deployment only) |
 

@@ -17,7 +17,7 @@ app. A link page's own sign-up form (`linkpage.signup`, `public-intake.md`) is u
 
 - "Every owner signs up with a verified email and no card" (ADR 0005). PL-27 holds what a tenant
   marked `free_tier` may do: no model-written follow-ups, and a small daily cap on every other model
-  call. Whether Free has any AI drafting at all is ZSB-69's question, not this contract's.
+  call. PL-28 says who may get an AI draft after a sign-up, and that Free gets none.
 - The API cannot create a tenant, and stays that way. Its login may read `tenants` only, may not set
   `tenant_members.user_id` and may not write `free_tier`; a session is tied to a tenant by
   `app_metadata.tenant_id`, which only the Supabase Auth admin API can set. The workers project

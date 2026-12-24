@@ -9,7 +9,7 @@ import { IntakeCard } from "@/components/agents/intake-review";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorNote, PageHeader } from "@/components/ui/states";
 import {
-  agentState, blockedSentence, costLine, FIELD_HINTS, quietHoursLabel, readSettingsForm, RUN_STATUS,
+  agentState, blockedSentence, companyCostLine, costLine, FIELD_HINTS, quietHoursLabel, readSettingsForm, RUN_STATUS,
   SKIP_REASONS, STOP_REASONS, timeZoneChoices, toSettingsForm, zoneName, type SettingsField, type SettingsForm,
 } from "@/lib/agents";
 import { isApiError, isSettingsChanged, type FollowUpRun } from "@/lib/api";
@@ -33,7 +33,8 @@ export const STALE_SETTINGS_MESSAGE =
   "Someone else saved these settings while you were editing. The latest settings are loaded below. Check them and save again.";
 export const runCounts = (r: Pick<FollowUpRun, "drafted" | "skipped" | "considered">): string =>
   r.considered === 0 ? "Nothing to follow up." : `Drafted ${plural(r.drafted, "follow-up", "follow-ups")}, skipped ${r.skipped}.`;
-const runToast = (r: FollowUpRunDetail) => r.status === "stopped" && r.stopReason
+export const runToast = (r: Pick<FollowUpRunDetail, "status" | "stopReason" | "drafted" | "skipped" | "considered">) => r.status === "running"
+  ? "This run is not finished yet. It goes on by itself, and its drafts will wait in the Inbox." : r.status === "stopped" && r.stopReason
   ? (r.considered === 0 ? `The agent did not draft: ${STOP_REASONS[r.stopReason]}.`
     : `Stopped because ${STOP_REASONS[r.stopReason]}. ${runCounts(r)}`)
   : (r.considered === 0 ? "Run finished. No unanswered requests to follow up." : `Run finished. ${runCounts(r)}`);
@@ -73,11 +74,11 @@ function FollowUpControls({ status, runnable, onUnrunnable }: { status: FollowUp
   });
   const run = useIntentMutation({
     fn: (_: void, req) => api.startFollowUpRun(req), intentOf: () => "run",
-    onSettled: () => inv(keys.followUp, keys.followUpRuns, keys.inboxAll),
-    onSuccess: (d) => toast(runToast(d), d.status === "stopped" ? "info" : "success"),
+    onSettled: () => inv(keys.followUp, keys.followUpRuns, keys.inboxAll, keys.browser),
+    onSuccess: (d) => toast(runToast(d), d.status === "completed" ? "success" : "info"),
     onError: (e) => { if (isApiError(e, "not_found")) { onUnrunnable(); focusState(); } },
   });
-  const blocked = blockedSentence(status, { runnable }), cost = costLine(status);
+  const blocked = blockedSentence(status, { runnable }), cost = costLine(status), company = companyCostLine(status);
   const failure = firstError(sw.stop, sw.resume) ?? (run.isError && runnable ? run.error : null);
   const killedNote = status.killed?.note ?? null, longNote = killedNote !== null && killedNote.length > LONG_NOTE;
   return <div className="space-y-4 text-sm text-fg-2">
@@ -94,6 +95,8 @@ function FollowUpControls({ status, runnable, onUnrunnable }: { status: FollowUp
       onClick={() => focusId("agent-enabled")}>Go to the Draft follow-ups switch</Button> : null}
     <p data-testid="followup-cost"
       className={cn("text-xs", cost.warning ? "rounded-md bg-warn-tint p-3 text-sm text-fg-2" : "text-meta")}>{cost.text}</p>
+    {company ? <p data-testid="company-cost"
+      className={cn("text-xs", company.warning ? "rounded-md bg-warn-tint p-3 text-sm text-fg-2" : "text-meta")}>{company.text}</p> : null}
     <Notice icon={ShieldCheck} testId="approval-note" className="text-fg-2">
       <p>Agent drafts wait in the Inbox for an owner&apos;s approval. Nothing is sent to a customer without it.</p>
       <Link href="/inbox" className={linkClass}>Open the Inbox</Link></Notice>

@@ -5,6 +5,7 @@ import { newId as defaultNewId } from "../../id";
 import { addDays, localIso, wallTimeInstants, weekdayOf, weekRanges, zonedDateKey } from "../../time";
 import { contactNotFound, demoError, threadNotFound } from "../errors";
 import * as T from "../types";
+import { createDemoApprovals } from "./approvals";
 import { createDemoAgents, type DemoActor, type DemoAgentControls, type DemoRole } from "./agents";
 import { createDemoBilling } from "./billing";
 import { createDemoBrowser, type DemoBrowserControls } from "./browser";
@@ -32,14 +33,14 @@ export interface DemoControls extends
   failNextBookingLink(): void; raceNextBookingLink(): void; writeLog(): DemoWrite[]; expireSession(): void;
   delayNextWrite(ms: number): void; failDealReads(failing: boolean): void; failBookingReads(failing: boolean): void;
   setPipelines(pipelines: C.PipelineSummary[]): void; setOpenHours(weekday: number, hours: [number, number] | null): void;
-  approveReplyElsewhere(replyId: string): C.ReplyRecord;
+  approveReplyElsewhere(replyId: string): C.ReplyRecord; changeEmailElsewhere(contactId: string, email: string): void;
 }
 export type DemoApi = Pick<T.ZsApi, Exclude<keyof T.ZsApi,
   | "listActions" | "getAction" | "listTranscriptions" | "getTranscription" | "listIntakeJobs" | "getIntakeJob"
   | "proposeIntakeApply" | "approveIntakeApply" | "discardIntakeJob" | "listSites" | "createSite" | "listSiteReleases"
   | "getSiteRelease" | "previewSite" | "publishSite" | "activateSiteRelease" | "syncSite" | "listMediaAssets" | "uploadMediaAsset"
   | "getMediaAssetContent" | "listImageVariants" | "getImageVariant" | "getImageVariantContent" | "generateImageVariant"
-  | "requestVariantApproval" | "rejectImageVariant" | "approveApproval">> & DemoControls;
+  | "requestVariantApproval" | "rejectImageVariant">> & DemoControls;
 export interface DemoWrite { operation: string; idempotencyKey: string; payload: unknown; outcome: "applied" | "replayed" | "rejected" }
 
 const PREVIEW_LENGTH = 140;
@@ -73,16 +74,19 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const nowIso = () => clock.now().toISOString();
   const wait = async () => { await delay(); if (offline) throw S.networkError(); if (expired) throw demoError("Unauthorized"); };
 
+  const waitToWrite = async () => {
+    await wait();
+    if (delayNext > 0) { const ms = delayNext; delayNext = 0; await new Promise((r) => setTimeout(r, ms)); }
+  };
+  const answer = <R>(result: R): R => {
+    if (loseNext) { offline = loseNext.goOffline; loseNext = null; throw S.networkError(); }
+    return S.clone(result);
+  };
   async function idempotent<R>(operation: string, payload: unknown, opts: T.WriteOptions, run: () => R): Promise<R> {
     const key = opts?.idempotencyKey;
     if (!key) throw new TypeError(`${operation} needs an Idempotency-Key from the caller`);
-    await wait();
-    if (delayNext > 0) { const ms = delayNext; delayNext = 0; await new Promise((r) => setTimeout(r, ms)); }
+    await waitToWrite();
     const log = (outcome: DemoWrite["outcome"]) => writes.push({ operation, idempotencyKey: key, payload: S.clone(payload), outcome });
-    const answer = (result: R): R => {
-      if (loseNext) { offline = loseNext.goOffline; loseNext = null; throw S.networkError(); }
-      return S.clone(result);
-    };
     const fp = S.canonicalFingerprint(actor.userId, operation, payload), prev = replays.get(key);
     if (prev) {
       if (prev.fingerprint !== fp) { log("rejected"); throw S.conflict("idempotency_key_reused"); }
@@ -92,7 +96,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     try { result = run(); } catch (err) { log("rejected"); throw err; }
     log("applied"); replays.set(key, { fingerprint: fp, result: S.clone(result) }); return answer(result);
   }
-  const ctx: S.DemoCtx = { now: () => clock.now(), newId, wait, idempotent, parse: S.parseWith, actor: () => actor };
+  const ctx: S.DemoCtx = { now: () => clock.now(), newId, wait, waitToWrite, answer, idempotent, parse: S.parseWith, actor: () => actor };
 
   // Business profile state (formerly demo/business.ts).
   let profile: C.BusinessProfile = {
@@ -224,14 +228,30 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     return threads.sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || key(a).localeCompare(key(b)));
   }
 
-  const agents = createDemoAgents({ ...ctx, contacts, intakeItems, replies, seed: seed.followUp });
-  const { seedWording, ...templates } = createDemoTemplates({ ...ctx, globalKilled: () => agents.globalAgentKill() });
-  const browser = createDemoBrowser(ctx);
+  const { companyBudget, ...agents } = createDemoAgents({
+    ...ctx, contacts, intakeItems, replies, seed: seed.followUp, suggestionSpend: (now) => suggestionSpend(now),
+    browserSpend: (now) => browserSpend(now),
+  });
+  const { seedWording, suggestionSpend, ...templates } = createDemoTemplates({
+    ...ctx, globalKilled: () => agents.globalAgentKill(), companyBudget,
+  });
+  const { browserSpend, ...browser } = createDemoBrowser({ ...ctx, companyBudget });
   const stages = createDemoStages({ ...ctx, deals, pipelines: () => pipelines, setPipelines: (next) => { pipelines = next; } });
   const enrichment = createDemoEnrichment({
     ...ctx, hasContact: (id) => contacts.has(id),
     contactName: (id) => contacts.get(id)?.displayName ?? null,
     contactDomain: (id) => contacts.get(id)?.email?.split("@")[1] ?? null,
+  });
+  const approveDraft = (replyId: string, expected?: string | null) => {
+    S.requireOwner(ctx.actor);
+    const draft = draftOrThrow(replyId), email = contacts.get(draft.contactId)?.email;
+    if (!email) throw S.conflict("no_email");
+    if (expected && expected !== email) throw S.conflict("destination_changed");
+    return setReply(draft, "approved", { approvedBy: DEMO_OWNER, approvedAt: nowIso() });
+  };
+  const approvals = createDemoApprovals({
+    ...ctx, enrichment, drafts: () => [...replies.values()].filter((r) => r.status === "draft"),
+    contact: (id) => contacts.get(id), sendDraft: approveDraft,
   });
   const calendar = createDemoCalendar({ ...ctx, resources });
   const setup = createDemoSetup({
@@ -241,22 +261,26 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const managedConnections = createDemoManagedConnections(ctx);
   const billing = createDemoBilling({
     clock, wait, actor: () => actor,
-    switches: async () => {
+    switches: async (offer) => {
       const [followUp, reminder, review] = await Promise.all([
         agents.getFollowUpStatus(), templates.getAgentKindStatus("appointment_reminder"), templates.getAgentKindStatus("review_request"),
       ]);
       const of = (s: { blockedBy: C.FollowUpStopReason | null }, approved: boolean) =>
         C.planFeatureSwitch({ readOnly: false, running: true, approved, equipped: true, blockedBy: C.planFeatureBlock(s.blockedBy) });
+      // As the server does (PL-26, PL-27): the daily draft cap is no reason, and an offer decides the company budget again.
+      const company = companyBudget(clock.now()), budget = offer ? C.companyDailyBudgetMicros(offer.plan) : company.capMicros;
+      const own = followUp.blockedBy === "daily_cap" || followUp.blockedBy === "company_budget" ? null : followUp.blockedBy;
+      const blockedBy = own ?? (company.spentMicros >= budget ? "company_budget" : null);
       return {
         appointment_reminder: of(reminder, templates.hasUsableApproval("appointment_reminder")),
         review_request: of(review, templates.hasUsableApproval("review_request")),
-        inquiry_followup: of(followUp, true), missed_call_textback: "disabled",
+        inquiry_followup: of({ blockedBy }, true), missed_call_textback: "disabled",
       };
     },
   });
 
   return {
-    ...agents, ...templates, ...browser, ...stages, ...enrichment, ...calendar, ...setup, ...managedConnections, ...billing,
+    ...agents, ...templates, ...browser, ...stages, ...enrichment, ...approvals, ...calendar, ...setup, ...managedConnections, ...billing,
     getBusiness: async () => { await wait(); return S.clone(profile); },
     async updateBusiness(input, opts) {
       await S.ensureOwner(ctx);
@@ -466,13 +490,8 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
       });
       replies.set(reply.id, reply); return reply;
     }),
-    approveReply: (replyId, opts, dest) => idempotent("inbox.reply.approve", { replyId, destination: dest ?? null }, opts, () => {
-      S.requireOwner(ctx.actor);
-      const draft = draftOrThrow(replyId), email = contacts.get(draft.contactId)?.email;
-      if (!email) throw S.conflict("no_email");
-      if (dest && dest !== email) throw S.conflict("destination_changed");
-      return setReply(draft, "approved", { approvedBy: DEMO_OWNER, approvedAt: nowIso() });
-    }),
+    approveReply: (replyId, opts, dest) => idempotent("inbox.reply.approve", { replyId, destination: dest ?? null }, opts,
+      () => approveDraft(replyId, dest)),
     discardReply: (replyId, opts) => idempotent("inbox.reply.discard", { replyId }, opts,
       () => setReply(draftOrThrow(replyId), "discarded", { discardedAt: nowIso() })),
     async getResults(query) {
@@ -520,6 +539,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     editDealElsewhere: (dealId, details = {}) => toDealRec(S.clone(saveDeal(S.findOwned(deals, dealId, S.forbidden), details))),
     approveReplyElsewhere: (replyId) =>
       S.clone(setReply(draftOrThrow(replyId), "approved", { approvedBy: DEMO_OWNER, approvedAt: nowIso() })),
+    changeEmailElsewhere(id, email) { contacts.set(id, { ...S.findOwned(contacts, id), email, updatedAt: nowIso() }); },
     loseNextResponse(opts = {}) { loseNext = { goOffline: opts.goOffline ?? false }; },
     setOffline(v) { offline = v; }, failNextBookingLink() { nextLinkFails = true; }, raceNextBookingLink() { nextLinkRaced = true; },
     writeLog: () => S.clone(writes), expireSession() { expired = true; }, delayNextWrite(ms) { delayNext = ms; },

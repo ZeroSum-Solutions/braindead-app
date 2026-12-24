@@ -12,6 +12,8 @@ const nextIp = makeAddressPicker("198.51.100"), as = (ip = nextIp()) => ({ "X-Re
 const getM = (t: string, ip?: string, app = h.app) => call(app, "GET", `${M}/${t}`, { headers: as(ip) });
 const postM = (t: string, act: string, body: unknown, k: string | undefined = randomUUID(), ip?: string, app = h.app) =>
   call(app, "POST", `${M}/${t}/${act}`, { ...(k ? { key: k } : {}), headers: as(ip), body });
+/** Another signature in the same form. The last character holds 2 bits only, so a change there can leave the signature as it was. */
+const forged = (t: string) => `${t.slice(0, -3)}${t.at(-3) === "A" ? "B" : "A"}${t.slice(-2)}`;
 const verifyOf = (body: string, tenantId: string) => {
   const m = /\/manage\/(zsm1_[A-Za-z0-9_-]{70})/.exec(body), ref = m ? verifyManageToken({ current: KEY_SECRET }, m[1]!) : null;
   return ref?.tenantId === tenantId ? ref.bookingId : null;
@@ -78,7 +80,7 @@ describe("email flow, idempotency, tokens, strict requests and static page (BS-1
       + "buffer_after_minutes,status,source,created_at) VALUES ($1,$2,$3,'2026-11-30T09:00:00Z','2026-11-30T10:00:00Z',"
       + "'2026-11-30T09:00:00Z','2026-11-30T10:00:00Z',0,0,'confirmed','owner',$4)", [h.a.tenantId, handMade, made.resourceId, NOW]));
     const bad = [
-      token.slice(0, -3) + "AAA",
+      forged(token),
       signManageToken(KEY_SECRET, { tenantId: h.b.tenantId, bookingId: made.bookingId, expiresAt: 1_900_000_000 }),
       signManageToken("x".repeat(40), { tenantId: h.a.tenantId, bookingId: made.bookingId, expiresAt: 1_900_000_000 }),
       signManageToken(KEY_SECRET, {
@@ -115,7 +117,7 @@ describe("email flow, idempotency, tokens, strict requests and static page (BS-1
       page.headers.get("cache-control"), page.headers.get("referrer-policy"), page.headers.get("x-robots-tag"),
       html.includes('src="/manage.js"'), /<script(?![^>]*\bsrc=)[^>]*>/.test(html), html.includes(token)])
       .toEqual([200, true, true, "no-store", "no-referrer", "noindex", true, false, false]);
-    const miss = await h.app.request(`/manage/${token.slice(0, -1) + (token.endsWith("A") ? "B" : "A")}`);
+    const miss = await h.app.request(`/manage/${forged(token)}`);
     const js = await h.app.request("/manage.js");
     expect([miss.status, miss.headers.get("content-security-policy")?.includes("frame-ancestors 'none'"),
       js.status, js.headers.get("content-type")]).toEqual([404, true, 200, expect.stringContaining("text/javascript")]);

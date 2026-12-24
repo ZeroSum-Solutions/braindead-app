@@ -1,7 +1,7 @@
 // BP-19, BP-21: sole company-facts read for agent prompts (guarded by test/company-facts.test.ts).
 import type { CompanyFacts, Fact, FactMark } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
-import { getBusinessProfile } from "./handlers.js";
+import { getBusinessProfile } from "./profile.js";
 
 const notKnown = { status: "not_known" } as const;
 const known = <T>(value: T, mark?: FactMark): Fact<T> =>

@@ -34,7 +34,7 @@ const HOLDS_PLAN: ReadonlySet<PlanStatus> = new Set(["trialing", "active", "past
 const OFF_WORDS: Record<PlanFeatureOffReason, string> = {
   read_only: "paused until the plan is paid", not_running: "not running right now", paused: "paused by support",
   disabled: "off until you turn it on", stopped: "stopped", quiet_hours: "waiting for quiet hours to end",
-  no_budget: "paused, its daily AI budget is used up or set to zero",
+  no_budget: "paused, the daily AI budget is used up or set to zero",
   not_approved: "waiting for you to approve its message", missing_setup: "waiting for a sending number or link its message needs",
 };
 const CHECKOUT_ERRORS: Record<string, string> = {

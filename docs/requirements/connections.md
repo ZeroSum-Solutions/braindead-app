@@ -1,11 +1,18 @@
 # Connections: one place a business connects its outside accounts
 
-Status: built, revision 4 (2026-11-07): the managed tier and the native Shopify tier (C-18 to
-C-28) are in code (matrix: `conformance.md`); the App Store listing was submitted on 2026-11-08
+Status: revision 5 (2026-12-24). Built: the managed tier and the native Shopify tier (C-18 to
+C-30), and order replies of revision 5 (C-31 to C-34; matrix: `conformance.md`), which ship switched off. The App Store listing was submitted on 2026-11-08
 and was awaiting review on 2026-11-20. Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Extends `hub-access.md` (H-1..H-12):
 connection reads are new `/mcp` tools behind a new scope, under the same token guard,
 limits and usage rules. Reuses the connect shapes of `google-calendar.md` (G-1, G-2, G-4).
+
+Revision 5 (2026-12-24, first slice of ZSB-73): order replies. A customer quotes an order number,
+the worker checks that the order was placed from the address the answer will go to, and the hub
+drafts a reply that an owner approves. Added: C-31 to C-34, after C-30. Changed: C-14 and C-24 (a drafted
+reply holds order data, listed in C-34), C-21 and C-26 (a tenth signed operation and one more worker variable) and C-23 (one
+separate query reads one order's buyer email and tracking). It ships off (`ORDER_REPLIES`).
+Unchanged: the scope (`read_orders`), the two `/mcp` tools and the embedded page.
 
 Revision 4 (2026-11-07, Track K of the four-verticals goal): the public Shopify app needs an
 embedded page, session tokens, expiring offline tokens, install-to-tenant binding with no
@@ -529,7 +536,8 @@ role for workers (all workers share one pattern today; Known limits).
   - We store the shop name (`account_label`), the store's numeric ID, the shop domain and
     Composio account IDs. The label is also in the connect action's history, which is
     append-only.
-  - We store no tool arguments and no tool output.
+  - We store no tool arguments and no tool output. One exception, built with C-33: a drafted order
+    reply and its records hold the order data that C-34 lists.
   - Logs and error reports carry the tenant, connection ID, our tool name, our error code
     and timings. Every run is logged that way; a callback's log line names the attempt's
     tenant and connection ID; `account_mismatch`, `link_orphan` and `key_refused` are
@@ -761,10 +769,10 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     same policy also sets a nonce-based script and style policy.
 - **C-21 Install-to-tenant binding with no operator.** The worker holds the Shopify client
   secret, the token seal key and the Supabase service key; the API and the dashboard hold
-  none of them. New signed worker operations (same signing, nonce and deadlines as C-3), nine in
-  all (`SHOPIFY_OPERATIONS`, `packages/contracts/src/shopify.ts:12-14`): `open`, `create_hub`,
-  `redeem_claim`, `sign_in`, `claim_start`, `claim_status`, `claim_cancel`, `claim_confirm` and
-  `orders`. Public ID-token routes are `POST
+  none of them. New signed worker operations (same signing, nonce and deadlines as C-3), ten in
+  all (`SHOPIFY_OPERATIONS`, `packages/contracts/src/shopify.ts`): `open`, `create_hub`,
+  `redeem_claim`, `sign_in`, `claim_start`, `claim_status`, `claim_cancel`, `claim_confirm`,
+  `orders` and `order_lookup` (C-32, tenant-authenticated like the `claim_*` operations). Public ID-token routes are `POST
   /public/v1/shopify/embedded/open|orders|create-hub|sign-in|redeem-claim`
   (`apps/api/src/public/shopify-embedded.ts:62-81`); owner routes are `POST /v1/shopify/claims`,
   `GET /v1/shopify/claims/current`, `POST /v1/shopify/claims/:id/confirm` and `DELETE
@@ -884,7 +892,8 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
   projection already trims (C-6), asking only for the fields the projection keeps. The query
   never names the `customer` object: the preview store answered `ACCESS_DENIED` to
   `customer { id }` without protected customer data access (Dev Dashboard log, 2026-11-08), so
-  native orders carry `customer: null` and the app requests no protected data. A `401` from Shopify (an invalid or revoked token that a refresh cannot repair) marks the
+  native orders carry `customer: null` and these queries request no protected data. The order lookup (C-32) has its own
+  query and never changes these. A `401` from Shopify (an invalid or revoked token that a refresh cannot repair) marks the
   install `needs_reauth` (C-8 `auth_error` path). A `403`, or a GraphQL `ACCESS_DENIED`, is
   `provider_permission_denied` (C-8 unchanged): reauthenticating cannot add a permission. `429` or a `THROTTLED` error is `provider_rate_limited`. Output size, schema and
   disclosure rules are C-6 and C-11 unchanged. Shopify refuses, before it runs, a query whose requested cost is over
@@ -913,7 +922,7 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
   - Deduplication: `shopify_webhook_events` (`webhook_id` primary key, `topic`, `shop_domain`,
     `received_at`) takes the id first; a repeat answers 200 and does nothing. Rows older than 30
     days are removed by the pass. Each handler is one short transaction, so the 200 is sent
-    well inside 5 seconds. An unknown topic is 200 and ignored (never retried forever).
+    well inside 5 seconds. An erasure (C-34) takes a fixed number of statements for each business, however many replies it finds. An unknown topic is 200 and ignored (never retried forever).
   - Other answers (`apps/api/src/connections/shopify-webhook.ts:24-46`): JSON `413` for a body
     over 256 KiB, JSON `400` for an unreadable body (as the other webhook routes do), `404` when
     the native tier is off, and `500` with no body when a handler fails (Shopify retries).
@@ -929,10 +938,10 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     (Shopify already revoked the token), and `account_label` is cleared (C-7). The tenant and its
     CRM data stay: they belong to the business, not to the Shopify store. Billing follows the
     subscription state the Shopify billing runner already reads (PL-17), not this event.
-  - `customers/data_request` and `customers/redact`: the hub keeps no Shopify customer data
-    (C-14: no tool arguments, no output, and `customer` only as an id in a live read). The
-    handler records the event, answers 200, and the privacy policy page says so. If this ever
-    changes, this rule changes first.
+  - `customers/data_request` and `customers/redact`: the only Shopify customer data the hub keeps is in
+    drafted order replies (C-33; otherwise C-14: no tool arguments, no output, and `customer` only as an id in a
+    live read). The handler records the event, counts or erases those replies (C-34) and answers 200. The privacy
+    policy page must say so before `ORDER_REPLIES` is turned on (C-32). If this ever changes, this rule changes first.
   - `shop/redact` (48 hours after uninstall): deletes the shop's `shopify_installs` row, its
     claims and its webhook events (but not the current one), and replaces the shop's identity
     in `connections` with the terminal values `account_domain = 'redacted.invalid'`,
@@ -944,10 +953,10 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     `connection.connect` and `connection.disconnect` rows in `actions` and the linked `outbox` events keep
     their row but have the shop domain, shop id and store name replaced in `payload` and `result` with the
     same placeholders (`redacted.invalid`, `redacted`; name keys become null; a client-chosen idempotency key that
-    carries the domain becomes `redacted:<action id>`). The store name is matched in name fields only, never in
+    carries the domain becomes `redacted:<action id>`; the server reserves that prefix, so no caller can take such a key first). The store name is matched in name fields only, never in
     machine fields or free text. The shop's lease row in `shopify_locks` is deleted too. The worker's `service_role`
     already holds UPDATE on both tables, so no migration is needed. Tenant B's actions for another shop stay
-    untouched (tests). The business name (`tenants.name`, first taken from the shop name) and the owner's
+    untouched (tests). Every order reply of the store is erased in the same transaction (C-34). The business name (`tenants.name`, first taken from the shop name) and the owner's
     email belong to the business and stay.
     A shop that proves to be live (the check above) is not redacted.
   - **Where shop identity is retained (listed, so redaction is not a guess).** Cleared:
@@ -957,7 +966,8 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     business must keep for tax and dispute purposes and they hold no customer data (the shop is
     a business). The listing's privacy text says this. The connection history keeps no store
     identity (status and codes only).
-  - Logs carry topic, shop domain, our code and timing. Never a body, a header or a token.
+  - Logs carry topic, shop domain, our code and timing, and for C-34 also the tenant, the webhook ID, the data request ID and
+    counts. Never any other part of a body or a header, and never a token.
 - **C-25 Compliance matrix (the proof file).** `SHOPIFY-LISTING-READY.md` lists every
   S1 item that applies as Met or Open with evidence: 1.1.1 (page works with cookies blocked:
   headless run with third-party cookies off), 1.2.1 (Track J), 2.2.1 to 2.2.4 (Admin GraphQL
@@ -980,12 +990,12 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
   `connections_tier` to `composio` or `native` and the `composio_account_id` requirement to
   `composio` rows only; limits the take-attempt trigger to `composio` rows (a native row is
   inserted only by the worker, and the new `connections_native_guard` refuses it to every
-  other role); replaces `connections_guard` for the native recovery clause of C-22; adds the partial unique index of C-21. Contract schemas, the nine
+  other role); replaces `connections_guard` for the native recovery clause of C-22; adds the partial unique index of C-21. Contract schemas, the ten
   operations (C-21), the worker env (`SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`,
   `SHOPIFY_CLIENT_SECRET_PREVIOUS`, `SHOPIFY_TOKEN_SEAL_KEY`, `SHOPIFY_TOKEN_SEAL_KEY_ID`,
   `SHOPIFY_TOKEN_SEAL_KEY_PREVIOUS`, `SHOPIFY_TOKEN_SEAL_KEY_PREVIOUS_ID`,
-  `SHOPIFY_API_VERSION`, `SHOPIFY_PLAN_GRACE_DAYS`, `ZS_TARGET_REF`, `SUPABASE_SERVICE_ROLE_KEY`,
-  `HUB_SIGN_IN_URL`; `apps/api/src/connections/config.ts:37-52`), the
+  `SHOPIFY_API_VERSION`, `SHOPIFY_PLAN_GRACE_DAYS`, `ORDER_REPLIES` (C-32, optional), `ZS_TARGET_REF`, `SUPABASE_SERVICE_ROLE_KEY`,
+  `HUB_SIGN_IN_URL`; `apps/api/src/connections/config.ts`), the
   dashboard env (`SHOPIFY_CLIENT_ID`, read at request time) and the `shopify/*/shopify.app.toml` files are part of the
   change. Config parsing is strict: a partial Shopify config disables the native tier
   and fails the worker's start-up check with a named variable, never half-starts it.
@@ -1137,6 +1147,177 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
     error, safe rendering, exact amounts and decimals, deadline, abort on a new screen, Open ZS
     Hub mid-read, stale answer, orders after hub creation, proxy abort and signed address).
 
+- **C-31 Who may hear about an order (added 2026-12-24, `docs/vision.md` section 6, Q2).** Order details go
+  only to the address the order was placed from.
+  - **The match.** The *reply address* is the contact's current email, the one the reply will be sent
+    to (`delivery.md` D-6), read from the CRM on the server. The *buyer email* is the order's own
+    `email` at Shopify. Both pass `contactEmailInputSchema` (trim, ASCII, lower case; `crm.md` C-2: plus
+    tags and dots count). The requester matches when both are valid and exactly equal.
+  - **What counts for nothing.** The number they quote, a name, a phone, an amount, a postcode, the
+    address typed on a request (`submitted_email`, which can differ from the contact's after an owner
+    links it), the text of the message, or a member saying "it is them". No screen, token or model can
+    state that a requester matched.
+  - **What the match proves.** A website request carries a typed address, so a match does not prove who
+    typed it. It proves that the answer can reach only the buyer's own mailbox: a stranger who types the
+    buyer's address gets nothing, and the buyer gets an email about their own order. Inbound mail (`inbound-email.md`)
+    uses the same match on the contact it is bound to; a From line alone never counts.
+  - **The number.** One leading `#` and spaces around it are dropped, and case is ignored. It must then be 1
+    to 40 letters, digits or inner hyphens, and equal the order's whole `name` treated the same way. A store
+    that adds a prefix or a suffix needs it in the number: a near match is no match. Two orders
+    with the same name are no match.
+  - **When it cannot be matched.** An unknown number, an order older than Shopify shows us (60 days
+    with `read_orders`), another buyer's order, an order with no email and two orders with one name all give
+    the one answer `not_matched`, with nothing beside it. The customer's draft is the same
+    fixed text for all of them (C-33), so neither the customer nor a member can tell from it which it was.
+  - **A failed read is not a failed match.** When the store cannot be read (C-32) nothing is drafted
+    and nothing is said about the order. Telling a customer "we could not match you" would be untrue. A member
+    sees that the read failed; the customer sees nothing.
+  - Not built: the one-time code to the buyer email, the other way that Q2 allows. A customer who writes
+    from another address is answered by a person.
+- **C-32 The order lookup.** Worker operation `order_lookup` (`POST /internal/shopify/order_lookup`),
+  body `{tenantId, orderNumber, replyEmail}`, native tier only.
+  - **Off by default.** `ORDER_REPLIES` (`on` or `off`, default `off`), in the worker project and in the API project. The worker, when
+    off, answers `off` and reads nothing; a worker without the native tier has no such route (404). The API, when off, answers C-33's
+    route 404 before it charges a limit or asks the worker. Turn it on in the worker first, and off in the API first. The buyer email needs protected customer data Level 2, so
+    production turns it on only after (1) Shopify has granted Level 2 to the app, (2) the listing's data
+    answers and the privacy page name order replies, and (3) C-34 is built.
+  - **The tenant's own store.** It loads the connection by `tenant_id`, tier `native`, toolkit `shopify` and
+    status `active`, and requires the install's `shop_id` to be that connection's. A
+    `reauthorize` row is `needs_reconnect`; none is `not_connected`; no Shopify call is made for either.
+  - **Two reads, least data.** (1) `orders(first: 50, query: "name:<number>")` asks for `id` and `name`
+    only. Shopify's search may match loosely and drops a filter that it cannot read, so the worker compares every
+    name itself and goes on only with exactly one equal name. When Shopify has more rows than those 50, the order or a
+    second one with its name could be among them: the answer is `unavailable`, not `not_matched`. (2) `order(id:)` for that one order asks for its
+    name, `email`, created and cancelled time, fulfilment status and fulfilments (status and tracking). No other
+    buyer's email is ever requested, and no line items, amounts, address, phone or `customer`
+    object. The name is compared again on the second answer.
+  - **`not_matched` needs a complete answer.** It is said only when the first answer is whole and holds no order, or more
+    than one, with that name, or when the order was read and its email is empty or another one. A list, a row, an ID, a
+    name or an email that is missing or is not what was asked for, and an order that was renamed or gone at the
+    second read, are `unavailable`: nobody is told that a real order was not found.
+  - **Compare in the worker.** The buyer email never leaves the worker: it is not in an answer, a log, an error
+    or a table.
+  - **Check again after Shopify answers.** The connection is read again by tenant and ID; if it is no longer
+    `active` for the same store the answer is `not_connected` or `needs_reconnect`, not the order.
+  - **Answers.** `matched {connectionId, orderId, order}`, `not_matched` (no other field), `off`,
+    `not_connected`, `needs_reconnect`, `permission_denied`, `rate_limited`, `busy`, `unavailable`. `order` is
+    `{name, placedAt, cancelled, progress, shipments, truncated}` in our own words, never provider text:
+    `progress` and each shipment's `status` come from fixed lists, and a value that we do not know is `unknown`. A
+    fulfilment that was cancelled or failed is left out; one that is not a success yet and has no status word is `unknown`. At most
+    10 shipments with 5 parcels each; `truncated` says that there may be more. A carrier name is one line of at most 60 characters, a tracking number at most 60
+    letters, digits, spaces or hyphens, a tracking link an `https://` URL of at most 500 characters with no
+    user name, space, quote, backslash or angle bracket in it and not on a `myshopify.com` host; one that does not fit is null, never cut to fit.
+  - **Provider failures.** A 401 marks the install as needing reauth, as in C-22. A 403 or `ACCESS_DENIED` is
+    `permission_denied` and leaves the connection row alone (unlike C-8), because the store's other reads still
+    work. A denied `email` field arrives as a GraphQL error, so it is never read as an empty email.
+  - **Logs.** One `order_lookup` line: tenant, connection ID, code and timing. `matched` and `not_matched` are both
+    logged as `answered`, and a lookup that our own database broke as `failed`, a warning (the caller gets an error).
+    Never the number, either address or the order.
+  - Deploy order: the workers first, then the API (C-33 calls it). The dashboard comes before the switch is turned on in the API: one
+    from before `addressLocked` (C-33) cannot read a thread that has it.
+- **C-33 The drafted reply.** `POST /v1/inbox/order-replies {contactId, orderNumber}` with an
+  `Idempotency-Key`, permission `inbox.drafts`. It runs one action, `inbox.order-reply.draft`, target the new reply, and
+  answers 201 `{actionId, result: {replyId, approvalId, matched, connectionId, orderId}}` (the last two null when not matched). Members only: no
+  automation token has a scope for it, and it can never be a proposal (`approvals.md` A-5).
+  - The API checks that it is switched on (404, C-32), reads the contact's address (409 `no_email` without one) and the plan (409 `plan_read_only`, PL-8), charges
+    C-12's two buckets, asks the worker, and only then opens the action's transaction. No transaction is held while Shopify answers. A retry with the
+    same key returns the first draft and asks nobody; the same key for another order is refused. Two calls with the same key at the
+    same moment may both ask and both be charged. At most one draft is written. A call that is refused on its way writes nothing, and
+    the key then returns the draft of the other one.
+  - **When the store cannot be read** nothing is written. `off`, and an API without the native tier: 404. `not_connected`: 409
+    `store_not_connected`. `needs_reconnect`: 409 `store_needs_reconnect`. `permission_denied`: 409 `order_access_denied`.
+    `rate_limited`, or a full bucket: 429. `busy` or `unavailable`, or a worker that does not answer: 503.
+  - In the transaction, for a matched order, it locks the connection and requires it to be `active` (409
+    `store_not_connected`) and unchanged since the lookup began (409 `concurrent_update`, C-34). Then it locks the contact and checks that the address is still the one the worker compared
+    (409 `concurrent_update`). Otherwise nothing is written. Then it writes the reply (`draft`) and its send proposal together
+    (`approvals.md` A-16), bound to that address. It never sends: an owner approves it like any other
+    reply (`inbox-home.md` I-6).
+  - The text is a fixed template on the server. No model writes it, and nothing the customer wrote is
+    repeated in it. The subject is `About your order` in both cases, because approval summaries show subjects.
+    - Matched: the order's name and date (in the business's time zone), its progress in plain words, and each shipment's
+      status, carrier, tracking number and link. Beside shipments, the order's progress is told only as far as it is about
+      the rest of the order ("Part of it has not shipped yet"): Shopify calls an order fulfilled as soon as a label is made, and
+      "it has shipped" above "being prepared" would be two answers. When a shipment has more than one parcel, each stands apart under
+      its own number ("Parcel 2:"), so no link reads as the one of the number above it. A cancelled order says so in place of its progress.
+      A status that we do not know is said to be not available. The text stays within a reply's 5000 characters: a shipment
+      that does not fit is left out whole. When one was left out, or the lookup answered `truncated`, the text says that there may be more.
+    - Not matched: "We could not match that order number to this email address, so we cannot share any order
+      details here. Please check the number in your order confirmation, and write to us from the email address
+      you used to place the order." It never says whether an order exists.
+  - **The address lock.** A matched draft may go to the matched address and no other, for good. The draft's first proposal
+    has an ID that the server derives from the reply, and its stored `destination` is that address; no caller can choose an
+    approval ID, and a stored payload never changes (A-4). While the contact's address is another one or none, a proposal,
+    an approval (from the Inbox or by its ID) and a send are refused (409 `order_reply_address`) and write nothing. The new
+    proposal and the new draft that A-16 makes for a changed address never happen for it. The way forward is a new lookup.
+    A reply that is no longer a draft, or that another owner approved, says that first. An unmatched draft names no order
+    and keeps A-16 as it is. A thread marks a matched draft with `addressLocked: true` (`inbox-home.md` I-3): when delivery stopped it
+    because the address changed, the Inbox says that the order must be looked up again and does not offer "Draft again". For a customer without an address it
+    asks for the address the order was placed from, not for any address.
+  - **A change at the same moment.** An approval and a send read the address without holding the customer's row. A new address that
+    is saved after that read, while the step is still being saved, does not stop the step. An approval is then recorded, and the
+    send after it refuses. A send is then queued with the matched address, never with the new one, and the delivery worker stops
+    it: before every attempt it reads the address again (`delivery.md` D-6), and while that is not the matched one it sends nothing
+    to either address. The reply ends `failed` with `destination_changed`. Two cases end another way: an approval that no longer
+    stands is named instead (`approval_revoked`), and after an attempt with an unknown outcome D-8 decides, so a provider that
+    cannot say what happened leaves it `outcome_unknown` for an operator. An attempt that already started goes to the matched
+    address and cannot be recalled.
+  - The action's payload, result and event hold IDs, the number that was asked for and the outcome, never the text.
+  - A drafted order reply is a reply like any other once it exists: whoever can read the thread can read it, an
+    `inbox:read` token included (`hub-access.md` H-2).
+  - There is no button for it in the dashboard yet. The Inbox shows, approves and discards such a draft like any other.
+- **C-34 Order data the hub keeps, and erasing it.** The hub holds data
+  from a matched order in these places and no other. A test proves the list: it takes a matched reply through draft,
+  approval, a second proposal, send, resume and discard, and looks for the text and the IDs in every table of the database.
+  - The reply's subject and text (`inbox_replies`).
+  - The draft action: the number asked for, Shopify's order ID and our connection ID.
+  - Copies of the text that every reply makes today: the results of the actions `approval.request` (a proposal made again
+    after one expired or was withdrawn), `approval.approve`, `approval.reject`, `approval.revoke`, `inbox.reply.send`,
+    `inbox.reply.resume` and `inbox.reply.discard`, the outbox events of the last two and of the send, and the delivery row
+    (`subject`, `body`, `request`).
+  - What people typed about its proposals: a note on a decision or a withdrawal, and the summary and payload that a caller gave to
+    `approval.request` (`approvals`, and the payloads and results of those actions). For a send the server reads the payload itself
+    (`approvals.md` A-16); for any other action proposed about the reply it is stored as the caller sent it.
+  - The idempotency key of any of these actions, when the caller put the number or the order ID in it.
+  - An unmatched draft holds nothing from an order. Its action keeps the number the customer quoted, which is the
+    customer's own message to the business and says nothing about whether the order exists.
+  - `customers/redact`: every reply drafted from an order in `orders_to_redact`, or bound to the address in `customer.email`
+    (C-33), for that store and every business it was ever connected to. An order ID may come as a number, as text or as
+    Shopify's `gid://shopify/Order/…`. When the list is missing or has an entry of another kind, the rest is still erased and one
+    warning (`order_list_unreadable`) gives the number of such entries.
+  - The erasure is one transaction with the event's record, whatever state a reply is in. In all of those places the text reads
+    `[erased]`, a typed note too, and the number, the order ID and the connection ID are gone. A proposal gets its ordinary summary back,
+    and one for another action than the send keeps only the reply's ID as its payload.
+    A key that names the order, outside a UUID in it, becomes `redacted:<action id>`. A number without a digit has to stand there as
+    a word of its own; one with a digit counts wherever it stands, because a key too many costs only a replay.
+    IDs, times, who did what, the outcome and the contact's address on the proposal stay, so an answered customer still counts as
+    answered. No role may change a reply's text (`inbox-home.md` I-4) or a rejected or withdrawn proposal (`approvals.md` A-2), so
+    the worker, as the service role, deletes such a row and writes it again without the words.
+  - Nothing goes out afterwards. Every open or given approval of the reply is revoked, by an actor that the server derives
+    for the tenant. A draft becomes `discarded`, and an approved reply whose send was not taken in yet becomes `failed` and its event is
+    marked done. The delivery worker reads the approval before every attempt (`delivery.md` D-6), so a retry, and a repeat after an
+    unknown outcome, end `approval_revoked` and release their hold. With a provider that cannot say what happened to a send, an unknown
+    outcome ends `outcome_unknown` and keeps its hold until an operator settles it, as D-8 says.
+    **One known limit:** a message whose sending had already started when Shopify's request arrived can still go out. Nobody can
+    call it back.
+  - **Work in flight.** The erasure locks the store's connections, then every proposal of the replies, those that were being saved
+    while it waited too, then their events, deliveries and rows. A step that is being saved ends first and is then erased too; one
+    that comes later waits and finds the reply erased. A new
+    proposal about an order reply, whatever action it asks for, holds the first one's row for that, and is refused (409 `not_draft`) once
+    the reply is no longer a draft: words that came after the erasure would never be erased. A lookup that Shopify answered before the event must
+    not be drafted after it: `customers/redact` moves the connection's `updated_at`, and a draft whose connection has moved since the
+    lookup began is refused (409 `concurrent_update`).
+  - If any part fails, nothing is erased, the event is not recorded and Shopify gets a 500, so it sends the event again.
+  - The contact stays: it came from the business's own website, not from Shopify.
+  - **Agent tasks are not covered yet.** A task of type `order_reply` (`agents.md` G-27) would keep the contact, the connection and
+    Shopify's order ID in its row, its actions and their events. Nothing queues or works one today, and no agent or seat may draft an
+    order reply. Whoever turns that on extends this erasure first. It takes a migration: the service role may only read `agent_tasks`, its guard
+    refuses a changed input, and a task that waits on a proposal stops that proposal's row from being replaced.
+  - `shop/redact`: the same for every order reply of that store.
+  - `customers/data_request`: one warning in the worker's log (`order_data_request`) for each business the store was ever connected to,
+    with the tenant, Shopify's webhook and request IDs and the number of replies held for that customer, zero included, so that the merchant
+    can be answered within Shopify's 30 days. An erasure logs `order_data_erased` for each business that held one. Neither logs text, an
+    order ID or an address.
+
 
 ## Acceptance
 
@@ -1154,6 +1335,23 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
   hub, shows its status and a hub link; the stored token row shows a 90 day refresh token and
   an hour access token, a forced refresh rotates both; uninstall wipes the tokens and flips the
   connection; the three compliance webhooks and a bad HMAC behave as C-24; every C-27 case passes.
+
+## Known limits (revision 5)
+
+- Never tried against a live store. How Shopify's `name:` search treats a prefix, a suffix or a leading `#`, and what a denied
+  `email` looks like on API `2026-10`, come from its documentation and community reports. A surprise fails closed: no match or an
+  error, never a disclosure. Try it on the preview store before turning it on.
+- Native tier only. A store on the managed tier answers `not_connected`: its credentials show no buyer email (C-17).
+- A number that more than 50 names loosely match is never decided (`unavailable`); a person answers that customer.
+- A valid but unusual buyer address (non-ASCII, quoted local part) never matches.
+- A member could tell an unknown number from another buyer's order in two ways: the two answers take different time (one
+  Shopify read or two), and a second read that fails is reported as a failure, not as `not_matched`. They learn that the
+  number exists and nothing else. A customer cannot: they see only what an owner later approves.
+- Staff with `inbox.drafts` can ask about an order whose buyer is one of the business's own contacts and read the draft. So can
+  whoever holds an `inbox:read` token, once it is drafted.
+- An approver sees the bound address and the text. The dashboard does not mark the draft as an order reply until delivery stops it.
+- The address lock and the erasure (C-34) cover the drafted reply. Words that a member copies out of it into another
+  reply are an ordinary reply: only the owner who approves that one checks where it goes.
 
 ## Known limits (revision 2)
 
@@ -1232,6 +1430,6 @@ Sources (all read 2026-11-07; the Shopify docs change, so a build re-reads the p
   `CONNECTIONS_CRON_SCHEDULE`.
 - API project: `CONNECTIONS_WORKER_URL`, `CONNECTIONS_ENV`, `CONNECTIONS_INTERNAL_SECRET`,
   `CONNECTIONS_INTERNAL_PREVIOUS_SECRET` (optional), `CONNECTIONS_STATE_SECRET`,
-  `CONNECTIONS_STATE_PREVIOUS_SECRET` (optional), `CONNECTIONS_RETURN_URL`. The four secrets,
+  `CONNECTIONS_STATE_PREVIOUS_SECRET` (optional), `CONNECTIONS_RETURN_URL`, `ORDER_REPLIES` (optional, C-32). The four secrets,
   previous ones included, must all differ; the API refuses to start otherwise.
 - Dashboard project: nothing new beyond its existing API address.

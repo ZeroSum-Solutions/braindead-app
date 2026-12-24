@@ -23,7 +23,7 @@ bill. "Unverified" means nobody has checked the bill yet.
 | 9 | Cloudflare | DNS for zerosum-solutions.com; registrar | ~$0.93 ($11.17/yr for zerosum-solutions.com) | Registrar renewal checked 2026-11-08; zerosumsolutions.com registrar unverified | No | — | **Buy.** Free DNS plan. |
 | 10 | Treg | Company enrichment (pay per call) | Usage only; $5 balance alert, no auto top-up | Price per call unverified (no live call yet) | Partly: scrape public company pages ourselves | 1–2 weeks, and data quality is worse | **Buy** while volume is low; the tenant wallet pays per call. |
 | 11 | Apollo | Lead lists for outreach | Unverified | No bill found | Partly: Google Maps Places search plus enrichment | 1–2 weeks | **Unverified.** Price it before month 2. |
-| 12 | Model lanes (Cerebras, DeepSeek Flash) | Tenant drafts and summaries | Usage only, prepaid | Unverified | No (inference) | — | **Buy.** Billed to tenant wallets. |
+| 12 | Model lanes (Cerebras, DeepSeek Flash) | Tenant drafts and summaries | Usage only, prepaid | Unverified | No (inference) | — | **Buy.** Included in the plan under a daily cost cap, never charged to the wallet (`plans.md` PL-28). |
 
 ## Totals (fixed monthly, month 1)
 

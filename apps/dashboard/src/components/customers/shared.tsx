@@ -99,8 +99,10 @@ export function useResetOnOpen(open: boolean, reset: () => void) {
   useEffect(() => { if (open) ref.current(); }, [open]);
 }
 export const OfflineNote = () => <ErrorNote error={null} message={defaultMessage("network")} />;
-export const SlotsError = ({ error, retry }: { error: unknown; retry: () => void }) =>
-  isApiError(error, "forbidden") ? <ErrorNote error={error} message={CALENDAR_UNAVAILABLE} /> : <ErrorNote error={error} retry={retry} />;
+/** `lead` says what failed where no heading does. */
+export const SlotsError = ({ error, retry, lead }: { error: unknown; retry: () => void; lead?: string }) =>
+  isApiError(error, "forbidden") ? <ErrorNote error={error} message={CALENDAR_UNAVAILABLE} />
+    : <ErrorNote error={error} retry={retry} message={lead && `${lead} ${isApiError(error) ? error.message : defaultMessage("server")}`} />;
 export const ErrAlert = ({ error, cls = "mb-4" }: { error: unknown; cls?: string }) =>
   error ? <div className={cls}><ErrorNote error={error} /></div> : null;
 export const BackLink = ({ href = "/customers", label = "Customers" }: { href?: string; label?: string }) => (

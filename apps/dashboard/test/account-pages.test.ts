@@ -2,7 +2,7 @@
 import { createElement as h } from "react";
 import { describe, expect, it, vi } from "vitest";
 import {
-  actionLogEntrySchema, PLAN_CATALOG, PLAN_FEATURE_OFF_REASONS, planFeatures, type BillingPlan, type BusinessProfile,
+  actionLogEntrySchema, FREE_PLAN_LIMITS, PLAN_CATALOG, PLAN_FEATURE_OFF_REASONS, planFeatures, type BillingPlan, type BusinessProfile,
 } from "@zs/contracts";
 import { ActivityView, ACTIVITY_OWNER_ONLY, ReceiptView, receiptHref } from "../src/components/account/activity-view";
 import {
@@ -92,14 +92,14 @@ describe("account pages: plan, settings, activity, and business profile form", (
     expect(Object.fromEntries(Object.entries(byReason).map(([k, v]) => [k, v.text]))).toEqual({
       read_only: ar("paused until the plan is paid"), not_running: ar("not running right now"), paused: ar("paused by support"),
       disabled: ar("off until you turn it on"), stopped: ar("stopped"), quiet_hours: ar("waiting for quiet hours to end"),
-      no_budget: ar("paused, its daily AI budget is used up or set to zero"),
+      no_budget: ar("paused, the daily AI budget is used up or set to zero"),
       not_approved: ar("waiting for you to approve its message"),
       missing_setup: ar("waiting for a sending number or link its message needs"),
     });
     lacksRe(JSON.stringify(fail), /refund/i); lacksRe(bn(failing, "UTC", t - 1)?.text ?? "", /read-only/);
     lacksRe(JSON.stringify([await billing.getBillingPlan(), wallet]), /deposit|payout|refund|text message|text number|\bsms\b|gmail/i);
     has(rp(p({ freeTier: true, status: "none", plan: null, interval: null,
-      limits: { ...base.catalog[0]!.limits, seats: 1, managedConnections: 1, automationTokens: 1, emailsPerMonth: 100 } })),
+      limits: { ...FREE_PLAN_LIMITS } })),
       "Free allowances", "100 emails a month", "1 automation token<", "Choose a plan");
     const gHtml = rp(granted), noBanner = rp(p({ grant: { source: "grant", plan: "solo", grantedUntil: null },
       status: "past_due", paymentFailedAt: "2026-11-14T00:00:00.000Z", readOnlyAfter: MIDNIGHT }));

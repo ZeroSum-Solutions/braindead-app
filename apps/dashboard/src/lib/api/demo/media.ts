@@ -216,5 +216,5 @@ export function createDemoMedia(options: { clock?: S.DemoClock; newId?: () => st
         return stored.record;
       }),
   };
-  return { api, controls: { failNextImageJob(reason: C.ImageFailureReason) { failNext = reason; } } };
+  return { api, holdsApproval: (id: string) => approvals.has(id), controls: { failNextImageJob(reason: C.ImageFailureReason) { failNext = reason; } } };
 }

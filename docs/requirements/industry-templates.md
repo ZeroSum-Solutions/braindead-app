@@ -1,6 +1,8 @@
 # Industry templates
 
-Status: contract, revision 4 (2026-11-07). Approved by delegation: the owner asked for an autonomous
+Status: contract, revision 5 (2026-12-24, ZSB-26). Revision 5 adds the `general` template and the facts an
+owner confirms with it (IT-12), under the plan `docs/plans/2026-12-23-cloud-run.md`; until the
+phone screen lands, `/setup` follows revision 4. Approved by delegation: the owner asked for an autonomous
 overnight build "suitable for all of the 4 starting industries" (2026-11-07) after naming them on
 2026-11-06; the owner confirms or revises this file on review. Code follows this file; a change to a
 numbered rule needs a new revision first. Revision 2 applies the spec review by GPT-6.1 Sol and
@@ -10,12 +12,14 @@ revision 2; revision 4 applies the four-model escalation audit of the branch (se
 Scope: a new business picks what kind of business it is, and the Hub sets up its operating system
 for that kind: a sales pipeline with the right stages, one bookable appointment type with
 sensible hours, a public booking page, reminder and review-request wording, and the connections
-worth making first. Four templates ship: jewelry (custom and bridal work), ceramics and other
+worth making first. Five templates ship: jewelry (custom and bridal work), ceramics and other
 crafts (commissions), AI and business agencies, gyms and personal trainers (winning new clients
-and booking their first session). One owner action applies a template; it is fast, idempotent
-and runs in one transaction. It leaves the booking page off line; the owner takes it live from
-`/setup` (IT-11) and can create deals from the dashboard. An owner-run script creates a tenant and its first owner, so
-Zero Sum Solutions becomes tenant 1 and the owner picks the agency template on first sign-in.
+and booking their first session), and `general` for every other business. The first four are the
+industry templates. `general` also asks who the business is (IT-12). One owner action applies a
+template; it is fast, idempotent and runs in one transaction. It leaves the booking page off line; the
+owner takes it live from `/setup` (IT-11) and can create deals from the dashboard. An owner-run script
+creates a tenant and its first owner, so Zero Sum Solutions becomes tenant 1 and the owner picks the
+agency template on first sign-in.
 
 Out of scope: editing a template after it is applied, switching templates, editing resource
 hours or adding closures (later revision), several appointment types per business (needs shared
@@ -40,6 +44,8 @@ data), and any vertical integration beyond the connections catalog (`connections
   only.
 - Booking locks and the overlap constraint are per resource, so two resources for one person can
   be double-booked. Revision 2 ships exactly one resource per template.
+- ZSB-26 (2026-12-24): a business outside the four industries has no path, and a new owner needs one
+  useful flow. Go live is one atomic step (ADR 0003), so a template never publishes the booking page.
 - Decided (driver): templates are code, not rows, and live in `@zs/contracts` so the API and the
   dashboard read one copy. A catalog read costs nothing per tenant; a template change ships as a
   reviewed diff with a version bump.
@@ -47,7 +53,7 @@ data), and any vertical integration beyond the connections catalog (`connections
 ## Numbered rules
 
 - **IT-1 Catalog.** `packages/contracts/src/templates/industry.ts` exports `INDUSTRY_TEMPLATES`, a
-  frozen record keyed by template id: `jewelry`, `crafts`, `agency`, `fitness`, and a zod schema
+  frozen record keyed by template id: `jewelry`, `crafts`, `agency`, `fitness`, `general`, and a zod schema
   that a test runs over every template. Each template has `id`, `version` (integer >= 1),
   `label`, `summary` (one sentence an owner reads), `pipeline { name, stages[] }`, `resource`
   (one), `bookingPage { title, description, disclosureText }`, `messages` (one per recommended
@@ -57,8 +63,8 @@ data), and any vertical integration beyond the connections catalog (`connections
   each message passes `parseTemplateDraft` for its agent kind; recommended connections come from
   the connections catalog ids or `google_calendar`.
 
-- **IT-2 Contents.** Revision 2 contents (wording may be polished in code; structure may not
-  change without a revision):
+- **IT-2 Contents.** Contents since revision 2, `general` since revision 5 (wording may be polished in
+  code; structure may not change without a revision):
 
   | Template | Pipeline (stages; won, lost) | Resource (slot minutes) | Booking page title |
   |---|---|---|---|
@@ -66,14 +72,19 @@ data), and any vertical integration beyond the connections catalog (`connections
   | crafts | "Commissions": Inquiry, Quote sent, Deposit paid, In the studio; Delivered, Lost | Studio visit (30) | Visit the studio |
   | agency | "Client pipeline": Lead, Discovery call, Proposal sent, Negotiation; Won, Lost | Discovery call (30) | Book a discovery call |
   | fitness | "New clients": Lead, Intro booked, Intro done, Offer made; Signed up, Lost | Free intro session (30) | Book a free intro |
+  | general | "Customers": New inquiry, In conversation, Offer made; Won, Lost | Appointment (30) | Book an appointment |
 
   Hours: jewelry and crafts Monday to Friday 09:00 to 17:00 and Saturday 10:00 to 16:00; agency
   Monday to Friday 09:00 to 17:00; fitness Monday to Friday 06:00 to 20:00 and Saturday 08:00 to
-  14:00. Slot step 15 minutes for all. Buffers 0 before and 15 after for jewelry, crafts and
-  fitness; 0 and 0 for agency. Minimum notice 12 hours (fitness 2 hours); horizon 60 days.
+  14:00; general the opening hours the owner confirms (IT-12). IT-1 needs weekly hours in every catalog
+  entry, so general carries Monday to Friday 09:00 to 17:00 as a placeholder: no screen shows it as the
+  owner's hours and no apply stores it. Slot step 15 minutes for all. Buffers 0 before and 15 after for
+  jewelry, crafts and fitness; 0 and 0 for agency and general. Minimum notice 12 hours (fitness 2
+  hours); horizon 60 days.
   Page descriptions promise nothing the Hub does not send: jewelry and crafts "In person at our
   studio. We confirm the details by email."; agency "A video call. We confirm the details by
-  email."; fitness "At the gym. Wear training clothes. We confirm the details by email."
+  email."; fitness "At the gym. Wear training clothes. We confirm the details by email."; general "We
+  confirm the details by email."
   Disclosure text is non-empty. Messages, each with an email subject and the business display-name
   placeholder that `parseTemplateDraft` accepts: `appointment_reminder` by email 24 hours before;
   `review_request` (jewelry, crafts, fitness only) by email 24 hours after an appointment the owner marked completed (`booking.md` B-43), worded
@@ -81,11 +92,11 @@ data), and any vertical integration beyond the connections catalog (`connections
   already requires. Labels and summaries in code keep jewelry and crafts to custom, bridal and
   commission work and fitness to winning a client and booking a first session. Recommended
   connections: jewelry and crafts `shopify` then
-  `google_calendar`; agency and fitness `google_calendar`. Recommended agents:
+  `google_calendar`; agency, fitness and general `google_calendar`. Recommended agents:
   `appointment_reminder` for all; `review_request` for jewelry, crafts and fitness.
 
 - **IT-3 Setup record.** Migration adds `public.tenant_setups` (`tenant_id` PK and FK to tenants,
-  `template_id text NOT NULL` checked against the four ids, `template_version integer NOT NULL
+  `template_id text NOT NULL` checked against the template ids, `template_version integer NOT NULL
   CHECK (template_version >= 1)`, `action_id uuid NOT NULL` FK `(tenant_id, action_id)` to
   `actions` `DEFERRABLE INITIALLY DEFERRED` (the action row is written after the handler),
   `pipeline_id`, `resource_id`, `booking_page_id` (uuid NOT NULL, tenant-scoped FKs), `applied_at
@@ -94,15 +105,17 @@ data), and any vertical integration beyond the connections catalog (`connections
   `service_role` may SELECT and INSERT (fixtures); nobody may UPDATE or DELETE. The table joins
   `packages/db/test/tenant-tables.ts` with valid fixture values and gets a two-tenant test under
   the runtime role: tenant B cannot read, insert for, or reference tenant A, and UPDATE and
-  DELETE fail for runtime and service.
+  DELETE fail for runtime and service. The check held four ids until revision 5; a new migration
+  replaces it with the five and changes no row, no grant and no policy. A test keeps the check and the
+  catalog's ids equal.
 
-- **IT-4 Apply action.** `tenant.template.apply { templateId, timeZone }` is a member action
+- **IT-4 Apply action.** `tenant.template.apply { templateId, timeZone, facts? }` is a member action
   through the dispatcher, permission `business` (owners only; staff get 403), idempotency key
   `template:<templateId>` reserved by the server (`template:` joins `SERVER_IDEMPOTENCY_PREFIXES`)
   and listed in `NEVER_APPROVED_ACTIONS`. Order: authorize (owner), validate the template id
   (404) and the IANA `timeZone` (422 `invalid_time_zone`), read the setup row (replay or 409), and
   only then reserve the key, so a staff call or a bad id never stores the key. Owner first: staff
-  get 403 whatever else is wrong with the request. The handler repeats the checks that guard the
+  get 403 whatever else is wrong with the request. The zone is read without the spaces around it. The handler repeats the checks that guard the
   writes (the server's `template:<templateId>` key, a zone PostgreSQL knows, no setup row yet),
   so a direct dispatch cannot skip them. In one transaction
   it: writes the confirmed zone to the business profile (the owner confirmed it on the preview;
@@ -112,8 +125,9 @@ data), and any vertical integration beyond the connections catalog (`connections
   agent whose message template the tenant lacks, the template and its first revision in one
   `ON CONFLICT DO NOTHING` statement with no standing approval; then writes the action and an
   outbox event `tenant.template.applied` (not a send) like every action. It never overwrites or
-  deletes an existing record; an existing pipeline, resource or page stays and the template adds
-  its own beside it. The migration names each grant to `authenticated` under the existing forced
+  deletes an existing pipeline, resource, page or message template: it adds its own pipeline, resource
+  and page beside them, and leaves out a message the tenant already has. On the business profile it
+  writes the confirmed zone and, for `general`, the confirmed facts (IT-12), and nothing else. The migration names each grant to `authenticated` under the existing forced
   tenant RLS: INSERT on `crm_pipelines`, `crm_stages`, `booking_resources`, `booking_pages`,
   `booking_page_resources`, `booking_page_disclosures` (if the trigger runs as invoker),
   `message_templates`, `message_template_revisions`, `tenant_setups`; UPDATE (`time_zone`) on
@@ -123,13 +137,16 @@ data), and any vertical integration beyond the connections catalog (`connections
   `replayed: true` and the stored result, for any owner, with no new rows. Different template:
   409 `template_already_applied`. A concurrent second apply that loses (PK violation or the
   dispatcher's binding mismatch on this key) re-reads after the winner commits and gets the same
-  answers, with no second action or outbox row.
+  answers, with no second action or outbox row. For `general` a replay must also carry the same facts
+  (IT-12).
 
 - **IT-5 Efficiency.** The apply handler issues at most 10 `tx.query` calls of its own (counted
   inside the handler, excluding the dispatcher's calls and transaction scaffolding; the handler's
   own IT-4 checks count), whatever the
   number of stages or messages (multi-row inserts), and reads no catalog rows from the database.
-  A test counts them; that count is the gate. A timing test applies all four templates to four
+  The facts of `general` do not raise the limit: the handler is at 10 before this revision, so the zone
+  check and the setup-row check become one statement, which pays for the profile lock.
+  A test counts them; that count is the gate. A timing test applies all five templates to five
   fresh tenants after one warm-up apply and reports the time; it fails only above 10 seconds, so
   a slow CI runner cannot flake it.
 
@@ -141,10 +158,16 @@ data), and any vertical integration beyond the connections catalog (`connections
   URL), where each preview is resolved: pipeline name and stages, the resource with its hours,
   step, buffers, notice and horizon, booking page title, description and disclosure text, message
   subjects and timing, recommended connections and agents. `POST /v1/setup/apply { templateId,
-  timeZone }` runs IT-4. `setup` joins both the single-segment and multi-segment route lists in the
-  dashboard API proxy.
+  timeZone, facts? }` runs IT-4. `setup` joins both the single-segment and multi-segment route lists
+  in the dashboard API proxy.
+  Dashboards built before revision 5 refuse a whole answer that names an id they do not know, and the
+  API and the dashboard deploy on their own. So the `general` preview is in `templates` only when the
+  request says `?general=1`. `applied` always tells the truth, so an older dashboard refuses the whole
+  setup answer once its tenant applied `general`. **Deploy order:** the migration, then a dashboard that
+  knows `general` (one built from revision 5), then the API. Nobody applies `general` before that dashboard
+  is live. A tab opened before the deploy must be reloaded once its tenant applied `general`.
 
-- **IT-7 Dashboard first run.** `/setup` shows the four templates as cards (label, summary, stage
+- **IT-7 Dashboard first run.** `/setup` shows the templates as cards, `general` last (label, summary, stage
   list, appointment type and hours, booking page title, recommended connections). The owner picks
   one, sees the full resolved preview, confirms or changes the time zone (prefilled from the
   profile, else the browser), and confirms; on success the dashboard goes to Home. While the
@@ -159,6 +182,16 @@ data), and any vertical integration beyond the connections catalog (`connections
   the wording", and links to Calendar, Customers and Connections. Owners keep a permanent link to
   `/setup` in the account or settings navigation.
   The demo adapter supports both states. Copy follows the dashboard's existing plain style.
+  The `general` card shows no hours; it says the owner gives them. Choosing it opens one phone screen
+  that asks for the business name, what it does, its services, its opening hours and the time zone,
+  prefilled from the profile (`GET /v1/business`). Each open day has its own opening and closing time.
+  No time is made up: a day turned on starts with the times of the day the owner edited last, or blank
+  when there are none (the Settings form always starts blank, BP-16). A second
+  step shows the result to confirm: the facts as they will be saved, the bookable hours, the pipeline,
+  the appointment type, the booking page and that it starts off line, and the reminder. It says that the
+  facts replace what Settings holds. Going back keeps what was typed. After `stale_revision` the screen
+  loads the profile again, keeps what the owner typed, shows the newly saved value under each field where
+  the two differ, and waits for a new confirm (the Settings form drops the draft instead, BP-7).
 
 - **IT-8 Recommended connections.** After apply, the connections screen lists the template's
   recommended connections first, in template order, with a "Recommended for <label>" line. A
@@ -201,17 +234,63 @@ data), and any vertical integration beyond the connections catalog (`connections
   owner check), and when the page already has the requested value, 200 with `changed: false` and
   no change. `replayed: true` is only for an Idempotency-Key replay of the same request.
   `/setup` after apply shows the toggle. The page's title and description are edited afterwards
-  with `booking.page.update` (`public-intake.md` P-24), which never touches `published`.
+  with `booking.page.update` (`public-intake.md` P-24), which never touches `published`. This switch is
+  the interim way to take a page live, for all five templates, until Go live replaces it (IT-13).
+
+- **IT-12 Confirmed facts.** `general` needs `facts { expectedRevision, displayName, description,
+  services, hours }`, in the shapes of `business-profile.md` BP-2, BP-13, BP-14 and BP-16. All are
+  required: at least one service, and at least one open day. Each open day must hold one appointment on
+  the slot grid (starts fall on multiples of the slot step), so no open day lacks a bookable time. An
+  industry template refuses `facts`. A wrong shape is 400 `ValidationFailed` with the field's path
+  (`facts.hours.mon`), after the owner check and before every other check of IT-4. An unknown template
+  id stays 404.
+  The one IT-4 transaction then also:
+  - locks the profile row, then reads the setup row in a later statement, then compares
+    `expectedRevision` as BP-7 does: 409 `stale_revision` with `currentRevision`, no writes and no stored
+    key. In this order, the loser of a race with another template hears `template_already_applied`. Every
+    template takes the lock first;
+  - saves the name, description, services, hours and time zone in one update that raises the revision
+    once, with BP-19's mark, in the acting owner's name, on each value that changed. The industry
+    templates keep writing the zone without a mark. `business.profile.update` and this action share one
+    writer;
+  - builds the resource's weekly hours from the confirmed opening hours. That is a copy made once: a
+    later change of the opening hours in Settings does not move the bookable hours.
+
+  The same facts are the same name, description, services in the same order, hours and time zone, after
+  trimming. `expectedRevision` does not count, because the first apply raised it. A replay with the same
+  facts answers as IT-4 says, for any owner. A replay with different facts is 409 `setup_facts_differ`
+  and changes nothing, also for the loser of a race (never `plan_limit`, `plans.md` PL-27); the owner
+  edits facts in Settings. The comparison reads the stored action, so `tenant_setups` gains no column. The name, description,
+  services and hours stay in the action's payload: they are in no result, event or log. The time zone
+  stays in the result and the event, as for every template.
+
+- **IT-13 What Go live still owes.** No template publishes anything. ADR 0003 makes publishing one
+  tap on one exact release. ZSB-70 holds the first run that ends in that tap (`docs/direction.md`), and
+  ZSB-71 the tenant's one open release (`portal-integration.md` PI-13). No contract defines the publish
+  action yet. Until these exist, ZSB-26 stays open:
+  1. a contract for the publish action, and the ticket that owns it;
+  2. that one open release, built by the server: the booking page first, the site and AEO files when the
+     tenant has them, with one digest over all a visitor sees (business name, page title and description, disclosure,
+     appointment name, length, zone and hours);
+  3. one owner-only action that locks the page and the site, builds the digest again, refuses a stale
+     one, and publishes everything or nothing;
+  4. a check that the public page answers before the app says "live";
+  5. the card with its preview and the Google Calendar clash note, and no more turning a page on with the
+     IT-11 switch (turning one off stays);
+  6. a Playwright run at 390x844 from a fresh tenant through `general` and Go live to the public page.
+
+  Until the tenant has a published booking page, an approved reminder with `{booking_link}` in its text is
+  skipped as `no_link`, and the plan page can show `missing_setup` (`plans.md` PL-26).
 
 ## Acceptance
 
-1. Catalog test: all four templates pass the IT-1 schema; ids, versions and IT-2 contents match.
+1. Catalog test: all five templates pass the IT-1 schema; ids, versions and IT-2 contents match.
 2. For each template, on a fresh local tenant through the API: apply succeeds as the owner with a
    time zone; the public page is 404 until IT-11 takes it live; then, on dates after the minimum
    notice and inside 60 days, it lists a weekday slot at the opening time, the Saturday opening
    slot where the template has Saturday hours (jewelry and crafts 10:00, fitness 08:00), and no
-   slot outside the hours; it shows the template's disclosure; a booking commits and a second one
-   at slot end plus buffer commits; a deal created through IT-10's path moves through every open
+   slot outside the hours (for `general`, the confirmed hours); it shows the template's disclosure; a
+   booking commits and a second one at slot end plus buffer commits; a deal created through IT-10's path moves through every open
    stage to the stage flagged won; each recommended message template renders with the business's display name
    (rendering only; sending still needs the owner's standing approval).
 3. Apply twice replays (no new rows); a second owner's apply of the same template replays; two
@@ -224,7 +303,7 @@ data), and any vertical integration beyond the connections catalog (`connections
 5. IT-11: on makes the public page answer; off makes it 404; the same value again is a 200 with
    `changed: false` (`replayed: true` only for the same Idempotency-Key); another tenant's page id
    404; staff get 403 whatever the page id or body.
-6. Dashboard tests: `/setup` renders four cards, the preview shows hours and time zone, the
+6. Dashboard tests: `/setup` renders five cards, the preview shows hours and time zone, the
    confirm flow applies and lands on Home, the Home line shows only before setup, the staff view
    is read-only, recommended connections are ordered (IT-8), "New deal" creates a deal, the page
    toggle works. A Playwright demo run completes setup for each template.
@@ -235,12 +314,30 @@ data), and any vertical integration beyond the connections catalog (`connections
    with the same email and different keys, or the same key and different emails, leave one
    tenant; after the owner's user exists, a rerun binds it and the owner applies `agency`.
 8. `pnpm -r typecheck` and every touched package's suite pass; CI is green on the PR.
+9. IT-12, on a tenant whose owner already saved a tone and a policy: one apply of `general` saves the name,
+   description, services, hours and zone with the owner's marks and one revision, keeps the tone, the policy and
+   their marks, renames the tenant, and leaves the page off line; its slots follow the confirmed hours, also for a day that closes
+   at 24:00. Missing facts, facts on an industry template, no service, no open day and a day too short
+   for one appointment are 400 with their paths and write nothing. A stale revision is 409 and writes
+   nothing, and the same request with the new revision succeeds. The same facts replay for the same and
+   for another owner, also with a newer `expectedRevision`; one different fact or another zone is 409
+   `setup_facts_differ`, one after the other and at the same time, with one setup, one action and one
+   outbox group. Staff get 403 and another tenant's facts stay as they were. No name, description,
+   service or opening time appears in the result or the outbox event.
+10. The migration runs on a database that already holds industry setups and on an empty one; `general` is
+    refused before it and stored after it, and an unknown id is refused in both.
+11. `GET /v1/setup` without `general=1` lists the four industry templates. A Playwright demo run at
+    390x844 takes a fresh tenant through the form and the confirm step to an applied setup whose page is
+    off line, and the header shows the new name.
 
-## Known limits (revision 2)
+## Known limits
 
 - One template per tenant, applied once; one appointment type per tenant; hours cannot be edited
   in the dashboard yet.
 - Templates do not create contacts, deals, products, marketing content or agent enablement.
+- Only `general` asks for facts; an industry owner fills them in under Settings.
+- The confirmed hours are one range per day, so a lunch break or a night shift cannot be entered, and
+  after setup the bookable hours can differ from opening hours edited in Settings (IT-12).
 - The demo seed keeps its own pipeline and resources.
 - The hosted run of `tenant:create` (Zero Sum as tenant 1 in production) is owner-run.
 - A wrongly applied setup cannot be undone without a repair script (later revision).
@@ -249,6 +346,11 @@ data), and any vertical integration beyond the connections catalog (`connections
 - Browser coverage is the demo Playwright run per template; the live path is covered at API level.
 
 ## Changes
+
+Revision 5 (ZSB-26): the `general` template (IT-2); facts confirmed and applied in the same action, a replay
+with different facts refused, bookable hours from the confirmed hours (IT-12); the id check in SQL widened
+by a migration (IT-3); `general` listed on request only, so older dashboards keep working (IT-6); one
+phone screen and a confirm step (IT-7); what Go live still owes (IT-13).
 
 Revision 4 (four-model escalation audit of the branch): `tenant:create` refuses an owner email
 whose user holds another tenant's claim or has a membership elsewhere, serializes on the key and

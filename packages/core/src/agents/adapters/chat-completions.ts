@@ -19,9 +19,10 @@ export interface ChatCompletionsConfig<L extends AgentLane> {
   readonly jsonMode: (req: TextModelRequest) => { readonly responseFormat: unknown; readonly system: string };
   readonly allowedHost?: string; readonly extraBody?: Readonly<Record<string, string>>;
 }
+/** Only the bill must be readable: an answer whose text is unusable was still paid for (G-22). */
 const completionSchema = z.object({
-  id: z.string().optional(),
-  choices: z.array(z.object({ message: z.object({ content: z.string().nullable() }) })).min(1),
+  id: z.string().optional().catch(undefined),
+  choices: z.array(z.object({ message: z.object({ content: z.string().nullable() }) })).catch([]),
   usage: z.object({ prompt_tokens: z.number().int().min(0), completion_tokens: z.number().int().min(0) }),
 });
 const closeObjects = (node: unknown): unknown => {
@@ -51,15 +52,20 @@ export function createChatCompletionsModel<L extends AgentLane>(cfg: ChatComplet
   }
   if (!cfg.apiKey) throw new Error(`${cfg.vendor}: an API key is required`);
   if (!cfg.baseUrl.startsWith("https://")) throw new Error(`${cfg.vendor}: the base URL must be https`);
+  // G-17: the one place a body is built, so what is reserved is what is sent.
+  const bodyFor = (req: TextModelRequest) => {
+    const mode = cfg.jsonMode(req);
+    return JSON.stringify({
+      ...cfg.extraBody, model: cfg.model,
+      messages: [{ role: "system", content: mode.system }, { role: "user", content: JSON.stringify(req.input) }],
+      [cfg.maxTokensParameter]: req.maxOutputTokens, temperature: 0.2, stream: false, response_format: mode.responseFormat,
+    });
+  };
   return {
     lane: cfg.lane, model: cfg.model,
+    requestBytes: (req) => Buffer.byteLength(bodyFor(req), "utf8"),
     async complete(req, signal): Promise<TextModelResult> {
-      const mode = cfg.jsonMode(req);
-      const body = JSON.stringify({
-        ...cfg.extraBody, model: cfg.model,
-        messages: [{ role: "system", content: mode.system }, { role: "user", content: JSON.stringify(req.input) }],
-        [cfg.maxTokensParameter]: req.maxOutputTokens, temperature: 0.2, stream: false, response_format: mode.responseFormat,
-      });
+      const body = bodyFor(req);
       const res = await abortable(cfg.fetch(`${cfg.baseUrl}/chat/completions`, {
         method: "POST", headers: { authorization: `Bearer ${cfg.apiKey}`, "content-type": "application/json" },
         body, ...(signal ? { signal } : {}),
@@ -67,7 +73,7 @@ export function createChatCompletionsModel<L extends AgentLane>(cfg: ChatComplet
       if (!res.ok) throw new Error(`${cfg.vendor} request failed with status ${res.status}`);
       const parsed = completionSchema.safeParse(await abortable(res.json(), signal));
       if (!parsed.success) throw new Error(`${cfg.vendor} answered in an unexpected shape`);
-      const { id, choices, usage } = parsed.data, raw = choices[0]!.message.content;
+      const { id, choices, usage } = parsed.data, raw = choices[0]?.message.content ?? null;
       const json = raw === null ? null : tryJson(raw);
       return { output: json === null ? null : json.ok ? json.value : raw,
         usage: { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens },

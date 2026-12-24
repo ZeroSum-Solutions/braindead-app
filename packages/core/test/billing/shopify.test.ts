@@ -1,10 +1,12 @@
 // Shopify-billed tenants (plans.md PL-15..PL-19) on local Postgres with a loopback fake Partner API.
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { FREE_PLAN_LIMITS, PLAN_CATALOG } from "@zs/contracts";
 import {
-  createSession, createShopifyPlanSync, createShopifySubscriptionReader, setShopifyBilling, SHOPIFY_LINK_CHECKOUT_GATE_MS,
+  createSession, createShopifyPlanSync, createShopifySubscriptionReader, markSelfSignup, setShopifyBilling, SHOPIFY_LINK_CHECKOUT_GATE_MS,
   SHOPIFY_PLAN_KEYS, ShopifyPartnerError, type ShopifySubscriptionReader,
 } from "../../src/index.js";
+import { planStanding, type PlanStandingRow } from "../../src/billing/plan-gate.js";
 import { conflict, createBillingHarness, DAY, type BillingHarness } from "./helpers.js";
 import { stubPlans } from "./plan-helpers.js";
 
@@ -205,6 +207,17 @@ describe("linking and sync pass (PL-17, PL-18)", () => {
     b.adv(DAY); partner.contracts.set(g.shop.id, { handles: [H.hub_studio] }); await syncT(g.tid);
     expect([await shopRow(g.tid, g.shop.id), await plan(g.tid)]).toMatchObject([
       { status: "active", started_at: b.now(), ended_at: null }, { status: "active", founding: false, read_only_after: null }]);
+  });
+
+  it("gives a merchant's own hub Solo on its trial, and Free from the first read that finds no contract (PL-28)", async () => {
+    const { tid, shop } = await linked({ trialEndsAt: b.plus(14 * DAY), handles: [H.hub_solo] });
+    await b.h.service((tx) => markSelfSignup(tx, { tenantId: tid, now: b.now() }));
+    const standing = async () => planStanding((await plan(tid)) as PlanStandingRow, b.now());
+    expect(await standing()).toMatchObject({ source: "free", limits: FREE_PLAN_LIMITS });
+    await syncT(tid);
+    expect(await standing()).toMatchObject({ source: "plan", limits: PLAN_CATALOG.solo.limits });
+    partner.contracts.set(shop.id, null); await syncT(tid);
+    expect(await standing()).toMatchObject({ source: "free", limits: FREE_PLAN_LIMITS, readOnly: false });
   });
 
   it("backs off failures, stops on 429, honors deadlines, skips stale/backed-off runs, and survives 55P03", async () => {

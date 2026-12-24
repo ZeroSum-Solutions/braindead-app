@@ -1,4 +1,4 @@
-import { expect, test, type Frame, type Page } from "@playwright/test";
+import { expect, test, type Frame, type Locator, type Page } from "@playwright/test";
 import { BOOKER_ORIGIN, expectHeading, jsonResp, makeBookerKey, routeBooker, slotsAfter } from "./booker-helper";
 
 const SITE = "https://site.test";
@@ -38,6 +38,13 @@ const rootStyle = (f: Frame | Page) => f.evaluate(() => document.documentElement
 const frameH = (p: Page, id: string) => p.locator(`#${id} iframe`).evaluate((el) => el.getBoundingClientRect().height);
 const expectStyles = async (f: Frame | Page, checks: [string, string, string][]) => {
   for (const [sel, prop, exp] of checks) expect(await styleOf(f, sel, prop), `${sel} ${prop}`).toBe(exp);
+};
+/** One click in an embedded frame. Just after the page scrolls, the browser can still send the pointer to where the
+ * frames were before, so another frame gets the click. Wait until the pointer reaches this element, then click once. */
+const clickInFrame = async (el: Locator) => {
+  await expect.poll(async () => { await el.hover(); return el.evaluate((n) => n.matches(":hover")); }, `pointer reaches ${el}`)
+    .toBe(true);
+  await el.click();
 };
 const mountDiv = (p: Page, id: string, attrs: Record<string, string>) => p.evaluate(([i, a]) => {
   const el = Object.assign(document.createElement("div"), { id: i });
@@ -136,9 +143,9 @@ test("the host's --zs-booking-* properties theme the frame under its CSP", async
   ]);
   await expect(dark.getByRole("heading", { name: "Book a consult" })).toBeAttached();
   await expect(dark.getByText("Northside Studio", { exact: true })).toBeVisible();
-  await dark.locator(".booker-grid button").first().click(); await expect(dark.locator(".booker-link")).toBeVisible();
+  await clickInFrame(dark.locator(".booker-grid button").first()); await expect(dark.locator(".booker-link")).toBeVisible();
   expect(await styleOf(dark, ".booker-link", "color")).toBe("rgb(169, 159, 255)");
-  await dark.locator(".booker-grid button").first().click();
+  await clickInFrame(dark.locator(".booker-grid button").first());
   await expectStyles(dark, [
     [".booker-primary", "background-color", "rgb(91, 76, 255)"], [".booker-primary", "color", "rgb(255, 255, 255)"],
     ["#booker-name", "background-color", "rgb(0, 0, 0)"], ["#booker-name", "color", "rgb(255, 255, 255)"],
@@ -165,16 +172,16 @@ test("each step fits its content, with 44 px targets and visible focus", async (
     expect(await frame.evaluate(() => {
       const a = document.activeElement as HTMLElement; return [a.tagName, getComputedStyle(a).outlineStyle];
     })).toEqual(["BUTTON", "solid"]);
-    await day.click(); await expectNoInnerScroll(page, id, frame);
-    await frame.locator(".booker-grid button").first().click(); await expectHeading(frame, "Your details");
+    await clickInFrame(day); await expectNoInnerScroll(page, id, frame);
+    await clickInFrame(frame.locator(".booker-grid button").first()); await expectHeading(frame, "Your details");
     await expectNoInnerScroll(page, id, frame);
     expect(await frame.evaluate(() => [
       ...document.querySelectorAll<HTMLElement>("button, input:not([type=checkbox]), textarea, .booker-check"),
     ].filter((el) => el.offsetParent !== null && !el.closest(".booker-trap"))
       .filter((el) => { const r = el.getBoundingClientRect(); return r.height < 44 || r.width < 44; })
       .map((el) => el.textContent?.trim() || el.id))).toEqual([]);
-    await frame.getByRole("button", { name: "Choose another time" }).click();
-    await frame.getByRole("button", { name: "Back to days" }).click();
+    await clickInFrame(frame.getByRole("button", { name: "Choose another time" }));
+    await clickInFrame(frame.getByRole("button", { name: "Back to days" }));
     await expect.poll(() => frameH(page, id)).toBeLessThanOrEqual(dateH + 1);
     await expectNoInnerScroll(page, id, frame);
   }

@@ -20,7 +20,7 @@ const RULES: Readonly<Record<string, (r: Counts) => string | null>> = {
   followup: (r) => {
     const ts = Object.values(rec(r.templated)).map(rec);
     return check(n(r.errors) + ts.reduce((t, k) => t + n(k.errors), 0),
-      sum(r, ["drafted", "skipped", "stopped"]) + ts.reduce((t, k) => t + sum(k, ["queued", "skipped", "stopped"]), 0),
+      sum(r, ["drafted", "skipped", "stopped", "resumed"]) + ts.reduce((t, k) => t + sum(k, ["queued", "skipped", "stopped"]), 0),
       "follow-up tenant run");
   },
   calendar: (r) => check(

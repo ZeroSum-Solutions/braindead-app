@@ -15,6 +15,7 @@ export const signWebhook = (body: string, secret = CLIENT_SECRET) => createHmac(
 export interface FakeCall { readonly url: string; readonly headers: Record<string, string>; readonly body: Record<string, unknown> | null }
 export interface FakeOrder { id: number; name: string; created_at: string; customerId?: number | null; total?: string; currency?: string;
   financialStatus?: unknown; fulfillmentStatus?: unknown; lineItems?: number;
+  email?: unknown; cancelledAt?: string | null; fulfillments?: unknown;
 }
 const json = (status: number, v: unknown) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
 export class FakeShopify { readonly calls: FakeCall[] = []; readonly tokenShop = new Map<string, string>(); readonly costs: number[] = [];
@@ -80,14 +81,17 @@ export class FakeShopify { readonly calls: FakeCall[] = []; readonly tokenShop =
           : { id: this.shopGid, name: this.shopName, myshopifyDomain: SHOP } } }); }
       const stock = host === SHOP ? this.orders : (this.ordersByShop[host] ?? []); const page = Number(v["lineItems"] ?? 0);
       if (q.includes("orders(")) {
-        if (this.ignoreSearch) return json(200, { data: { orders: { nodes: stock.map((o) => this.node(o, page, q)) } } });
+        const first = Number(v["first"]), answer = (all: FakeOrder[]) => json(200, { data: { orders: {
+          nodes: all.slice(0, first).map((o) => this.node(o, page, q)), pageInfo: { hasNextPage: all.length > first, endCursor: null } } } });
+        if (this.ignoreSearch) return answer(stock);
         const bounds = [...String(v["query"] ?? "").matchAll(/created_at:(>=|<=)'([^']+)'/g)]
           .map(([, cmp, at]) => ({ after: cmp === ">=", at: Date.parse(at!) }));
-        const picked = stock.filter((o) => { const t = Date.parse(o.created_at);
+        // As loose as Shopify's: a part of the name, in any case.
+        const named = /\bname:(\S+)/.exec(String(v["query"] ?? ""))?.[1]?.toLowerCase();
+        const picked = stock.filter((o) => named === undefined || o.name.toLowerCase().includes(named)).filter((o) => { const t = Date.parse(o.created_at);
           return Number.isNaN(t) || bounds.every((b) => (b.after ? t >= b.at : t <= b.at)); })
-          .sort((x, y) => (Date.parse(y.created_at) || 0) - (Date.parse(x.created_at) || 0)).slice(0, Number(v["first"]));
-        return json(200, { data: { orders: { nodes: picked.map((o) => this.node(o, page, q)),
-          pageInfo: { hasNextPage: false, endCursor: null } } } });
+          .sort((x, y) => (Date.parse(y.created_at) || 0) - (Date.parse(x.created_at) || 0));
+        return answer(picked);
       }
       if (q.includes("order(")) { const found = stock.find((o) => `gid://shopify/Order/${o.id}` === String(v["id"] ?? ""));
         return json(200, { data: { order: found ? this.node(found, page, q) : null } });
@@ -98,10 +102,17 @@ export class FakeShopify { readonly calls: FakeCall[] = []; readonly tokenShop =
   };
   private node(o: FakeOrder, lineItemPage: number, query: string) { const items = Array.from({ length: o.lineItems ?? 1 }, (_, i) =>
       ({ title: i === 0 ? "Mug" : `Item ${i + 1}`, quantity: 2, originalUnitPriceSet: { shopMoney: { amount: "12.50" } } }));
+    // Like Shopify, never more rows than the query asked for.
+    const paged = (rows: unknown, field: string) => (Array.isArray(rows)
+      ? rows.slice(0, Number(new RegExp(`\\b${field}\\(first: (\\d+)\\)`).exec(query)?.[1] ?? 0)) : rows);
+    const shipped = "fulfillments" in o ? o.fulfillments : [];
     const full = { id: `gid://shopify/Order/${o.id}`, legacyResourceId: String(o.id), name: o.name, createdAt: o.created_at,
       updatedAt: o.created_at, displayFinancialStatus: "financialStatus" in o ? o.financialStatus : "PAID",
       displayFulfillmentStatus: "fulfillmentStatus" in o ? o.fulfillmentStatus : "UNFULFILLED", currencyCode: o.currency ?? "USD",
       totalPriceSet: { shopMoney: { amount: o.total ?? "30.00" } }, subtotalPriceSet: { shopMoney: { amount: "25.00" } },
+      email: o.email ?? null, cancelledAt: o.cancelledAt ?? null,
+      fulfillments: paged(Array.isArray(shipped) ? shipped.map((f: { trackingInfo?: unknown } | null) =>
+        (f && typeof f === "object" ? { ...f, trackingInfo: paged(f.trackingInfo, "trackingInfo") } : f)) : shipped, "fulfillments"),
       totalTaxSet: { shopMoney: { amount: "5.00" } }, lineItems: { nodes: items.slice(0, lineItemPage) } };
     return Object.fromEntries(Object.entries(full).filter(([k]) => new RegExp(`\\b${k}\\b`).test(query)));
   } }

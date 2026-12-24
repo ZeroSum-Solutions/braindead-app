@@ -2,6 +2,7 @@
 import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { agentActorId } from "../agents/controls.js";
+import { seatActorId } from "../agents/principals.js";
 import { standing } from "../approvals/records.js";
 import { qAll, qFirst } from "../common.js";
 import { derivedId } from "../edge/ids.js";
@@ -19,6 +20,7 @@ type ServiceActor = Exclude<C.ActionActor, { kind: "person" }>;
 export async function serviceActors(tx: Transaction, tenantId: string): Promise<Map<string, ServiceActor>> {
   const actors = new Map<string, ServiceActor>();
   for (const agent of C.AGENT_KINDS) actors.set(agentActorId(tenantId, agent), { kind: "agent", agent });
+  for (const seat of C.SEATS) actors.set(seatActorId(tenantId, seat), { kind: "seat", seat });
   for (const [name, part] of SYSTEM_ID_PARTS) actors.set(derivedId(tenantId, part, "actor"), { kind: "system", name });
   actors.set(outreachOperatorActorId(tenantId), { kind: "system", name: "outreach" });
   for (const t of await qAll<{ id: string }>(tx, "SELECT id FROM automation_tokens WHERE tenant_id=$1", [tenantId]))
@@ -39,7 +41,7 @@ export const OUTCOMES: ReadonlySet<string> = new Set([
   ...C.replyStatusSchema.options, ...C.approvalStatusSchema.options, ...C.connectionStatusSchema.options,
   ...C.followUpRunStatusSchema.options, ...C.intakeStatusSchema.options, ...C.webhookDeliveryStatusSchema.options,
   ...C.topUpStatusSchema.options, ...C.BROWSER_RUN_STATUSES, ...C.ENRICHMENT_STATUSES, ...C.IMAGE_STATUSES,
-  ...C.OUTREACH_CAMPAIGN_STATUSES, ...C.OUTREACH_PROSPECT_STATUSES,
+  ...C.OUTREACH_CAMPAIGN_STATUSES, ...C.OUTREACH_PROSPECT_STATUSES, ...C.agentTaskStatusSchema.options,
 ].filter((word) => C.ACTION_OUTCOME_PATTERN.test(word)));
 const UUID_TEXT = "'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'";
 const txt = (f: string) => `CASE WHEN jsonb_typeof(x.result->'${f}')='string' THEN left(x.result->>'${f}',41) END`;
@@ -85,6 +87,16 @@ export async function listActionLog(
   const services = await serviceActors(tx, tenantId);
   return page(rows.map((r) => actionLogEntry(r, services, now)), query,
     (i) => encodeCursor("actions.recent", [rows[i]!.sort_value, rows[i]!.id]));
+}
+/** data-export.md EX-2, EX-6: the same redacted entries in ID order, up to an instant; the export names actors itself. */
+export async function actionLogAfter(
+  tx: Transaction, tenantId: string, page: { readonly after: string | null; readonly until: Date; readonly limit: number },
+  services: ReadonlyMap<string, ServiceActor>, now: Date,
+): Promise<{ actorId: string; entry: C.ActionLogEntry }[]> {
+  const rows = await qAll<ActionLogRow>(tx,
+    `${SELECT} WHERE x.tenant_id=$1 AND ($2::uuid IS NULL OR x.id>$2) AND x.created_at<=$3 ORDER BY x.id LIMIT $4`,
+    [tenantId, page.after, page.until, page.limit]);
+  return rows.map((r) => ({ actorId: r.actor_id, entry: actionLogEntry(r, services, now) }));
 }
 export async function getActionReceipt(tx: Transaction, tenantId: string, actionId: string, now: Date) {
   const row = await qFirst<ActionLogRow>(tx, `${SELECT} WHERE x.tenant_id=$1 AND x.id=$2`, [tenantId, actionId]);

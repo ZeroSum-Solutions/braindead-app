@@ -3,6 +3,13 @@
 Status: first slice built (2026-10-23, branch `feat/browser-tasks`); see "Built, and left out"
 under First slice. A change to a numbered rule needs a new revision of this file first.
 
+Revision 2 (2026-12-24, ZSB-28): BT-9 states the most one step's model request can cost and reserves
+that before the step, against the company budget that all agents share (`agents.md` G-22). A step that
+reports no usage keeps its reservation. New stop reason `company_budget`.
+
+Revision 3 (2026-12-24, ZSB-28): BT-9 allows one open step per run, says what a repeated and an unadmitted
+report do, and that a runner reports every answered request. These hold before a real executor is connected.
+
 Scope: an assistant in the Agents area ("Website tasks") that does a chore on a website with
 no API, for one tenant, in a browser profile of its own. An owner sees each step. This
 revision turns on read-only tasks only, and the first one is downloading a supplier's invoices
@@ -122,10 +129,51 @@ appears in no prompt, event, log line, artifact name or row.
 stop_reason, requested_by, started_at, finished_at, steps, cost_micros`) and
 `browser_run_events (tenant_id, run_id, seq, origin, path, action, screenshot_ref,
 created_at)`, forced RLS, catalog two-tenant test. `seq` counts from 1 with no gaps. Events
-store origin and path, never the query string or fragment. Per run: `maxSteps` (1..100,
-default 25), `deadlineMs` (default 600000) and `maxCostMicros`; per tenant per day: runs
-(default 5) and cost. Model usage is recorded per step as `agents.md` G-15 records it.
-Reaching a cap stops the run with `step_cap`, `deadline` or `cost_cap`. Before the job starts,
+store origin and path, never the query string or fragment. A path is cut at 500 characters, and an
+address that is no http(s) URL, or whose origin is longer than 200 characters, is left out, so an odd
+address never costs a step its report.
+Per run: `maxSteps` (1..100, default 25), `deadlineMs` (default 600000) and `maxCostMicros`; per tenant
+per day: runs (default 5) and cost. Model usage is recorded per step as `agents.md` G-15 records it.
+Reaching a cap stops the run with `step_cap`, `deadline` or `cost_cap`. The model cost of a step
+is held to these rules:
+- One admission (the runner's stop callback, BT-12) covers one step with at most one model request. A
+  retry of the request is a new admission.
+- A run has one open step at most. While a step is admitted and not reported, a second admission is refused
+  (`Conflict` `step_open`) and reserves nothing. A runner that lost the answer to an admission lets its lease
+  end; the step then keeps its reservation.
+- An admission answers with the step's number (`step`), which is the `seq` its event will get, and the report sends
+  it back. So a report settles only the step it belongs to, however late a copy of it arrives.
+- A report that is not of the open step is one of two things. When it is the same as the event with its number, it was
+  sent again: it gets that `seq` and adds nothing. Any other is the report of a step that nobody admitted: it is
+  recorded as `stop` with its whole bill, the bill is reported as an error, an open step keeps its reservation, and
+  the run ends `runner_error` (or `killed`, `disabled` or `deadline` when that holds too).
+- A runner reports the usage of every request that the model answered, also when the step then fails (a missing
+  form, a refused sign-in, a network error): it sends a `stop` event with that usage before it ends the run.
+- The config sets the largest request a step may send (`stepMaxRequestBytes`, the complete body, schema
+  text included) and the longest answer it may ask for (`stepMaxOutputTokens`). The admission answers with
+  both as `stepLimits`, so a runner always holds the limits its step was reserved for. It does not send a larger
+  request; when it cannot make one fit, it reports the step as `stop` with no tokens used and ends the
+  run `cost_cap`. A step's reservation is what those two limits cost at the dearest price in the
+  config, with a token counted as one byte and the framing allowance of `agents.md` G-15.
+- An admission reserves that amount against the run's cost cap, the tenant's daily browser cost cap and the
+  company budget (`agents.md` G-22), whose lock order it follows: the plan lock (shared), the company budget
+  lock, the run row; then the clock and the lease are checked. The budget lock also keeps two steps of one
+  tenant from passing the daily cap together. Only an admission reserves, so nothing else about a run
+  takes those two locks. When a browser cap and the company budget both refuse, the reason is
+  `cost_cap`; when only the budget refuses, it is `company_budget`.
+- The claim refuses a run whose first step could not be reserved now, with the same reasons. The status
+  (`blockedBy`) and `browser.run.request` (`Conflict`) say `cost_cap` or `company_budget` when that cap or
+  the budget has no room for one step. The company's figures are on the agent status (G-22).
+- A step's event replaces the reservation with the usage it reports. A step that reports no usage, and
+  one that never reports (a lost lease, a closed or stalled run), keep the reservation as their cost. A bill
+  above the reservation is recorded in full and reported as an error with its tenant and run.
+- A report that comes after the run closed, or after its lease ended and before another claim, is refused as
+  before. If it bills more than its own step kept as a reservation, the difference is still recorded as one
+  more event, so that the company's total has it. That happens once per run, and a settled bill takes no second
+  one. It must come within the stall grace after the lease ended. A later report, and a late one of a step that
+  nobody admitted, is only refused.
+
+Before the job starts,
 the API's claim handler, in a service-role transaction like the delivery worker's
 (`delivery.md` D-10), reserves `maxSteps` times the step price for the existing `browser_runs`
 row (`delivery.md` D-11, job kind `browser_run`); without funds the claim returns nothing and
@@ -150,7 +198,7 @@ no write task kind exists, and `execute` is refused with `Conflict` `write_tasks
 
 **BT-12. Stops and hand-backs.** Before every step the runner's stop callback reads the
 agents' global switch (`agents.md` G-3), the tenant's browser kill switch
-(`browser_task_settings.killed_at`) and the run's caps; a kill stops the run `killed` before its
+(`browser_task_settings.killed_at`), the run's caps and the company budget (BT-9); a kill stops the run `killed` before its
 next step. `browser.kill` (permission `inbox.drafts`) engages it and `browser.resume`
 (`agents`, owners only) clears it, as G-3 does for agents. A CAPTCHA, an MFA prompt or an
 unknown dialog ends the run `needs_owner`; the runner never solves or waits for a solver. A run
@@ -202,7 +250,7 @@ Left out of this slice, on purpose:
 - Production wiring of the runner service pool into the API process; `createApp` takes the
   runner service as an injected dependency.
 - Model usage is recorded on `browser_run_events`, not on `agent_model_calls`, whose
-  `agent_kind` check covers only the five agent kinds.
+  `agent_kind` check covers only the five agent kinds. The company budget sums both (G-22).
 - Deviation from BT-7's dispatcher framing: the runner's writes are service-role transactions
   in `createBrowserRunnerService`, checked against the run's lease, not dispatcher actions.
 - DevTools-level request interception exists only as the policy and the TypeScript fake runner.
