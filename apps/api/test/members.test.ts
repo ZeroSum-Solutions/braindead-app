@@ -37,7 +37,7 @@ describe("roles, owner member management, and per-request membership/session che
     expect(meResponseSchema.parse((await get("/v1/me?include=profile", h.a.token)).body)).toEqual({
       tenantId: h.a.tenantId, userId: h.a.actorId, memberId: h.a.memberId, role: "owner",
       permissions: ["calendar", "customers", "inbox.drafts", "members", "billing", "plan", "publish",
-        "intake", "approve", "reports", "integrations", "agents", "business", "enrich", "outreach"],
+        "intake", "approve", "reports", "integrations", "agents", "business", "enrich", "outreach", "export"],
       businessName: "Tenant A", email: h.a.email,
     });
     expect(meResponseSchema.parse((await get("/v1/me?include=profile", staff.token)).body)).toMatchObject({

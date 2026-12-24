@@ -1,6 +1,6 @@
 # M3b: approval and source records
 
-Status: contract for M3b (2026-10-20), revision 12 (2026-12-24). Revision 2 (review round 1):
+Status: contract for M3b (2026-10-20), revision 13 (2026-12-24). Revision 2 (review round 1):
 A-2, A-6, A-7, A-14, F-5. Revision 3 (audit B1): F-4 limits `observedAt` to UTC years 0001
 through 9999, the range CRM consent (crm.md C-9) and booking instants also apply. Records and
 replays accept any stored UTC ISO instant, and a derived `fresh_until` or a clock outside the
@@ -20,6 +20,8 @@ ID (A-6), so a send whose address changed comes back to the queue instead of sta
 and unsent. A-11 says when a read takes the time.
 Revision 11 (2026-12-24, ZSB-25): A-12 says which cards of the approvals queue may offer "Approve".
 Revision 12 (2026-12-24, ZSB-73): A-16, nothing more is proposed about an order reply that is no longer a draft (`connections.md` C-34).
+Revision 13 (2026-12-24, ZSB-30): A-7 refuses to run an action type that can never be approved,
+however its row was written.
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
 
 Scope: two tenant records the rest of M3 builds on.
@@ -122,7 +124,8 @@ note it carries, returns the stored decision action, and goes to the run (A-7). 
 same `createDispatcher` registry as direct writes, with:
 - command = the stored action type, target (with tenant) and payload, approval reference
   `{tenantId, id: approvalId}`, idempotency key `approval:<approvalId>`;
-- `authorize`: the caller is a member holding `ACTION_PERMISSIONS[actionType]`;
+- `authorize`: the caller is a member holding `ACTION_PERMISSIONS[actionType]`, and the action
+  type is one that can be approved (not `cannotBeApproved`); otherwise `TenantDenied`;
 - `resolveApproval`: reads the approval `FOR SHARE` (so it serializes with A-8) and returns
   the binding only when the record exists in the tenant, its status is `approved`, `now <
   expires_at` with `now` read from the injected clock after the lock is granted (a wait on
