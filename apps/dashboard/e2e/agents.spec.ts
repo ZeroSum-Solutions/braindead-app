@@ -19,6 +19,7 @@ test("shows the agent's state, that drafts wait for approval, and its recent run
   await expectTids(card(page), {
     "followup-state": /^On(, waiting)?$/, "followup-blocked": QUIET_RE,
     "followup-cost": /^Writing service cost in the last 24 hours: \$\d+\.\d\d of \$1\.00\./,
+    "company-cost": /^All your agents together, last 24 hours: \$\d+\.\d\d of the company's daily limit of \$1\.00\.$/,
   });
   await expect(card(page)).toContainText("nobody has answered after 24 hours");
   await expect(tid(card(page), "approval-note"))
@@ -46,6 +47,25 @@ test("shows the agent's state, that drafts wait for approval, and its recent run
   await clickLnk(drafted, "Marguerite Okafor");
   await expect(page).toHaveURL(/\/inbox\/c_5e0c1a2b-7d3f-4c8a-9b1e-000000000001$/);
   await expect(page.getByRole("article").getByRole("heading", { level: 2, name: "Marguerite Okafor" })).toBeVisible();
+});
+
+test("shows what all agents spent together, and stops at the company's daily limit", async ({ page }) => {
+  await openAgents(page);
+  const others = async (micros: number) => {
+    await page.evaluate((v) => window.__zsDemo!.setOtherAgentSpend(v), micros); await revisit(page);
+  };
+  const reviews = region(page, /^Review requests$/), company = tid(card(page), "company-cost");
+  await others(500_000);
+  await expect(company).toHaveText("All your agents together, last 24 hours: $0.50 of the company's daily limit of $1.00.");
+  await clickBtn(reviews, "Suggest wording");
+  await expect(company).toHaveText("All your agents together, last 24 hours: $0.51 of the company's daily limit of $1.00.");
+  await others(1_000_000);
+  await expectTids(card(page), {
+    "followup-state": "On, waiting", "company-cost": /That is over 80% of the limit\.$/,
+    "followup-blocked": "Why it can't draft right now: All your agents together used the company's daily limit of $1.00 for the writing service. It drafts again as that cost drops.",
+  });
+  await clickBtn(reviews, "Suggest wording");
+  await expectAlert(reviews, "Your agents together reached the company's daily limit for the writing service. Try again later.");
 });
 
 test("says support paused the agent, without naming other businesses", async ({ page }) => {

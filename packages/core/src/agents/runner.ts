@@ -1,4 +1,4 @@
-// M6 run loop (agents.md G-6..G-9, G-15..G-17).
+// M6 run loop (agents.md G-6..G-9, G-15..G-17, G-22).
 import {
   followUpDecisionOutputSchema, followUpDraftSchema, followUpRunOutputSchema, isStopReason,
   type ActionCommand, type ActionResult, type AgentKind, type FollowUpRunDetail,
@@ -95,10 +95,11 @@ export async function runFollowUps(
         if (atWarningLine(res.spent, res.capMicros)) await warn(now());
         return "cost_cap";
       }
+      if (res.status === "company_budget") return "company_budget";
       if (res.status === "exists") throw new Error("A model call for this inquiry is already out");
       const call = await executeReservedCall({
-        read, tenantId, runId, callKey: res.callKey, prices, model: deps.model.model,
-        spentAfter: res.spentAfter, capMicros: res.capMicros, warn, now, timeoutMs,
+        read, tenantId, runId, prices, model: deps.model.model, reserved: res, warn, now, timeoutMs,
+        onOverrun: (error) => deps.report?.({ tenantId, runId, intakeItemId: c.intakeItemId, error }),
         timeoutError: () => new ModelTimedOut(timeoutMs), timers: deps.timers ?? globalThis,
         poll: { intervalMs: deps.killPollMs ?? DEFAULT_KILL_POLL_MS,
           check: () => read(async (tx) => gate(await loadControls(tx, tenantId, false), await readGlobalKilled(tx, false), deps.clock.now())) },

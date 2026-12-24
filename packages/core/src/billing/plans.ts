@@ -139,7 +139,7 @@ export function shopifyPricingUrl(store: string | null | undefined, appHandle: s
 const offer = (e: PlanCatalogEntry, founding: boolean, facts: Readonly<Record<PlanFeatureKind, PlanFeatureFacts>> | null) => ({
   plan: e.plan, name: e.name, prices: { ...e.prices }, limits: { ...e.limits },
   foundingPrices: founding && e.foundingPrices ? { ...e.foundingPrices } : null,
-  ...(facts ? { features: planFeatures(e.limits, planFeatureSwitches(facts, false, e.limits)) } : {}),
+  ...(facts ? { features: planFeatures(e.limits, planFeatureSwitches(facts, false, e)) } : {}),
 });
 export async function getBillingPlan(tx: Transaction, tenantId: string, i: {
   readonly now: Date; readonly trialDays: number; readonly checkoutEnabled: boolean; readonly shopifyAppHandle?: string | null;

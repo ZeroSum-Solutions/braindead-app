@@ -35,7 +35,8 @@ describe("follow-up & other agent kinds (G-2, G-3, G-7, G-11, G-14)", () => {
     const [a, s, b] = [await ag(h.a), await ag(staff), await ag(h.b)];
     expect(await st()).toEqual({
       settings: DEFAULT_FOLLOW_UP_SETTINGS, revision: 0, updatedAt: null, killed: null,
-      globalKilled: false, canDraft: false, blockedBy: "disabled", costSpentMicros: 0, costCapMicros: 1_000_000, costWarning: false,});
+      globalKilled: false, canDraft: false, blockedBy: "disabled", costSpentMicros: 0, costCapMicros: 1_000_000, costWarning: false,
+      companyBudget: { spentMicros: 0, capMicros: 3_000_000, warning: false },});
     expect((await st(staff)).revision).toBe(0);
     expect(followUpStatusOutputSchema.parse((await a.put("/settings", set({ enabled: true, maxDraftsPerDay: 5 }, 0))).body).result)
       .toMatchObject({ revision: 1, settings: { enabled: true, maxDraftsPerDay: 5 }, updatedAt: NOW });
@@ -92,7 +93,9 @@ describe("follow-up & other agent kinds (G-2, G-3, G-7, G-11, G-14)", () => {
     const cur = agentKindStatusSchema.parse((await ka.get("")).body);
     expect(cur).toMatchObject({
       agentKind: "review_request", revision: 0, canRun: false, blockedBy: "disabled", killed: null,
-      costSpentMicros: 0, costCapMicros: 1_000_000, costWarning: false, settings: { enabled: false, maxCostMicrosPerDay: 1_000_000 },});
+      costSpentMicros: 0, costCapMicros: 1_000_000, costWarning: false, settings: { enabled: false, maxCostMicrosPerDay: 1_000_000 },
+      // The follow-up draft above cost 87, and every kind shows the same company figures.
+      companyBudget: { spentMicros: 87, capMicros: 3_000_000, warning: false },});
     expect((await ka.put("/settings", { ...cur.settings, enabled: true, config: { timingHours: 48 }, expectedRevision: 0 })).status)
       .toBe(400);
     expect(agentKindStatusOutputSchema.parse((await ka.put("/settings", {
