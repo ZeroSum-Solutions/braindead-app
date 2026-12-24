@@ -2,9 +2,10 @@
 import json, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 from browser_runner.client import ApiFailure, JobClient
 from browser_runner.config import ConfigError, RunnerConfig, load_config, profile_dir
-from browser_runner.loop import Outcome, run_once
+from browser_runner.loop import Admission, Outcome, run_once
 
 TENANT, TARGET = "6f1c2a9e-3b4d-4e8f-9a1b-2c3d4e5f6a70", "5b7d9f1a-2c4e-4a6b-8d0f-1a2b3c4d5e6f"
 RUN, TOKEN, LEASE = "11111111-1111-4111-8111-111111111111", "t" * 32, "l" * 32
@@ -15,6 +16,7 @@ env_with = lambda **kw: {**ENV, **kw}
 
 class FakeApi(BaseHTTPRequestHandler):
     log, claims = [], []
+    control = {"stop": None, "step": 4, "stepLimits": {"maxRequestBytes": 32000, "maxOutputTokens": 300}}
     log_message = lambda *a: None
     def _reply(self, status, body):
         data = json.dumps(body).encode()
@@ -32,7 +34,7 @@ class FakeApi(BaseHTTPRequestHandler):
             return self._reply(200, {"claim": FakeApi.claims.pop(0) if FakeApi.claims else None})
         if self.headers.get("Lease-Token") != LEASE:
             return self._reply(403, {"error": {"code": "Forbidden"}})
-        return self._reply(200, {"stop": None}) if self.path.endswith("/control") else (
+        return self._reply(200, FakeApi.control) if self.path.endswith("/control") else (
             self._reply(200, {"status": "completed"}) if self.path.endswith("/finish") else self._reply(201, {"ok": True}))
 
 def start_server(handler, test=None):
@@ -102,18 +104,27 @@ class LoopTests(unittest.TestCase):
         seen = {}
         class Fake:
             def run(self, got, profile, hooks):
-                seen["profile"], seen["stop"] = profile, hooks.before_step()
-                hooks.record_step({"action": "open", "url": "https://portal.example.test/invoices"})
+                seen["profile"], seen["step"] = profile, hooks.before_step()
+                hooks.record_step({"action": "open", "url": "https://portal.example.test/invoices?" + "q" * 2000})
                 hooks.save_artifact("invoice_pdf", "2026-09-001.pdf", b"%PDF-1.4 fake")
                 return Outcome("read_done")
         self.assertTrue(run_once(cfg, client, Fake()))
         self.assertEqual(seen["profile"], Path(root.name) / TENANT / TARGET / "profile")
-        self.assertTrue(seen["profile"].is_dir() and seen["stop"] is None)
+        self.assertTrue(seen["profile"].is_dir())
+        self.assertEqual(seen["step"], Admission(None, 32000, 300))
+        self.assertEqual(json.loads(FakeApi.log[2][3]), {
+            "action": "open", "url": ("https://portal.example.test/invoices?" + "q" * 2000)[:2000], "step": 4})
         self.assertEqual([e[0] for e in FakeApi.log], [
             "/browser-runner/v1/claim", f"/browser-runner/v1/runs/{RUN}/control", f"/browser-runner/v1/runs/{RUN}/events",
             f"/browser-runner/v1/runs/{RUN}/artifacts?kind=invoice_pdf&name=2026-09-001.pdf", f"/browser-runner/v1/runs/{RUN}/finish",
         ])
         self.assertEqual((json.loads(FakeApi.log[-1][3]), all(e[2] == LEASE for e in FakeApi.log[1:])), ({"outcome": "read_done"}, True))
+        for answer, step in (({"stop": "killed"}, Admission("killed")), ({"stop": None, "step": 4}, None), ({}, None)):
+            FakeApi.log, FakeApi.claims, seen["step"] = [], [claim()], None
+            with self.subTest(answer=answer), mock.patch.object(FakeApi, "control", answer):
+                self.assertTrue(run_once(cfg, client, Fake()))
+                self.assertEqual(seen["step"], step)
+                self.assertEqual(json.loads(FakeApi.log[-1][3]) == {"outcome": "stopped", "reason": "runner_error"}, step is None)
         FakeApi.log, FakeApi.claims = [], [claim()]
         class Boom:
             run = lambda *a: (_ for _ in ()).throw(RuntimeError("password=hunter2 in a stack trace"))
