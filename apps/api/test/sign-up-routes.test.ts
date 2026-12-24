@@ -20,6 +20,7 @@ import { authHdr, call, ipSeq, NOW, SECRET, shaHex, useDb } from "./setup/t11-he
 
 const getDb = useDb(undefined, 60_000);
 const INTERNAL = ["test", "sign-up", "a".repeat(32)].join("-"), WORKER = "https://worker.sign-up.example", ANON = "anon-key";
+const PREVIOUS = ["test", "previous-limiter", "p".repeat(32)].join("-");
 const newEmail = () => `owner-${randomUUID().slice(0, 8)}@sign-up.example`;
 const nextIp = ipSeq(), dashboard = authHdr(SIGN_IN_LIMITER_SECRET);
 const sql = <T extends object>(text: string, params: unknown[] = []) =>
@@ -55,7 +56,7 @@ function stack(options: { port?: Partial<SignUpPort>; day?: number } = {}) {
   const app = createApp({
     verifier, sessionCheck: createSupabaseSessionCheck({ ...supabase, cacheSeconds: 0 }), clock, db, generateId: randomUUID,
     config: { allowedOrigins: [] }, onError: (e) => { errors.push(e); },
-    signUp: { secrets: { current: SIGN_IN_LIMITER_SECRET }, port, identity: verifier,
+    signUp: { secrets: { current: SIGN_IN_LIMITER_SECRET, previous: PREVIOUS }, port, identity: verifier,
       readUser: (token, signal) => readLiveUser(supabase, token, signal), report: (event) => { reports.push(event); } },
   });
   /** What following the emailed link gives: a session whose token repeats the user's tenant claim, if there is one. */
@@ -63,7 +64,7 @@ function stack(options: { port?: Partial<SignUpPort>; day?: number } = {}) {
     const now = Math.floor(at / 1000), tenant = gotrue.claimOf(userId);
     const token = await new SignJWT({ role: "authenticated", session_id: randomUUID(),
       app_metadata: tenant === undefined ? {} : { tenant_id: tenant }, ...claims })
-      .setProtectedHeader({ alg: "HS256", typ: "JWT" }).setSubject(userId).setAudience("authenticated")
+      .setProtectedHeader({ alg: "HS256", typ: "JWT" }).setSubject(userId).setAudience(String(claims.aud ?? "authenticated"))
       .setIssuedAt(now).setExpirationTime(now + 3600).setJti(randomUUID()).sign(new TextEncoder().encode(SECRET));
     sessions.set(token, { userId, is });
     return token;
@@ -101,6 +102,8 @@ describe("environment (SU-1)", () => {
       [{ SIGN_UP_ENV: "production" }, /SIGN_UP_ENV: must be preview/], [{ SIGN_UP_INTERNAL_SECRET: "short" }, "SIGN_UP_INTERNAL_SECRET"],
       [{ SIGN_UP_INTERNAL_SECRET: SIGN_IN_LIMITER_SECRET }, /must differ from the SIGN_IN_LIMITER/],
       [{ SIGN_UP_WORKER_URL: "http://worker.example" }, /SIGN_UP_WORKER_URL.*https/], [{ SIGN_UP_WORKER_URL: `${WORKER}/x` }, /origin/],
+      [{ SIGN_UP_WORKER_URL: `${WORKER}/?a=1` }, /origin/], [{ SIGN_UP_WORKER_URL: `${WORKER}/#a` }, /origin/],
+      [{ SIGN_UP_INTERNAL_SECRET: PREVIOUS, SIGN_IN_LIMITER_PREVIOUS_SECRET: PREVIOUS }, /must differ from the SIGN_IN_LIMITER/],
       [{ SESSION_CHECK: "local-stub" }, /SESSION_CHECK=supabase/],
     ], secrets);
   });
@@ -142,8 +145,10 @@ describe("start (SU-4, SU-8, SU-9)", () => {
     s.gotrue.addUser(member, { tenant_id: randomUUID() });
     const answers = [];
     for (const email of [fresh, member, fresh, `  ${member.toUpperCase()} `]) answers.push(await s.start(email));
+    // A dashboard that still holds the secret from before a rotation is let in.
+    expect((await s.start(member, nextIp(), authHdr(PREVIOUS))).status).toBe(204);
     expect(answers.map((r) => [r.status, r.body, r.headers.get("cache-control")])).toEqual(Array(4).fill([204, null, "no-store"]));
-    expect([s.gotrue.users.size, s.asked]).toEqual([2, Array(4).fill("/internal/sign-up/start")]);
+    expect([s.gotrue.users.size, s.asked]).toEqual([2, Array(5).fill("/internal/sign-up/start")]);
     const body = { address: "203.0.113.9", email: newEmail() };
     const refused: [Record<string, string>, unknown, number][] = [
       [{}, body, 401], [authHdr("x".repeat(40)), body, 401], [authHdr(await s.signIn(s.userOf(fresh)!)), body, 401],
@@ -154,7 +159,7 @@ describe("start (SU-4, SU-8, SU-9)", () => {
       const res = await call(s.app, "POST", SIGN_UP_START_PATH, { headers, body: sent });
       expect([res.status, res.headers.get("cache-control")]).toEqual([status, "no-store"]);
     }
-    expect([s.gotrue.users.size, s.asked.length, (await call(s.app, "GET", SIGN_UP_START_PATH, { headers: dashboard })).status]).toEqual([2, 4, 404]);
+    expect([s.gotrue.users.size, s.asked.length, (await call(s.app, "GET", SIGN_UP_START_PATH, { headers: dashboard })).status]).toEqual([2, 5, 404]);
   });
 
   it("has the limits of the contract", () => {
@@ -196,6 +201,8 @@ describe("start (SU-4, SU-8, SU-9)", () => {
     const rest = SIGN_UP_LIMITS.global.limit - 2 * SIGN_UP_LIMITS.address.limit - 1;
     for (let i = 0; i < rest; i += 1) expect((await own.start(newEmail(), `198.18.0.${i + 1}`)).status).toBe(204);
     expect([(await own.start(newEmail(), "198.18.1.1")).status, own.gotrue.users.size]).toEqual([429, SIGN_UP_LIMITS.global.limit]);
+    // Buckets of its own: a full sign-up limit never closes the sign-in limiter.
+    expect([await counted("sign-up-address:198.18.0.1"), await counted("sign-in-address:198.18.0.1")]).toEqual([1, undefined]);
   }, 60_000);
 
   it("folds only what one mailbox can hold", () => {
@@ -233,6 +240,7 @@ describe("complete (SU-5, SU-8, SU-9)", () => {
       expect([res.status, res.body, res.headers.get("cache-control")]).toEqual([200, { outcome: "exists" }, "no-store"]);
     }
     expect([s.asked.length, await sql("SELECT encode(key,'hex') AS key, count FROM rate_limit_buckets ORDER BY key")]).toEqual([before, buckets]);
+    expect([s.errors, s.reports]).toEqual([[], []]);
   });
 
   it("takes the person from the live session only, and refuses every session that is not one", async () => {
@@ -242,7 +250,7 @@ describe("complete (SU-5, SU-8, SU-9)", () => {
       ["ended", dead], ["another user", await s.signIn(userId, { id: other })], ["anonymous", await s.signIn(userId, { is_anonymous: true })],
       ["unconfirmed", await s.signIn(userId, { email_confirmed_at: null })], ["banned", await s.signIn(userId, { banned_until: "2999-01-01T00:00:00Z" })],
       ["deleted", await s.signIn(userId, { deleted_at: NOW })], ["no session", await s.signIn(userId, {}, { session_id: undefined })],
-      ["service role", await s.signIn(userId, {}, { role: "service_role" })], ["anon role", await s.signIn(userId, {}, { role: "anon" })],
+      ["another audience", await s.signIn(userId, {}, { aud: "other" })], ["service role", await s.signIn(userId, {}, { role: "service_role" })], ["anon role", await s.signIn(userId, {}, { role: "anon" })],
       ["not a token", "nope"], ["the dashboard's secret", SIGN_IN_LIMITER_SECRET],
     ];
     for (const [label, token] of tokens) {
