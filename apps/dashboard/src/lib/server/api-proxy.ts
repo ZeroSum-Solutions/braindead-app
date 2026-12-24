@@ -37,6 +37,7 @@ const SPECIAL_ROUTES: Record<string, (m: string, r: readonly string[]) => boolea
   billing: (m, r) => (m === "GET" && r.join("/") === "plan") || (m === "POST" && ["plan/checkout", "portal"].includes(r.join("/"))),
   wallet: (m, r) => m === "GET" && r.length === 0,
   actions: (m, r) => m === "GET" && r.length <= 1,
+  exports: (m, r) => (r.length === 0 ? m === "POST" : m === "GET" && r.length === 3 && r[1] === "files"),
   shopify: (m, r) => r[0] === "claims" && (
     (r.length === 1 && m === "POST")
     || (r.length === 2 && ((m === "GET" && r[1] === "current") || (m === "DELETE" && r[1] !== "current")))

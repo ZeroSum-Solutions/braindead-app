@@ -9,7 +9,7 @@ const PAGES = [
   ["/customers?view=pipeline", "Customers"], ["/customers/enrichment", "Company details to review"],
   ["/site", "Site"], ["/agents", "Agents"], ["/account/settings", "Settings"], ["/account/connections", "Connections"],
   ["/account/activity", "Activity"], ["/account/activity/5d3f9b21-7c4e-4a6b-8f82-1e3d5c7b9f01", "Receipt"],
-  ["/account/plan", "Plan"], ["/setup", "Setup"],
+  ["/account/plan", "Plan"], ["/account/export", "Export your data"], ["/setup", "Setup"],
 ] as const;
 const THEMES = ["dark", "light"] as const;
 

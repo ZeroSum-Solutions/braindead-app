@@ -154,6 +154,8 @@ export interface ZsApi {
   countApprovals(o?: ReadOptions): Promise<C.ApprovalSummary>;
   approveApproval(approvalId: string, o: WriteOptions): Promise<C.ApproveApprovalResponse>;
   rejectApproval(approvalId: string, o: WriteOptions): Promise<C.ApprovalRecord>;
+  startExport(o: WriteOptions): Promise<{ actionId: string; result: C.ExportStartRead }>;
+  getExportPage(exportId: string, file: C.ExportFile, after?: string | null, o?: ReadOptions): Promise<C.ExportPage>;
   listIntakeJobs(o?: ReadOptions): Promise<C.IntakeJob[]>;
   getIntakeJob(id: string, o?: ReadOptions): Promise<C.IntakeJobDetail>;
   proposeIntakeApply(id: string, i: C.IntakeApplyRequest, o: WriteOptions): Promise<{ approvalId: string }>;

@@ -230,6 +230,9 @@ export function createHttpClient(config: HttpClientConfig): HttpApi {
     listBookingPages: () => items("/v1/booking/pages", bookingPageListSchema),
     listActions: (q = {}, o) => pageOf("/v1/actions", C.actionLogPageSchema, q, ACTION_PAGE_SIZE, o),
     getAction: byId("/v1/actions/", C.actionLogEntrySchema),
+    startExport: (o) => act("/v1/exports", {}, actionOf(C.exportStartReadSchema), o),
+    getExportPage: (id, file, after, o) =>
+      get(`/v1/exports/${enc(id)}/files/${enc(file)}`, C.exportPageSchema, o, { after: after ?? undefined }),
     listThreads: (q = {}, o) => pageOf(`${INBOX}/threads`, C.threadPageSchema, q, THREAD_PAGE_SIZE, o),
     getThread: (id, o) => getChk(id, `${INBOX}/threads/${enc(id)}`, C.threadDetailSchema, C.threadIdSchema, threadNotFound, o),
     draftReply: ({ contactId, subject, body }, o) => actRes(`${INBOX}/replies`, { contactId, subject, body }, C.replyOutputSchema, o),

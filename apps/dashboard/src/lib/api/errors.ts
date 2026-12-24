@@ -107,6 +107,8 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   cost_cap: "This agent's daily limit for the writing service is used up or set to zero.",
   company_budget: "Your agents and website tasks together reached the company's daily limit. Try again later.",
   billing_provider: "Your plan is billed through Shopify. Manage it from your Shopify admin.",
+  export_limit: "Your business started 5 exports in the last 24 hours. Try again tomorrow.",
+  export_expired: "This export took longer than an hour, so it stopped. Start a new one.",
 };
 
 const SLOT_TAKEN = new Set(["overlap", "slot_unavailable"]);

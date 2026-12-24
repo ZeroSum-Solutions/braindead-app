@@ -1,9 +1,9 @@
 # Owner data export
 
-Status: revision 1 (2026-12-24, ZSB-30, backlog B13). EX-1 to EX-10 are built in the API
-(`packages/core/src/export/`, `packages/contracts/src/export.ts`, `/v1/exports`). EX-11, the account
-menu screen and the saved file, comes in the next pull request. Code follows this file; a change to
-a numbered rule needs a new revision of this file first.
+Status: revision 1 (2026-12-24, ZSB-30, backlog B13), built. The API is in `packages/core/src/export/`,
+`packages/contracts/src/export.ts` and `/v1/exports`; the screen and the saved file are in
+`apps/dashboard` (`src/components/account/export-view.tsx`, `src/lib/export-file.ts`). Code follows
+this file; a change to a numbered rule needs a new revision of this file first.
 
 Scope: an owner takes a copy of the business's own records out of BrainDead: contacts, deals,
 bookings, inbox replies, company facts, approvals and the action log. It serves
@@ -109,7 +109,16 @@ are reads, so a business whose plan has lapsed can still take its data out. No p
 **EX-10. Trace.** The start is an ordinary action: it appears in the action log with the owner who ran
 it and a receipt. Contents are never written to an action, the outbox, an error or a log line.
 
-**EX-11. Screen (next pull request).** Owners see "Export your data" in the account menu; staff do
-not. The page says what is and is not in the export, starts it, shows progress and offers one ZIP
-file with a CSV file per list and a short `about.txt`. The browser builds the file, and nothing is
-kept after the page closes.
+**EX-11. Screen and file.** Owners see "Export your data" in the account menu, at `/account/export`;
+staff do not, and the page tells them it is for owners.
+- The page says what is and is not in the export (EX-3), starts it, shows progress against `rows` and
+  offers one ZIP file. A difference from `rows` is not an error (EX-7).
+- The ZIP is named `business-export-<date>.zip` and holds one UTF-8 CSV file per list, with the columns of
+  EX-2 in that order, and an `about.txt` with the row counts, how to read the files and what is missing.
+- Customers write their own names and notes, so a text cell that starts with `=`, `+`, `-`, `@`, a tab
+  or a line break (or the full-width form of those signs) gets an apostrophe in front and cannot run
+  as a spreadsheet formula. Numbers and E.164 phone numbers stay as they are.
+- The browser builds the file. The rows and the file live only in the open page: leaving it, signing
+  out or losing the owner role drops them, and no cache keeps them.
+- When the connection drops, the next try goes on from the same page of the same export, so it does not
+  use another of the five starts. After `export_expired` the next try starts a new export.

@@ -5,12 +5,14 @@ import { newId as defaultNewId } from "../../id";
 import { addDays, localIso, wallTimeInstants, weekdayOf, weekRanges, zonedDateKey } from "../../time";
 import { contactNotFound, demoError, threadNotFound } from "../errors";
 import * as T from "../types";
+import { demoActionLog } from "./actions";
 import { createDemoApprovals } from "./approvals";
 import { createDemoAgents, type DemoActor, type DemoAgentControls, type DemoRole } from "./agents";
 import { createDemoBilling } from "./billing";
 import { createDemoBrowser, type DemoBrowserControls } from "./browser";
 import { createDemoCalendar, type DemoCalendarControls } from "./calendar";
 import { createDemoEnrichment } from "./enrichment";
+import { createDemoExport } from "./export";
 import { createDemoManagedConnections, type DemoManagedConnectionsControls } from "./managed-connections";
 import {
   buildSeed, DEMO_BOOKING_PAGE, DEMO_BUSINESS_SUBJECT, DEMO_OWNER, DEMO_PIPELINE, DEMO_RESOURCES,
@@ -279,8 +281,14 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     },
   });
 
+  const actions = demoActionLog(clock.now().getTime());
+  const exporting = createDemoExport(ctx, () => ({
+    contacts, deals, bookings, intakeItems, replies, links, outcomes, cancellations, pipelines, profile, actions,
+  }));
+
   return {
     ...agents, ...templates, ...browser, ...stages, ...enrichment, ...approvals, ...calendar, ...setup, ...managedConnections, ...billing,
+    ...exporting,
     getBusiness: async () => { await wait(); return S.clone(profile); },
     async updateBusiness(input, opts) {
       await S.ensureOwner(ctx);
