@@ -12,7 +12,7 @@ describe("plans catalog, grants, and features", () => {
       .toEqual([null, { month: 6_900, year: 69_000 }, { month: 13_900, year: 139_000 }]);
     expect([cat.solo.limits, cat.studio.limits, cat.pro.limits]).toEqual([
       { seats: 2, bookableResources: 1, managedConnections: 1, automationTokens: 0,
-        modelAgents: false, voice: false, agentDailyCapCents: 100, emailsPerMonth: 1_000 },
+        modelAgents: true, voice: false, agentDailyCapCents: 100, emailsPerMonth: 1_000 },
       { seats: 6, bookableResources: 3, managedConnections: 3, automationTokens: 2,
         modelAgents: true, voice: false, agentDailyCapCents: 100, emailsPerMonth: 4_000 },
       { seats: 15, bookableResources: 10, managedConnections: 10, automationTokens: 10,
@@ -56,9 +56,10 @@ describe("plans catalog, grants, and features", () => {
       C.planFeatures(studio, all("disabled")).some((f) => f.state === "included"),
       C.planFeatures(studio, all("read_only")).every((f) => f.state === "off" && f.offReason === "read_only"),
       C.planFeatures(null, all("on")).length]).toEqual([true, false, true, C.PLAN_FEATURES.length]);
-    const kinds = (p: C.HubPlan) => C.planFeatures(cat[p].limits, all("on")).map((f) => f.kind);
-    expect([kinds("solo"), kinds("studio"), kinds("pro")]).toEqual([
+    const kinds = (l: C.PlanLimits) => C.planFeatures(l, all("on")).map((f) => f.kind);
+    expect([kinds(C.FREE_PLAN_LIMITS), kinds(cat.solo.limits), kinds(studio), kinds(pro)]).toEqual([
       ["appointment_reminder", "review_request"], ["appointment_reminder", "review_request", "inquiry_followup"],
+      ["appointment_reminder", "review_request", "inquiry_followup"],
       ["appointment_reminder", "review_request", "inquiry_followup", "missed_call_textback"],
     ]);
     expect([C.planFeatures({ ...pro, voice: false }, all("on")).map((f) => f.kind).includes("missed_call_textback"),

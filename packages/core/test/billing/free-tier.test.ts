@@ -1,8 +1,8 @@
-// Self-sign-up allowances (plans.md PL-27): free limits, races, upgrade, dunning, cancel, grants, RLS.
+// Self-sign-up allowances (plans.md PL-27, PL-28): free limits, AI drafts, races, upgrade, dunning, cancel, grants, RLS.
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
-  CANCEL_BOOKING_ACTION, FREE_PLAN_LIMITS, MESSAGE_SEND_REQUESTED, PLAN_CATALOG, planModelCapMicros,
+  CANCEL_BOOKING_ACTION, FREE_PLAN_LIMITS, MESSAGE_SEND_REQUESTED, PLAN_CATALOG, planModelCapMicros, TESTER_GRANT,
   type ActionCommand, type AgentKind,
 } from "@zs/contracts";
 import { createDispatcher, dueFollowUpTenants, markSelfSignup, setPlanGrant, type ActionHandler } from "../../src/index.js";
@@ -117,14 +117,66 @@ describe("self-signed-up free allowances (PL-27)", () => {
     await expect(p.gate(tid, "booking.create")).resolves.toBeUndefined();
     await expect(p.gate(tid, "agent.run.start", {})).rejects.toMatchObject(planLimit("modelAgents", 0));
 
-    const solo = await signUp();
-    await p.subscribe(solo, { plan: "solo", status: "active" });
-    await expect(p.gate(solo, "agent.kind.settings.update", enableKind("inquiry_followup")))
-      .rejects.toMatchObject(planLimit("modelAgents", 0));
     const op = await p.b.tenant(), { sub: opSub } = await p.subscribe(op, { plan: "studio", status: "active" });
     await p.setSub(opSub, "canceled", "customer.subscription.deleted", { ended_at: unix(p.b.now()) });
     expect([await p.view(op), await reserve(op, 1)])
       .toMatchObject([{ status: "canceled", readOnly: true }, { status: "cost_cap", capMicros: 0 }]);
+  });
+});
+
+const DRAFT_ACTIONS = [["agent.settings.update", { enabled: true }], ["agent.kind.settings.update", enableKind("inquiry_followup")],
+  ["agent.run.start", {}], ["agent.followup.draft", {}], ["agent.resume", {}], ["agent.kind.resume", { agentKind: "inquiry_followup" }],
+] as const;
+const expectDrafts = async (tid: string, allowed: boolean) => {
+  for (const [act, pay] of DRAFT_ACTIONS) {
+    if (allowed) await expect(p.gate(tid, act, pay), act).resolves.toBeUndefined();
+    else await expect(p.gate(tid, act, pay), act).rejects.toMatchObject(planLimit("modelAgents", 0));
+  }
+  const cap = allowed ? planModelCapMicros(PLAN_CATALOG.solo.limits) : 0;
+  expect(await reserve(tid, 1, "inquiry_followup")).toMatchObject({ status: allowed ? "reserved" : "cost_cap", capMicros: cap });
+};
+describe("who may get an AI draft after a sign-up (PL-28)", () => {
+  it("denies Free, allows a Solo trial, and goes back to Free when the owner cancels it", async () => {
+    const tid = await signUp();
+    await expectDrafts(tid, false);
+    const { sub } = await p.subscribe(tid, { plan: "solo", status: "trialing" });
+    expect(await p.view(tid)).toMatchObject({ plan: "solo", status: "trialing", limits: PLAN_CATALOG.solo.limits });
+    await expectDrafts(tid, true);
+    await p.setSub(sub, "trialing", "customer.subscription.updated", { cancel_at_period_end: true });
+    await expectDrafts(tid, true);
+    p.b.adv(14 * DAY);
+    await p.setSub(sub, "canceled", "customer.subscription.deleted", { ended_at: unix(p.b.now()) });
+    expect(await p.view(tid)).toMatchObject({ status: "canceled", readOnly: false, limits: FREE_PLAN_LIMITS });
+    await expectDrafts(tid, false);
+  });
+
+  it("keeps drafting for the 7 days after a trial's first charge fails, then goes back to Free", async () => {
+    const tid = await signUp(), { sub } = await p.subscribe(tid, { plan: "solo", status: "trialing" });
+    p.b.adv(14 * DAY);
+    p.fake.subscriptions.set(sub.id, { ...sub, status: "past_due" });
+    await p.failInv(sub, stripeId("in"));
+    p.b.adv(7 * DAY - 1_000); await expectDrafts(tid, true);
+    p.b.adv(1_000); await expectDrafts(tid, false);
+    expect(await p.view(tid)).toMatchObject({ status: "past_due", readOnly: false, limits: FREE_PLAN_LIMITS });
+  });
+
+  it("goes back to Free at once when Stripe pauses the subscription, and allows a paid Solo plan", async () => {
+    const tid = await signUp(), { sub } = await p.subscribe(tid, { plan: "solo", status: "active" });
+    await expectDrafts(tid, true);
+    await p.setSub(sub, "paused");
+    await expectDrafts(tid, false);
+  });
+
+  it("allows a tester's Solo grant to its last instant, then Free, and leaves the card trial unused", async () => {
+    const tid = await signUp(), until = p.b.plus(TESTER_GRANT.days * DAY);
+    await p.b.h.service((tx) => setPlanGrant(tx, { tenantId: tid, plan: TESTER_GRANT.plan, until, note: "tester", by: "test", now: p.b.now() }));
+    expect(await p.view(tid)).toMatchObject({ limits: PLAN_CATALOG.solo.limits, trialAvailable: true, grant: { plan: "solo" } });
+    p.b.adv(TESTER_GRANT.days * DAY - 1); await expectDrafts(tid, true);
+    p.b.adv(1); await expectDrafts(tid, false);
+    expect(await p.view(tid)).toMatchObject({ limits: FREE_PLAN_LIMITS, readOnly: false, trialAvailable: true });
+    await p.subscribe(tid, { plan: "solo", status: "trialing" });
+    await p.b.h.service((tx) => setPlanGrant(tx, { tenantId: tid, plan: "solo", until: p.b.plus(DAY), note: "tester", by: "test", now: p.b.now() }));
+    p.b.adv(DAY); await expectDrafts(tid, true);
   });
 });
 
@@ -203,8 +255,12 @@ describe("allowance edges and non-free tenants (PL-27)", () => {
     await expect(invite(gs)).rejects.toMatchObject(planLimit("seats", 1));
     await expect(p.b.h.database.db.tenant(comped, (tx) => markSelfSignup(tx, { tenantId: comped, now: p.b.now() })))
       .rejects.toBeDefined();
-    for (const id of [gt, comped]) await p.setAgent(id, "inquiry_followup", { enabled: true, budget: 1_000_000 });
-    const due = await p.b.h.service((tx) => dueFollowUpTenants(tx, p.b.now(), randomUUID()));
-    expect(due.tenantIds).toContain(comped); expect(due.tenantIds).not.toContain(gt);
+    const lapsed = await p.b.tenant(), { sub } = await p.subscribe(lapsed, { plan: "solo", status: "active" });
+    for (const id of [gt, comped, lapsed]) await p.setAgent(id, "inquiry_followup", { enabled: true, budget: 1_000_000 });
+    const due = async () => (await p.b.h.service((tx) => dueFollowUpTenants(tx, p.b.now(), randomUUID()))).tenantIds;
+    expect(await due()).toEqual(expect.arrayContaining([comped, lapsed])); expect(await due()).not.toContain(gt);
+    await p.setSub(sub, "canceled", "customer.subscription.deleted", { ended_at: unix(p.b.now()) });
+    expect(await p.view(lapsed)).toMatchObject({ readOnly: true });
+    expect(await due()).not.toContain(lapsed);
   });
 });
