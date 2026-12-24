@@ -8,7 +8,8 @@ export interface Guard {
 }
 export interface ReleaseCase { readonly id: string; readonly title: string; readonly guards: readonly Guard[] }
 
-const WORKER = "packages/core/src/delivery/worker.ts", RECORDS = "packages/core/src/approvals/records.ts";
+const WORKER = "packages/core/src/delivery/worker.ts", LEASES = "packages/core/src/delivery/http.ts", TASKS = "packages/core/src/agents/tasks.ts";
+const RECORDS = "packages/core/src/approvals/records.ts";
 const STOP = "packages/core/src/agents/stop.ts", GATE = "packages/core/src/billing/plan-gate.ts";
 
 export const RELEASE_CASES: readonly ReleaseCase[] = [
@@ -27,8 +28,14 @@ export const RELEASE_CASES: readonly ReleaseCase[] = [
   { id: "duplicate", title: "a duplicate send or duplicate task happens once", guards: [
     { id: "one-delivery-per-message", what: "one message has one delivery", sql: `ALTER TABLE message_deliveries
       DROP CONSTRAINT message_deliveries_tenant_message, DROP CONSTRAINT message_deliveries_tenant_outbox` },
+    { id: "exclusive-lease", what: "a message that one worker holds is given to no other", edits: [{ file: LEASES,
+      find: "OR (status='leased' AND lease_expires_at <= $1))", replace: "OR status='leased')" }] },
+    { id: "lease-token", what: "a worker that lost its hold on a message does nothing with it", edits: [{ file: LEASES,
+      find: "AND lease_token=$3 AND status='leased' FOR UPDATE", replace: "AND $3::text IS NOT NULL AND status='leased' FOR UPDATE" }] },
     { id: "exclusive-claim", what: "only a queued task can be claimed", sql: "DROP TRIGGER agent_tasks_guard ON agent_tasks",
-      edits: [{ file: "packages/core/src/agents/tasks.ts", find: "if (s.row.status !== \"queued\" || s.row.next_attempt_at > s.now)", replace: "if (false)" }] },
+      edits: [{ file: TASKS, find: "if (s.row.status !== \"queued\" || s.row.next_attempt_at > s.now)", replace: "if (false)" }] },
+    { id: "task-lease", what: "only the worker that holds a task can complete it", edits: [{ file: TASKS,
+      find: "if (row.status !== \"claimed\" || row.lease_token !== token || row.lease_expires_at! <= now) throw", replace: "if (false) throw" }] },
   ] },
   { id: "stopped_queue", title: "a stopped queue sends, claims and drafts nothing", guards: [
     { id: "stop-holds-sends", what: "a stop holds the agents' queued sends", edits: [{ file: STOP,

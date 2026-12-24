@@ -22,6 +22,8 @@ export type ReleaseRecord = z.infer<typeof releaseRecordSchema>;
 const testsOf = (report: Report | undefined, id: string) =>
   (report?.testResults ?? []).flatMap((f) => f.assertionResults).filter((t) => t.ancestorTitles[0]?.startsWith(`${id}: `));
 
+/** Only a broken expectation proves a guard: a timeout or a lost connection fails a test too, and says nothing about it. */
+const BROKEN_EXPECTATION = /^(AssertionError|Error: promise resolved)/;
 /** A case passes when it has tests, all of them pass, and at least one fails without each of its guards. */
 export function buildRecord(
   about: Pick<ReleaseRecord, "commit" | "cleanTree" | "startedAt" | "finishedAt" | "node" | "postgres">,
@@ -29,7 +31,7 @@ export function buildRecord(
 ): ReleaseRecord {
   const cases = catalog.map((c) => {
     const tests = testsOf(suite, c.id).map((t) => ({ name: t.title, status: t.status }));
-    const guards = c.guards.map(({ id, what }) => ({ id, what, failsWithoutIt: testsOf(withoutGuard.get(id), c.id).filter((t) => t.status === "failed")
+    const guards = c.guards.map(({ id, what }) => ({ id, what, failsWithoutIt: testsOf(withoutGuard.get(id), c.id).filter((t) => t.status === "failed" && BROKEN_EXPECTATION.test(t.failureMessages?.[0] ?? ""))
       .map((t) => ({ name: t.title, error: (t.failureMessages?.[0] ?? "").split("\n")[0]!.slice(0, 200) })) }));
     const passed = tests.length > 0 && tests.every((t) => t.status === "passed") && guards.length > 0 && guards.every((g) => g.failsWithoutIt.length > 0);
     return { id: c.id, title: c.title, passed, tests, guards };

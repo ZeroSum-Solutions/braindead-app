@@ -21,24 +21,26 @@ fake provider. It covers:
 
 **RC-2. Every guard is proven.** `apps/api/test/release/cases.ts` names the guards of each case. The checks run the case again without
 each guard: its source text is replaced while the test loads it (no file changes), or its SQL is removed in the test's own database.
-At least one test of the case must then fail. A guard that moved in the source fails `pnpm -r test`: correct `cases.ts` in the same pull
+At least one test of the case must then break an expectation; a timeout or a lost connection proves nothing. A guard that moved in the source fails `pnpm -r test`: correct `cases.ts` in the same pull
 request. A new way to send, or a new guard, adds its case or guard here.
 
 **RC-3. The release record.** `pnpm release:checks` runs the suite and the proofs against `ZS_TEST_DATABASE_URL` (about a minute) and
-writes `release-record/agent-path.json`, which git ignores. The record holds the commit, whether all files were committed, the times, the
+writes `release-record/agent-path.json`, which git ignores. The record holds the commit, whether all files were committed and stayed so to the end, the times, the
 versions of Node and PostgreSQL, and for each case its tests and which of them fail without each guard. A case is a **critical
 failure** when one of its tests failed, was skipped or is missing, or when no test fails without one of its guards. CI's job
-`release checks` runs it on every pull request and on every commit of `main`, and keeps the record for 90 days as the artifact
-`release-record-<commit>`. On a pull request the commit is GitHub's trial merge, so only the record of a commit on `main` counts.
+`release checks` runs it on pull requests and on `main`, fails when the answer is no, and keeps the record for 90 days as the artifact
+`release-record-<commit>`. A newer push to `main` cancels the run before it, so not every commit has a record.
 
 **RC-4. What the promotion reads.** ZSB-33 promotes a commit only when this prints `Zero critical failures` (exit 0), run from a
 checkout of that commit:
 
-    gh run download --repo ZeroSum-Solutions/braindead-app --name release-record-<full commit> --dir release-record
+    run=$(gh run list --repo ZeroSum-Solutions/braindead-app --workflow ci.yml --branch main --event push \
+      --commit <full commit> --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+    gh run download "$run" --repo ZeroSum-Solutions/braindead-app --name release-record-<full commit> --dir release-record
     pnpm release:checks read release-record/agent-path.json <full commit>
 
-It refuses a record of another commit, of uncommitted files, of a failed suite, with a critical failure, or without a case that the
-checkout knows. When the artifact is gone, `pnpm release:checks` on a clean checkout of the commit makes the record again.
+The run ID matters: a pull request can upload an artifact of any name, and only the run of `main` counts. `read` refuses a record of another commit, of uncommitted files, of a failed suite, with a critical failure, or without a case that the
+checkout knows. When there is no such artifact, `pnpm release:checks` on a clean checkout of the commit makes the record again.
 The promotion copies the record's result into `docs/gates/stage-0.md`.
 
 **RC-5. What the record does not prove.** It uses a fake model and fake providers on a local database. A real provider, the hosted

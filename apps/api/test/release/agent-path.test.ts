@@ -125,10 +125,20 @@ check("duplicate", () => {
     await run(); await run();
     expect(provider.calls.map((c) => c.to)).toEqual([email]); expect(await delivery(id!)).toMatchObject({ status: "sent" });
   });
-  it("gives a task to one of two workers and completes it once", async () => {
+  it("lets only the worker that holds a message send it", async () => {
+    const [id] = await approved(), [first, second] = [worker(), worker()]; await first.ingest();
+    const early = await first.claim(); expect(early).toHaveLength(1); expect(await second.claim()).toEqual([]);
+    w.clk.add(60_000); const [late] = await second.claim(); // The first worker was too slow: its hold has ended.
+    expect(await first.step(early[0]!)).toEqual({ outcome: "lost_lease" }); expect(provider.calls).toHaveLength(0);
+    expect(await second.step(late!)).toMatchObject({ outcome: "sent" });
+    await run(); expect(provider.calls).toHaveLength(1); expect(await delivery(id!)).toMatchObject({ status: "sent" });
+  });
+  it("gives a task to one of two workers and completes it once, for that worker", async () => {
     const { id } = await queueTask(), claims = await Promise.allSettled([assistant().claim(id, HOUR), assistant().claim(id, HOUR)]);
     const won = claims.flatMap((c) => (c.status === "fulfilled" ? [c.value] : []));
-    expect(won).toHaveLength(1); const done = await assistant().complete(won[0]!);
+    expect(won).toHaveLength(1);
+    await expect(assistant().complete({ ...won[0]!, leaseToken: uid() })).rejects.toMatchObject({ code: "Conflict", details: { reason: "lease_lost" } });
+    const done = await assistant().complete(won[0]!);
     expect(await assistant().complete(won[0]!)).toEqual(done); await expect(assistant().claim(id, HOUR)).rejects.toMatchObject({ code: "Conflict" });
     expect(await w.one("SELECT status, attempts FROM agent_tasks WHERE id=$1", [id])).toEqual({ status: "done", attempts: 1 });
   });

@@ -9,6 +9,7 @@ const COMMIT = "a".repeat(40), AT = "2026-12-24T08:00:00.000Z";
 const CATALOG: ReleaseCase[] = ["one", "two"].map((id) => ({ id, title: `case ${id}`, guards: [{ id: `${id}-guard`, what: "a guard" }] }));
 const report = (...tests: [id: string, status: string][]): Report => ({ success: tests.every(([, s]) => s === "passed"), testResults: [{ assertionResults:
   tests.map(([id, status]) => ({ ancestorTitles: [`${id}: case ${id}`], title: `test of ${id}`, status, failureMessages: status === "failed" ? ["AssertionError: sent twice\n  at line 1"] : [] })) }] });
+const timedOut = report(["two", "failed"]); timedOut.testResults[0]!.assertionResults[0]!.failureMessages = ["Error: Test timed out in 15000ms."];
 const green = report(["one", "passed"], ["two", "passed"]);
 const proofs = (two = report(["two", "failed"])) => new Map([["one-guard", report(["one", "failed"])], ["two-guard", two]]);
 const build = (suite: Report | undefined = green, withoutGuard = proofs(), over: { cleanTree?: boolean } = {}) =>
@@ -27,6 +28,7 @@ it.each<[string, Report | undefined, Map<string, Report>]>([
   ["the case has no test", report(["one", "passed"]), proofs()],
   ["no test fails without the guard", green, proofs(report(["two", "passed"]))],
   ["the run without the guard never started", green, new Map([...proofs()].slice(0, 1))],
+  ["the test only ran out of time without the guard", green, proofs(timedOut)],
   ["only another case failed without the guard", green, proofs(report(["two", "passed"], ["one", "failed"]))],
 ])("counts a case as a critical failure when %s", (_, suite, withoutGuard) => {
   const record = build(suite, withoutGuard);
