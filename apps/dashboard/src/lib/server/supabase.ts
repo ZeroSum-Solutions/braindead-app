@@ -79,10 +79,15 @@ export async function lookupSession(auth: AuthContext): Promise<SessionLookup> {
 }
 
 /** Whom the API will act for with this token. The API verifies the token; this only compares it with what the tab says. */
-function memberOf(accessToken: string): string | null {
+/** Refuses a tab that was opened for another person or company than the one signed in now. The same person without a
+ *  company any more passes: the API says what that means. */
+export function refuseOtherTab(req: Request, auth: AuthContext, accessToken: string): Response | null {
+  const openedFor = req.headers.get(OPENED_FOR_HEADER);
+  if (openedFor === null) return null;
   const claims = parseJsonObject(Buffer.from(accessToken.split(".")[1] ?? "", "base64url"));
   const [userId, tenantId] = [claims?.sub, (claims?.app_metadata as { tenant_id?: unknown } | undefined)?.tenant_id];
-  return typeof userId === "string" && typeof tenantId === "string" ? memberKey({ tenantId, userId }) : null;
+  const same = typeof tenantId === "string" ? openedFor === memberKey({ tenantId, userId: String(userId) }) : openedFor.endsWith(`/${String(userId)}`);
+  return same ? null : auth.finish(jsonAnswer(401, demoErrorBody("Unauthorized", { reason: OTHER_SIGN_IN }), API_HEADERS));
 }
 
 export interface LiveSession { readonly config: LiveConfig; readonly auth: AuthContext; readonly bearer: string; readonly secure: boolean }
@@ -101,10 +106,8 @@ export async function requireLiveSession(
   const auth = authFor(req, config), lookup = await lookupSession(auth);
   if (lookup.status === "unavailable") return auth.finish(apiReply(502, "Internal"));
   if (lookup.status === "signed_out") return auth.finish(apiReply(401, "Unauthorized"));
-  const openedFor = req.headers.get(OPENED_FOR_HEADER);
-  if (openedFor !== null && openedFor !== memberOf(lookup.session.access_token)) {
-    return auth.finish(jsonAnswer(401, demoErrorBody("Unauthorized", { reason: OTHER_SIGN_IN }), API_HEADERS));
-  }
+  const other = refuseOtherTab(req, auth, lookup.session.access_token);
+  if (other) return other;
   return { config, auth, bearer: lookup.session.access_token, secure: isHttps(req, config.trustProxy) };
 }
 

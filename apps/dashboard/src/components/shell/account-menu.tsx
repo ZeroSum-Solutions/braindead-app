@@ -25,8 +25,9 @@ const ITEMS = [
 ] as const;
 
 export function AccountMenu({ variant }: { variant: "header" | "topbar" }) {
-  const [{ signOut }, identity] = [useSession(), useIdentity()];
+  const [{ session, signOut }, identity] = [useSession(), useIdentity()];
   const can = { all: true, log: useCan("reports"), setup: useCan(MANAGE_BUSINESS), export: useCan(EXPORT_DATA) };
+  if (session.status === "switched") return null; // Someone else's session: not for this tab to end.
   const triggerCls = "flex min-h-11 min-w-11 items-center justify-center gap-2.5 rounded-pill p-1 text-left " +
     "transition-quick hover:bg-tray data-[state=open]:bg-tray";
   return (

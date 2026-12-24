@@ -4,9 +4,9 @@ import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SwitchedTab } from "../src/components/shell/session-gate";
 import { createHttpClient } from "../src/lib/api/http-client";
-import { setOpenedFor } from "../src/lib/opened-for";
-import { sessionChange, watchSession, type Session } from "../src/lib/session";
-import { getClaim, startClaim } from "../src/lib/shopify-claims";
+import { onOtherSignIn, setOpenedFor } from "../src/lib/opened-for";
+import { requestSignOut, sessionChange, watchSession, type Session } from "../src/lib/session";
+import { cancelClaim, confirmClaim, getClaim, startClaim } from "../src/lib/shopify-claims";
 
 const MINE = { tenantId: "t-1", userId: "u-1" };
 const as = (tenantId: string, userId: string, over = {}): Session => ({ status: "signed_in", tenantId, userId, role: "owner", ...over });
@@ -79,13 +79,30 @@ describe("a tab whose browser signed in as someone else", () => {
     vi.stubGlobal("fetch", answer);
     try {
       const api = createHttpClient({ baseUrl: "/api", fetch: answer as typeof fetch });
-      const ask = () => Promise.allSettled([api.getBusiness(), api.startExport({ idempotencyKey: "k" }), getClaim(), startClaim()]);
+      const ask = () => Promise.allSettled([api.getBusiness(), api.startExport({ idempotencyKey: "k" }), getClaim(), startClaim(), requestSignOut()]);
       await ask();
-      expect(sent.splice(0)).toEqual([null, null, null, null]);
+      expect(sent.splice(0)).toEqual([null, null, null, null, null]);
       setOpenedFor(MINE);
       await ask();
-      expect(sent).toEqual(["t-1/u-1", "t-1/u-1", "t-1/u-1", "t-1/u-1"]);
+      expect(sent).toEqual(["t-1/u-1", "t-1/u-1", "t-1/u-1", "t-1/u-1", "t-1/u-1"]);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("stops at every refused request, also when the caller shows the error in its own way", async () => {
+    let details: object = { reason: "other_sign_in" };
+    const answer = async () => Response.json({ error: { code: "Unauthorized", message: "m", details } }, { status: 401 });
+    vi.stubGlobal("fetch", answer);
+    const stopped = vi.fn(), off = onOtherSignIn(stopped);
+    try {
+      const api = createHttpClient({ baseUrl: "/api", fetch: answer as typeof fetch });
+      const calls = [() => api.checkManagedConnectStatus(), getClaim, startClaim, () => confirmClaim("c"), () => cancelClaim("c"), requestSignOut];
+      for (const [i, call] of calls.entries()) { await Promise.allSettled([call()]); expect(stopped).toHaveBeenCalledTimes(i + 1); }
+      details = {}; // A session that has ended is no other sign-in.
+      await Promise.allSettled(calls.map((call) => call()));
+      off(); details = { reason: "other_sign_in" };
+      await Promise.allSettled(calls.map((call) => call()));
+      expect(stopped).toHaveBeenCalledTimes(calls.length);
+    } finally { off(); vi.unstubAllGlobals(); }
   });
 
   it("names the new sign-in and starts afresh from Home", () => {

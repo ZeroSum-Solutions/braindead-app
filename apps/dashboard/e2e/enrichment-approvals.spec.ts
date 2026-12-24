@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { actAs, btn, clickBtn, clickLnk, expectGone, expectIdle, h1, region, tid, writes } from "./helpers";
+import { actAs, btn, clickBtn, clickLnk, expectGone, expectIdle, expectStoppedTab, h1, region, tid, writes } from "./helpers";
 
 async function openReview(page: Page) {
   await page.goto("/customers");
@@ -43,6 +43,14 @@ test("an owner approves two selected details together", async ({ page }) => {
   await expectGone(btn(page, "Approve Industry for Colm Brennan"), btn(page, "Approve Founded for Celeste Vandermeer"));
   expect(await writes(page, "enrichment.proposal.approve")).toHaveLength(2);
   await expect(page.getByText("Select details to decide them together.")).toBeVisible();
+});
+
+test("a tab whose company changed decides nothing, and leaves no message about a customer", async ({ page }) => {
+  await openReview(page);
+  await page.evaluate(() => window.__zsDemo!.signInElsewhere());
+  await clickBtn(page, "Approve Company for Colm Brennan");
+  await expectStoppedTab(page);
+  expect(await writes(page, "enrichment.proposal.approve")).toEqual([]);
 });
 
 test("staff read the list but are not offered a decision", async ({ page }) => {

@@ -5,6 +5,7 @@ import {
 } from "../helpers";
 import { LIVE, SECOND_COMPANY } from "./env";
 import { expect, signInThroughPage, test } from "./fixtures";
+import { clickSignOut } from "./helpers";
 
 /** The tab gets no word of the new sign-in, as when a phone had put it to sleep and the first tap comes at once. */
 const asleep = (page: Page) => page.addInitScript(() => {
@@ -70,4 +71,15 @@ test("a setup pressed after another tab changed the company is not saved there",
   expect(sent).toEqual([401, 201]);
   await openAccountItem(page, "Setup");
   await expectTids(page, { "applied-template": "Gym or personal trainer" }, true);
+});
+
+test("a sign-out pressed after another tab changed the company does not sign that tab out", async ({ page, context }) => {
+  await asleep(page);
+  await openPage(page, "/", "This week");
+  const other = await context.newPage();
+  await signInThroughPage(other, "/", SECOND_COMPANY.email);
+  await clickSignOut(page);
+  await expectStoppedTab(page);
+  expect((await other.request.get(`${LIVE.webUrl}/api/session`)).status()).toBe(200);
+  await openAccountItem(other, "Settings");
 });

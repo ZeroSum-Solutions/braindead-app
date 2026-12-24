@@ -1,6 +1,6 @@
 import * as C from "@zs/contracts";
 import { z } from "zod";
-import { openedForHeader } from "../opened-for";
+import { noteReason, openedForHeader } from "../opened-for";
 import {
   ApiError, contactNotFound, defaultMessage, errorFromBody, isApiError, proposalNotFound, runNotFound, threadNotFound,
 } from "./errors";
@@ -104,7 +104,11 @@ export function createHttpClient(config: HttpClientConfig): HttpApi {
       if (spec.signal?.aborted) throw error;
       throw new ApiError("network", defaultMessage("network"));
     }
-    if (!res.ok) throw errorFromBody(res.status, await res.json().catch(() => null));
+    if (!res.ok) {
+      const error = errorFromBody(res.status, await res.json().catch(() => null));
+      noteReason(error.reason);
+      throw error;
+    }
     return res;
   }
   async function bytes(path: string, signal?: AbortSignal): Promise<Blob> {

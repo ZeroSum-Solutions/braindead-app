@@ -1,9 +1,10 @@
 import { shopifyClaimStartResponseSchema, shopifyClaimStatusResponseSchema, type ShopifyClaimView } from "@zs/contracts";
 import { z } from "zod";
-import { openedForHeader } from "./opened-for";
+import { noteReason, openedForHeader } from "./opened-for";
 
 const BASE = "/api/v1/shopify/claims";
 const reasonSchema = z.object({ error: z.object({ details: z.object({ reason: z.string().max(64) }).partial().optional() }) });
+const reasonOf = (body: unknown) => { const p = reasonSchema.safeParse(body); return p.success ? p.data.error.details?.reason : undefined; };
 const gone = (s: number) => s === 401 || s === 403 || s === 404;
 
 export class ClaimsUnavailable extends Error { constructor(readonly status: number) { super("claims unavailable"); } }
@@ -14,7 +15,9 @@ async function send(method: "GET" | "POST" | "DELETE", path: string, signal?: Ab
     ...(method === "POST" ? { body: "{}" } : {}),
     ...(signal ? { signal } : {}),
   });
-  return { status: res.status, body: await res.json().catch(() => null) as unknown };
+  const body = await res.json().catch(() => null) as unknown;
+  if (res.status === 401) noteReason(reasonOf(body));
+  return { status: res.status, body };
 }
 export async function getClaim(signal?: AbortSignal): Promise<ShopifyClaimView | null> {
   const res = await send("GET", `${BASE}/current`, signal);
@@ -37,10 +40,7 @@ export async function confirmClaim(id: string): Promise<{ kind: "confirmed" } | 
   const res = await send("POST", `${BASE}/${id}/confirm`);
   if (res.status === 200) return { kind: "confirmed" };
   if (res.status === 404) return { kind: "refused", reason: "not_found" };
-  if (res.status === 409) {
-    const p = reasonSchema.safeParse(res.body);
-    return { kind: "refused", reason: (p.success ? p.data.error.details?.reason : null) ?? "not_found" };
-  }
+  if (res.status === 409) return { kind: "refused", reason: reasonOf(res.body) ?? "not_found" };
   throw new Error("claim confirm failed");
 }
 export async function cancelClaim(id: string): Promise<void> {

@@ -19,7 +19,7 @@ import {
   DEMO_STAFF, DEMO_TENANT_ID, type DemoBooking, type DemoResource,
 } from "./seed";
 import { createDemoSetup, type DemoSetupControls } from "./setup";
-import { OTHER_SIGN_IN } from "../../opened-for";
+import { noteReason, OTHER_SIGN_IN } from "../../opened-for";
 import * as S from "./shared";
 import { createDemoStages } from "./stages";
 import { createDemoTemplates, type DemoTemplateControls } from "./templates";
@@ -83,7 +83,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const wait = async () => {
     await delay();
     if (offline) throw S.networkError(); if (expired) throw demoError("Unauthorized");
-    if (otherSignIn) throw demoError("Unauthorized", { reason: OTHER_SIGN_IN });
+    if (otherSignIn) { noteReason(OTHER_SIGN_IN); throw demoError("Unauthorized", { reason: OTHER_SIGN_IN }); }
   };
 
   const waitToWrite = async () => {

@@ -31,6 +31,7 @@ export const expectAlert = (s: Scope, text: Text, contain = false) =>
 export const expectStoppedTab = async (p: Page) => {
   await expect(h1(p, "This tab has stopped")).toBeVisible();
   await expect(tid(p, "switched")).toContainText("If you had just saved something here, sign in as before and check that it went through.");
+  await expectGone(tid(p, "toast"), btn(p, "Account menu")); // No message about the first company, and no way to end the other's session.
 };
 export const expectVisible = async (...ls: Locator[]) => { for (const l of ls) await expect(l).toBeVisible(); };
 export const expectHidden = async (...ls: Locator[]) => { for (const l of ls) await expect(l).toBeHidden(); };

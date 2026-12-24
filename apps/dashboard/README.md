@@ -232,7 +232,8 @@ All tabs share the sign-in cookies, so when another tab signs in as someone else
 shows "This tab has stopped" with a link to the new sign-in. A tab looks when another one opens (`BroadcastChannel`) and each
 time the person comes back to it (`watchSession` in `src/lib/session.tsx`). Until it has looked, the proxy guards it: every
 request says whom the tab was opened for (`X-ZS-Opened-For`, `src/lib/opened-for.ts`), and `requireLiveSession` answers 401
-with the reason `other_sign_in` when that is not who is signed in. Nothing reaches the API, and the tab stops.
+with the reason `other_sign_in` when that is not who is signed in. Nothing reaches the API, and the tab stops. A sign-out is
+guarded in the same way, so an old tab does not end the new sign-in.
 
 Writes: the client never makes up an `Idempotency-Key`; every write method requires one
 and throws without it. Every write path (booking, contact, deal move) gets it from

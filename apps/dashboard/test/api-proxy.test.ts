@@ -75,6 +75,16 @@ describe("api proxy sign-in, guards, body reader, and media routes", () => {
     expect(harness.apiCalls.map((c) => hdr(c, "x-zs-opened-for"))).toEqual([null, null]);
   });
 
+  it("leaves it to the API what the same person sees who is in no company any more", async () => {
+    const harness = createLiveHarness();
+    harness.owner.appMetadata = {};
+    const jar = await signInThroughLink(harness);
+    const ask = async (userId: string) => (await proxyReq(harness, jar, "GET", "v1/crm/contacts", undefined,
+      { "X-ZS-Opened-For": `${harness.tenantId}/${userId}` })).status;
+    expect([await ask(harness.owner.id), harness.apiCalls.length]).toEqual([200, 1]);
+    expect([await ask(randomUUID()), harness.apiCalls.length]).toEqual([401, 1]);
+  });
+
   it("relays errors/keys, checks origin/Host/trustProxy, and enforces route/method/browser allowlists", async () => {
     const { harness, jar, go } = await signedIn(), origApi = harness.api;
     const error = { error: { code: "Conflict", message: "Request conflicts with the current state", details: { reason: "overlap" } } };

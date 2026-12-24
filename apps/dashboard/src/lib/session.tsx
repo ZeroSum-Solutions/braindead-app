@@ -8,7 +8,7 @@ import { isApiError } from "./api";
 import type { DemoControls } from "./api/demo/adapter";
 import { DEMO_BUSINESS, DEMO_OWNER, DEMO_STAFF, DEMO_TENANT_ID } from "./api/demo/seed";
 import { useApiRuntime } from "./api/react";
-import { OTHER_SIGN_IN, setOpenedFor, type Member } from "./opened-for";
+import { noteReason, onOtherSignIn, openedForHeader, setOpenedFor, type Member } from "./opened-for";
 
 export type SignedOutReason = "expired" | "signed_out" | "no_access";
 export type Session =
@@ -51,13 +51,15 @@ export function demoSession(demo: Pick<DemoControls, "currentActor"> | null): Se
 }
 declare global { interface Window { __zsQueryClient?: QueryClient } }
 
-/** True only on 2xx: server clears httpOnly cookies and revokes the Supabase session. */
+/** True only on 2xx: server clears httpOnly cookies and revokes the Supabase session. It ends no one else's session. */
 export async function requestSignOut(fetchImpl: typeof fetch = fetch): Promise<boolean> {
   try {
-    return (await fetchImpl("/api/sign-out", { method: "POST", credentials: "same-origin", cache: "no-store" })).ok;
+    const r = await fetchImpl("/api/sign-out", { method: "POST", credentials: "same-origin", cache: "no-store", headers: openedForHeader() });
+    if (r.status === 401) noteReason(((await r.json().catch(() => null)) as { error?: { details?: { reason?: unknown } } } | null)?.error?.details?.reason);
+    return r.ok;
   } catch { return false; }
 }
-const isEnded = (s: Session) => s.status === "signed_out" || s.status === "signing_out" || s.status === "switched";
+export const isEnded = (s: Session) => s.status === "signed_out" || s.status === "signing_out" || s.status === "switched";
 const readErrorCode = async (r: Response) => ((await r.json().catch(() => null)) as { error?: unknown } | null)?.error;
 
 async function fetchSession(): Promise<Session> {
@@ -139,13 +141,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     signingOut.current = true; setSession({ status: "signing_out", failed: false });
     void requestSignOut().then((ended) => {
       signingOut.current = false;
-      setSession(ended ? { status: "signed_out", reason: "signed_out" } : { status: "signing_out", failed: true });
+      setSession((c) => (c.status !== "signing_out" ? c : ended ? { status: "signed_out", reason: "signed_out" } : { ...c, failed: true }));
     });
   }, [mode]);
+  // Runs before the caller sees the error, so the sign-out below comes too late to change the notice.
+  useEffect(() => onOtherSignIn(() => setSession((c) => (c.status === "signed_in" || c.status === "signing_out" ? { status: "switched" } : c))), []);
   useEffect(() => {
     const sub = (ev: { type: string; action?: { type: string; error?: unknown } }) => {
-      if (ev.type !== "updated" || ev.action?.type !== "error" || !isApiError(ev.action.error, "unauthorized")) return;
-      if (ev.action.error.reason === OTHER_SIGN_IN) setSession((c) => (isEnded(c) ? c : { status: "switched" })); else signOut("expired");
+      if (ev.type === "updated" && ev.action?.type === "error" && isApiError(ev.action.error, "unauthorized")) signOut("expired");
     };
     const off = [queryClient.getQueryCache().subscribe(sub), queryClient.getMutationCache().subscribe(sub)];
     return () => off.forEach((fn) => fn());
