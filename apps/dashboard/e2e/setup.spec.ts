@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { DEMO_BUSINESS } from "../src/lib/api/demo/seed";
 import {
   actAs, btn, clickBtn, clickLnk, dlg, expectAlert, expectGone, expectHidden, expectInvalid, expectNoOverflow, expectStatus, expectStoppedTab, expectTexts,
-  expectTids, expectValues, fillLabels, h1, lnk, mainNav, navTo, openAccountItem, openAccountMenu, openPage, shot, sw, tid,
+  expectTids, expectValues, fillLabels, h1, lnk, mainNav, navTo, openAccountItem, openAccountMenu, openPage, pressAfterOtherSignIn, shot, sw, tid,
 } from "./helpers";
 
 test.use({ timezoneId: "Europe/London" });
@@ -236,8 +236,7 @@ for (const [id, press] of [["general", "Set up my business"], ["fitness", "Set u
       await clickBtn(page, "All templates");
       await clickBtn(tid(page, `template-${id}`), "See the full preview");
     }
-    await page.evaluate(() => { window.__zsDemo!.signInElsewhere(); });
-    await clickBtn(page, press);
+    await pressAfterOtherSignIn(btn(page, press));
     await expectStopped(page);
     expect(await writtenOr(page, "crafts")).toBe("crafts");
     await page.goBack();
