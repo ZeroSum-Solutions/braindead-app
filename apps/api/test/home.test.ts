@@ -1,7 +1,7 @@
 // inbox-home.md H-2..H-6 over HTTP with exact injected clock boundaries.
 import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
-import { homeResultsSchema } from "@zs/contracts";
+import { homeBriefingSchema, homeResultsSchema, openBriefingOutputSchema } from "@zs/contracts";
 import { signDevToken } from "../src/dev-token.js";
 import { call, contactAndDeal, KEY_SECRET, provisionPage, SECRET, signedInMember,
   type MemberSetup, type TenantSetup } from "./helpers.js";
@@ -59,5 +59,29 @@ describe("GET /v1/home/results", () => {
       wonDeals: { thisWeek: 0, lastWeek: 0 }, revenue: [] });
     for (const q of ["?zone=Mars/Olympus", "?weekStart=friday", "?tenantId=x"])
       expectErr(await call(app, "GET", `/v1/home/results${q}`, { token: t3 }), 400, "ValidationFailed");
+  });
+});
+describe("GET /v1/home/briefing", () => {
+  it("answers owners and staff in their zone, opens with a key, and isolates tenant B (H-9, H-10)", async () => {
+    const { app, a, b } = api.h; now = Date.parse("2026-11-20T08:00:00.000Z");
+    const get = async (token: string, q = "") => {
+      const r = await call(app, "GET", `/v1/home/briefing${q}`, { token });
+      expect(r.status, JSON.stringify(r.body)).toBe(200); return homeBriefingSchema.parse(r.body);
+    };
+    const [t, st, tb] = [await tokOf(a), await tokOf(staff), await tokOf(b)];
+    expect((await call(app, "POST", "/v1/crm/contacts", { token: t, key: randomUUID(),
+      body: { displayName: "Ines", email: `ines.${randomUUID().slice(0, 8)}@example.com` } })).status).toBe(201);
+    const mine = await get(t, "?zone=America/New_York"), leads = { kind: "new_leads", seat: null, count: 1, text: "1 new lead.", target: "customers" };
+    expect(mine).toMatchObject({ zone: "America/New_York", asOf: "2026-11-20T08:00:00.000Z", since: "2026-11-19T08:00:00.000Z", opened: false });
+    expect(mine.lines).toContainEqual(leads); expect((await get(st)).lines).toContainEqual(leads);
+    expect((await get(tb)).lines).toEqual([]);
+    const open = (key?: string, body: unknown = { asOf: mine.asOf }) =>
+      call(app, "POST", "/v1/home/briefing/open", { token: t, body, ...(key ? { key } : {}) });
+    expectErr(await open(), 400, "ValidationFailed"); expectErr(await open(randomUUID(), { asOf: "today" }), 400, "ValidationFailed");
+    const done = await open(randomUUID()); expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect(openBriefingOutputSchema.parse(done.body).result).toEqual({ openedAt: mine.asOf, since: mine.since });
+    expect([(await get(t)).opened, (await get(st)).opened]).toEqual([true, false]);
+    expectErr(await call(app, "GET", "/v1/home/briefing?zone=Mars/Olympus", { token: t }), 400, "ValidationFailed");
+    expect((await call(app, "GET", "/v1/home/briefing")).status).toBe(401);
   });
 });

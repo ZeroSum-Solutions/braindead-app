@@ -9,7 +9,7 @@ import { templatedKindHandlers } from "../src/templates/send.js";
 import { createPublicSession } from "../src/edge/public-session.js";
 import {
   AGENT_ACTIONS, agentActorId, agentHandlers, agentStopHandlers, agentTaskHandlers, alertHandlers, approvalHandlers, bookingCancelHandlers, bookingContactHandlers, bookingHandlers,
-  bookingOutcomeHandlers, bookingSelfServiceHandlers, browserHandlers, businessHandlers, calendarHandlers, connectionHandlers,
+  bookingOutcomeHandlers, bookingSelfServiceHandlers, briefingHandlers, browserHandlers, businessHandlers, calendarHandlers, connectionHandlers,
   createFakeImageWorkflowPort, createImageWorker, createMemorySiteStore, crmHandlers, dealDetailsHandlers, documentIntakeHandlers,
   enrichmentHandlers, exportHandlers, generateSealKeyPair, imageHandlers, inboxHandlers, intakeHandlers, memberHandlers, outreachHandlers,
   parseImageConfig, parseSealPublicKey, pendingGrantId, plainSiteCompiler, planHandlers, sealRefreshToken, setupHandlers,
@@ -26,7 +26,7 @@ const BY_PERM: Record<string, string[]> = {
   customers: ["crm.contact.create-or-find", "crm.deal.create", "crm.deal.move-stage", "crm.deal.set-details",
     "crm.stage.create", "crm.stage.rename", "crm.stage.reorder", "crm.stage.archive", "crm.stage.restore", "contact.enrichment.block"],
   "inbox.drafts": ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", ORDER_REPLY_DRAFT_ACTION, "agent.kill", "agent.kind.kill", "browser.kill",
-    "agent.tenant.stop", "agent.send.discard"],
+    "agent.tenant.stop", "agent.send.discard", "home.briefing.open"],
   approve: ["inbox.reply.resume", "inbox.reply.rebind", "approval.approve", "approval.reject", "agent.send.release",
     "alert.device.add", "alert.device.remove"],
   intake: ["intake.item.link", "intake.item.reject"],
@@ -179,6 +179,7 @@ function operations(s: Session, actorId: string = randomUUID()) {
       draftOrderReply: () => s.draftOrderReply({ contactId: t.contactId, orderNumber: "1001" }, k()),
       discardReply: async () => s.discardReply(await ownDraft(), {}, k()),
       listThreads: () => s.listThreads({}),
+      homeBriefing: () => s.homeBriefing({}), openBriefing: () => s.openBriefing({ asOf: NOW }, k()),
       getThread: async () => { await ownDraft(); return s.getThread(`c_${t.contactId}`); },
       getFollowUpStatus: () => s.getFollowUpStatus(), killFollowUp: () => s.killFollowUp({ note: "Stop" }, k()),
       getAgentKindStatus: () => s.getAgentKindStatus("review_request"),
@@ -291,7 +292,7 @@ describe("permission map and session matrix", () => {
       ...sourceHandlers, ...topUpHandlers, ...planHandlers, ...calendarHandlers, ...connectionHandlers, ...siteHandlers, ...agentHandlers,
       ...templateHandlers, ...templatedKindHandlers, ...browserHandlers, ...businessHandlers, ...imageHandlers, ...enrichmentHandlers,
       ...outreachHandlers, ...documentIntakeHandlers, ...setupHandlers, ...agentTaskHandlers, ...agentStopHandlers,
-      ...alertHandlers, ...exportHandlers,
+      ...alertHandlers, ...exportHandlers, ...briefingHandlers,
     }).filter((a) => !excluded.has(a)).sort();
     expect([...PAYLOAD_PERMISSION_ACTIONS].sort()).toEqual(["approval.request", "approval.revoke", "source.observe"]);
     expect(Object.keys(ACTION_PERMISSIONS).sort()).toEqual(registered);
