@@ -27,7 +27,8 @@ Build state (checked against the code on 2026-11-22, ZSB-45; this note changes n
   preview and production (`apps/api/README.md`).
 - Not built: G-21. `document_intake` cannot be turned on (`Conflict` `kind_not_available`).
 - G-22 (2026-12-24): the amounts and the complete-request worst case are built. The shared
-  reservation, the stop reason, the status figures and the browser steps are not built yet.
+  reservation, the stop reason, the status figures, the plan page (`plans.md` PL-26) and the
+  browser steps are not built yet.
 - Hosted: the workers project sets `FOLLOWUP_AGENT`, `AGENT_MODEL_PERSONAL_DATA=cerebras` and
   `CEREBRAS_API_KEY` for both preview and production. On 2026-11-22 a scheduled preview run for
   the demo tenant drafted a reply through Cerebras `gpt-oss-120b` and recorded its model call
@@ -391,8 +392,12 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
   rolls; it does not restart at midnight. Now is the injected clock, read after the locks below. The
   sum has no upper time bound, as in G-4.
 - What counts: every `agent_model_calls` row of the tenant, whatever its kind, lane, run or outcome,
-  and the model cost of browser task steps (`browser-tasks.md` BT-9), settled and reserved. A new
-  caller of a model, in or out of a run, reserves through the same function or it may not call.
+  and the model cost of browser task steps, settled and reserved. Browser steps join last, with a
+  revision of `browser-tasks.md` BT-9 that sets a step's upper bound, its place in the lock order
+  and its status field; until then they keep only their own caps and do not count here. A new caller
+  of a model, in or out of a run, reserves through the same function or it may not call:
+  `voice_receptionist` stays off until V-4, V-6 and V-12 reserve every call and say what the caller
+  hears when one is refused.
 - The amount follows the plan standing (`plans.md` PL-27), read at every reservation, so an upgrade,
   a downgrade, a lapse or the end of a grant decides the next call. The table is
   `COMPANY_DAILY_BUDGET_CENTS` in `packages/contracts`:
@@ -409,10 +414,11 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
 
   Each plan's amount is its PL-1 agent daily model cap, so no plan can spend more than one agent
   kind could before this rule. A comped tenant gets Pro's amount, because it has no plan to read
-  one from and must still have a ceiling. No member sets the budget: an owner lowers one kind's cap
-  (G-15), and an operator raises a company's budget with a plan grant (PL-24). After a downgrade the
-  spend already made still counts, so a company above its new budget makes no call until enough of
-  it leaves the window.
+  one from and must still have a ceiling. No member sets the budget: an owner can only lower one
+  kind's cap (G-15). An operator raises a Free, Solo or Studio company with a plan grant (PL-24). 300
+  cents is the most any company gets, whatever its kinds' caps say; more needs a new revision of this
+  table. After a downgrade the spend already made still counts, so a company above its new budget
+  makes no call until enough of it leaves the window.
 - Reservation: in one transaction, the call's worst case (G-15) is added to the company's spend.
   Above the budget nothing is written and the call is not made. Otherwise its row is inserted as
   `started` at the worst case, so every other kind counts it at once.
@@ -424,15 +430,18 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
   one with no usable usage, one whose worker died and one whose run was closed meanwhile keep the
   worst case for the whole window, because the provider may still bill them. Every retry is a new
   call with its own reservation. A bill above the worst case is recorded in full, never cut to
-  the reservation, and reported as an error; the next reservation counts it. That difference is the
-  only way the total can pass the budget.
+  the reservation, and reported as an error; the next reservation counts it. That holds for a call
+  whose run was closed meanwhile too; the closed run's own totals do not change. Apart from a budget
+  that falls (a downgrade, a lapse, the end of a grant), such a bill is the only way the recorded
+  total can pass the budget.
 - Refusal: when both refuse, the kind's cap decides the reason (`cost_cap`). When only the budget
-  refuses, a run ends `stopped` with `stopReason` `company_budget`, and a run that starts with
-  nothing left is recorded `stopped` with the same reason. A wording suggestion is refused with
-  `Conflict` `company_budget`. A browser run stops with `company_budget`.
+  refuses, a follow-up run ends `stopped` with `stopReason` `company_budget`, and one that starts
+  with nothing left is recorded `stopped` with the same reason. A wording suggestion is refused with
+  `Conflict` `company_budget`. A browser run stops with `company_budget`. The runs of templated
+  kinds (reminders, review requests) make no model call, so the budget never stops them.
 - Reading it: the status reads of G-11 and G-14 add `companyBudget: {spentMicros, capMicros, warning}`,
-  the same for every kind; `warning` is true from 80%. `blockedBy` can be `company_budget`. The key
-  and the reason are new to a strict response schema, so the dashboard that reads them deploys
+  the same for every kind; `warning` is true from 80%. `blockedBy` can be `company_budget`, except
+  for a templated kind, which neither limit blocks. The key and the reason are new to a strict response schema, so the dashboard that reads them deploys
   before the API that sends them (`plans.md` PL-22). The plan page shows either limit as `no_budget`
   (PL-26).
 
@@ -452,8 +461,9 @@ its agents share. It holds above the per-kind caps of G-15: a call must fit both
   `delivery.md` D-11 has no model-call job kind. Whether tenants pay for model usage is an open
   question.
 - The worst case assumes that a token is at least one byte of the request and that the provider's
-  own framing fits 256 tokens. A provider that breaks this, or a price above `modelPrices`, shows as
-  a bill above the reservation (G-22).
+  own framing fits 256 tokens. A provider that breaks this shows as a bill above the reservation
+  (G-22). A wrong entry in `modelPrices` does not show: the reservation and the recorded cost use
+  the same table, so only the provider's invoice reveals it.
 - The kinds share the budget first come, first served: a busy kind can use all of it. An owner
   keeps room for the others by lowering that kind's cap. No amount is held back per kind.
 - The 80% warning of G-22 is a figure in the status read; only G-15's warning has an event.

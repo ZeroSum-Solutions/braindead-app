@@ -671,8 +671,8 @@ list of what is live:
   4. `disabled`: the tenant's setting is off, which is the default; for text back, `voice_numbers.textback_enabled`.
   5. `stopped`: the tenant's kill switch.
   6. `quiet_hours`: the tenant's quiet hours hold now (G-5).
-  7. `no_budget`: the follow-up's daily model budget (G-15) or, since revision 11, the company's (G-22) is zero or
-     used up. A templated kind makes no model call and never reads either.
+  7. `no_budget`: the follow-up's daily model budget (G-15) or, since revision 11, the company's (G-22; not built yet,
+     see that file's build state) is zero or used up. A templated kind makes no model call and never reads either.
   8. `not_approved`: a message kind has no current revision under a usable standing approval (G-19, A-15), so a
      scheduled run would stop at `template_not_approved`.
   9. `missing_setup`: a message kind is approved but a run could not send it: an SMS wording with no sending number
@@ -758,7 +758,7 @@ comped. No code set `free_tier` before this revision (PL-25 "No script yet"), so
    For a free tenant only while the subscription is entitled (`trialing`, `active`, `past_due`): a first payment that
    is still `incomplete` gives it nothing above the free allowances;
 4. `free_tier`: the free allowances;
-5. otherwise the tenant is comped: no limits.
+5. otherwise the tenant is comped: no limits, except the company model budget (agents.md G-22).
 
 | Allowance (`FREE_PLAN_LIMITS`) | Free | Where it is enforced |
 |---|---|---|
@@ -782,7 +782,8 @@ then says the business has the free allowances until the card is updated, and th
 The native Shopify link (connections.md C-21) is the hub's own store, not a managed connection: the
 `connection.connect` count leaves out `tier = 'native'` for every plan, so a merchant's one free connection is free
 for a mailbox. The rules below apply to **every tenant with limits** (free, provider plan or grant),
-by the PL-1 row of the plan in force; a comped tenant has no limits and passes them all.
+by the PL-1 row of the plan in force; a comped tenant has no limits and passes them all. Only the company
+model budget (agents.md G-22) holds for a comped tenant too.
 - **Model-assisted agents.** When the plan does not hold `modelAgents` (Solo and free), the plan gate refuses
   `agent.run.start`, `agent.followup.draft`, `agent.settings.update` with `enabled: true` and
   `agent.kind.settings.update` with `enabled: true` for a model-assisted kind (today `inquiry_followup`), and the
@@ -801,7 +802,7 @@ by the PL-1 row of the plan in force; a comped tenant has no limits and passes t
   cannot commit between its cap read and its insert, and it reads the clock after its locks, so a wait cannot decide at
   an instant that has passed. Each offer on the plan page (PL-26) decides `no_budget` again: the kind's spend against the
   lower of that plan's cap and the kind's own cap, and the company's spend against that plan's company budget
-  (agents.md G-22, revision 11).
+  (agents.md G-22, revision 11, not built yet).
 - **Emails.** The allowance counts `message.send_requested` outbox events with `channel: "email"` that the tenant
   queued in the 30 days before the clock (a rolling window like PL-25's, from the injected clock, never a SQL
   interval; `outbox_tenant_type_created` serves the count, so no new table or counter can drift). After the handler,
