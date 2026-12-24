@@ -1,7 +1,7 @@
 // Order lookup (connections.md C-31, C-32) against Postgres and FakeShopify. Every buyer is synthetic.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { asService } from "@zs/db";
+import { asService, type Transaction } from "@zs/db";
 import { createTestDatabase, createTwoTenantFixture, type TestDatabase, type TwoTenantFixture } from "@zs/db/testing";
 import { shopifyOrderLookupResponseSchema } from "@zs/contracts";
 import { createLocalShopifyPort, createShopifyClient, createShopifyNativeWorker, handleShopifyOperation, parseSealKeys,
@@ -20,8 +20,9 @@ let worker: ReturnType<typeof makeNative>, connA: string, connB: string;
 const members: Record<string, string> = {};
 const q = (sql: string, p?: unknown[]) => db.pool.query(sql, p);
 
-const makeNative = (o: { on?: boolean; fetch?: typeof fetch } = {}) => createShopifyNativeWorker({
-  service: (w) => asService(db.servicePool, w), clock, hub: {} as HubPort, newId: randomUUID, report: (e) => reports.push(e),
+const onService = <T>(w: (tx: Transaction) => Promise<T>) => asService(db.servicePool, w);
+const makeNative = (o: { on?: boolean; fetch?: typeof fetch; service?: typeof onService } = {}) => createShopifyNativeWorker({
+  service: o.service ?? onService, clock, hub: {} as HubPort, newId: randomUUID, report: (e) => reports.push(e),
   client: createShopifyClient({
     clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, apiVersion: "2026-10", fetch: o.fetch ?? fake.fetch, timeoutMs: 1000,
   }),
@@ -95,8 +96,8 @@ describe("who an order is told to (C-31)", () => {
 
   it("treats two orders with one name, an unusable buyer address and a missing prefix as no match", async () => {
     fake.orders = [order(1, "#1001", ADA), order(2, "1001", ADA), order(5, "#5", " "), order(6, "#6", "ada@éxample.com"),
-      order(7, "#7", { address: ADA }), order(8, "EN1008", ADA), order(9, "#9", " Ada@Example.COM "), order(10, "#10", "\u212Aate@example.com")];
-    for (const number of ["1001", "5", "6", "7", "1008"]) expect(await ask(number), number).toStrictEqual(NOT_MATCHED);
+      order(8, "EN1008", ADA), order(9, "#9", " Ada@Example.COM "), order(10, "#10", "\u212Aate@example.com")];
+    for (const number of ["1001", "5", "6", "1008"]) expect(await ask(number), number).toStrictEqual(NOT_MATCHED);
     expect(await ask("en1008")).toMatchObject({ outcome: "matched", order: { name: "EN1008" } });
     // Shopify keeps the case a buyer typed. A letter that only folds to ASCII is another mailbox.
     expect([await ask("9"), await ask("10", "kate@example.com")]).toMatchObject([{ outcome: "matched", orderId: "9" }, NOT_MATCHED]);
@@ -149,9 +150,12 @@ describe("the two reads (C-32)", () => {
     expect([await ask("1001"), queries().length]).toEqual([{ outcome: "unavailable" }, 1]);
   });
 
-  it("compares the name again on the order it read", async () => {
-    worker = makeNative({ fetch: afterRead(1, () => { fake.orders = [order(1, "#7777", ADA)]; }) });
-    expect(await ask("1001")).toStrictEqual(NOT_MATCHED);
+  it("tells nobody that an order was not found when it changed or went away between the reads", async () => {
+    for (const later of [[order(1, "#7777", ADA)], []]) {
+      worker = makeNative({ fetch: afterRead(1, () => { fake.orders = later; }) });
+      fake.orders = [order(1, "#1001", ADA)]; fake.calls.length = 0;
+      expect([await ask("1001"), queries().length]).toEqual([{ outcome: "unavailable" }, 2]);
+    }
   });
 
   it("never reads a denied or failed answer as no match, and leaves the connection alone on a denial", async () => {
@@ -181,13 +185,39 @@ describe("the two reads (C-32)", () => {
     }
   });
 
-  it("says unavailable for an answer with no list or no usable date", async () => {
+  it("says unavailable, never no match, for an answer that is not what was asked for", async () => {
     fake.orders = [order(1, "#1001", ADA, { created_at: "x" })];
     expect(await ask("1001")).toStrictEqual({ outcome: "unavailable" });
-    for (const data of [{ orders: null }, { orders: { nodes: null, pageInfo: { hasNextPage: false } } }, { orders: { nodes: [] } }]) {
-      worker = makeNative({ fetch: async () => new Response(JSON.stringify({ data }), { headers: { "content-type": "application/json" } }) });
-      expect(await ask("1001"), JSON.stringify(data)).toStrictEqual({ outcome: "unavailable" });
+    const row = { id: "gid://shopify/Order/1", name: "#1001" }, list = (...nodes: unknown[]) => ({ orders: { nodes, pageInfo: { hasNextPage: false } } });
+    const { email, ...noEmail } = { ...row, email: BOB, createdAt: "2026-11-01T10:00:00Z", fulfillments: [] }, read = { ...noEmail, email };
+    /** Answers the first read, then the second. */
+    const scripted = async (first: unknown, second?: unknown) => {
+      let n = 0;
+      worker = makeNative({ fetch: async () => new Response(JSON.stringify({ data: (n += 1) === 1 ? first : second }), { headers: { "content-type": "application/json" } }) });
+      return [await ask("1001"), n];
+    };
+    for (const first of [{}, { orders: null }, { orders: { ...list().orders, nodes: null } }, { orders: { nodes: [] } }, list(null), list("#1001"),
+      list({ id: row.id }), list({ ...row, name: 1001 }), list({ name: row.name }), list({ ...row, id: "gid://shopify/Customer/1" }), list(row, { id: row.id })])
+      expect(await scripted(first), JSON.stringify(first)).toEqual([{ outcome: "unavailable" }, 1]);
+    for (const second of [{}, { order: null }, { order: "x" }, { order: { ...read, id: "gid://shopify/Order/2" } }, { order: { ...read, name: null } },
+      { order: noEmail }, { order: { ...read, email: { address: ADA } } }])
+      expect(await scripted(list(row), second), JSON.stringify(second)).toEqual([{ outcome: "unavailable" }, 2]);
+    // The same answers, complete, are a decision.
+    expect([await scripted(list()), await scripted(list(row), { order: read }), await scripted(list(row), { order: { ...read, email: null } })])
+      .toEqual([[NOT_MATCHED, 1], [NOT_MATCHED, 2], [NOT_MATCHED, 2]]);
+  });
+
+  it("logs a lookup that the database broke, once, and still fails", async () => {
+    const logged: unknown[][] = [[], [], []];
+    // Reading the connection, reading the token, and reading the connection again.
+    for (const at of [0, 1, 2]) {
+      let n = 0; reports = [];
+      worker = makeNative({ service: (w) => ((n += 1) === at + 1 ? Promise.reject(new Error("no database")) : onService(w)) });
+      await expect(ask("1001")).rejects.toThrow("no database");
+      logged[at] = reports;
     }
+    const line = (connectionId: string | null) => [{ kind: "order_lookup", tenantId: fx.a.tenantId, connectionId, code: "failed", ms: 0 }];
+    expect(logged).toEqual([line(null), line(connA), line(connA)]);
   });
 
   it("answers busy, needs_reconnect or not_connected when it cannot get a token, and asks for no order", async () => {

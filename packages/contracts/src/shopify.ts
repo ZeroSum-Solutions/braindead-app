@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { shopDomainSchema } from "./connections.js";
 import { contactEmailInputSchema } from "./crm.js";
-import { httpsUrl, idSchema, instantSchema, intRange, obj, str } from "./primitives.js";
+import { actionOutSchema, httpsUrl, idSchema, instantSchema, intRange, obj, str, targetCmd } from "./primitives.js";
 
-/** Native Shopify tier (connections.md C-21..C-32). */
+/** Native Shopify tier (connections.md C-21..C-33). */
 export const SHOPIFY_OPERATIONS = Object.freeze([
   "open", "create_hub", "redeem_claim", "sign_in", "claim_start", "claim_status", "claim_cancel", "claim_confirm", "orders",
   "order_lookup",
@@ -145,6 +145,15 @@ export const shopifyOrderLookupResponseSchema = z.discriminatedUnion("outcome", 
   }),
 ]);
 export type ShopifyOrderLookupResponse = z.infer<typeof shopifyOrderLookupResponseSchema>;
+
+/** C-33: the drafted order reply. The stored action holds IDs, the number asked for and the outcome, never the order. */
+export const ORDER_REPLY_DRAFT_ACTION = "inbox.order-reply.draft";
+export const draftOrderReplyRequestSchema = obj({ contactId: idSchema, orderNumber: orderNumberSchema });
+export const draftOrderReplyCommandSchema = targetCmd("inbox_reply", "replyId")(
+  ORDER_REPLY_DRAFT_ACTION, obj({ replyId: idSchema, ...draftOrderReplyRequestSchema.shape }));
+export const draftOrderReplyOutputSchema = actionOutSchema(obj({
+  replyId: idSchema, approvalId: idSchema, matched: z.boolean(), connectionId: idSchema.nullable(), orderId: z.string().max(20).nullable(),
+}));
 export const SHOPIFY_EMBEDDED_ADDRESS_HEADER = "x-zs-embedded-address";
 export const SHOPIFY_EMBEDDED_ADDRESS_SIGNATURE_HEADER = "x-zs-embedded-address-signature";
 export const shopifyEmbeddedAddressMessage = (address: string, idToken: string) =>

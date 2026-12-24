@@ -72,6 +72,11 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   no_email: "This customer has no email address yet. Add one in Customers, then approve the reply.",
   destination_changed:
     "The customer's address changed since you opened this reply. Nothing was sent. Check the new address, then approve again.",
+  order_reply_address:
+    "This reply can go only to the address the order was placed from. The customer has a different address now. For a new reply, the order must be looked up again.",
+  store_not_connected: "No store is connected, so we cannot look up orders.",
+  store_needs_reconnect: "Your store needs to be connected again before we can look up orders.",
+  order_access_denied: "Your store does not let us check who placed an order.",
   approved_by_other: "Another owner already approved this reply. They finish sending it, or revoke their approval first.",
   agents_stopped: "Your agents are stopped, so nothing was sent or written. An owner has to resume them first.",
   stale_release: "Another version went live since you opened this page.",
@@ -106,7 +111,7 @@ const CONFLICT_MESSAGES: Record<string, string> = {
 
 const SLOT_TAKEN = new Set(["overlap", "slot_unavailable"]);
 const DEAL_CHANGED = new Set(["stale_revision", "concurrent_update"]);
-const REPLY_CONFLICT = new Set(["not_draft", "no_email", "approved_by_other", "destination_changed"]);
+const REPLY_CONFLICT = new Set(["not_draft", "no_email", "approved_by_other", "destination_changed", "order_reply_address"]);
 export const CALENDAR_UNAVAILABLE = "This calendar is not available to your account.";
 
 export const isApiError = (error: unknown, kind?: ApiErrorKind): error is ApiError =>

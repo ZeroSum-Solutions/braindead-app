@@ -59,7 +59,8 @@ describe("sign-in admission (shared limiter, L9)", () => {
       (await admit(ownApp, "192.0.2.77")).status])
       .toEqual([{ perAddress: 5, global: 30 }, true, true, false, 400, [204, 204, 204, 429], [204, 204, 204, 429, 429], 204]);
 
-    const fresh = { address: `192.0.2.${Math.floor(Math.random() * 200) + 20}`, perAddress: 1, global: 1000 };
+    // One admission is allowed, so this must be an address that ownApp has not admitted yet.
+    const fresh = { address: "198.51.100.20", perAddress: 1, global: 1000 };
     const req = (body: string, type = "application/json") =>
       ownApp.request(SIGN_IN_ADMIT_PATH, { method: "POST", headers: { ...auth, "Content-Type": type }, body });
     const checks: [{ status: number; headers: Headers }, number][] = [

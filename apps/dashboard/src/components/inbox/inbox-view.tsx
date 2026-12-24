@@ -192,8 +192,10 @@ const EmailBubble = ({ entry, zone }: { entry: EmailEntry; zone: string }) => (
   </IncomingBubble>
 );
 
-function ReplyBubble({ reply, zone, agentId = null, viewerId = null, children }: {
-  reply: ReplyRecord; zone: string; agentId?: string | null; viewerId?: string | null; children?: ReactNode;
+export const ADD_ORDER_ADDRESS = "This reply can go only to the address the order was placed from. Add that address to the customer record to approve it.";
+export const LOOK_UP_AGAIN = "It can go only to the address the order was placed from. For a new reply, the order must be looked up again.";
+function ReplyBubble({ reply, zone, addressLocked = false, agentId = null, viewerId = null, children }: {
+  reply: ReplyRecord; zone: string; addressLocked?: boolean; agentId?: string | null; viewerId?: string | null; children?: ReactNode;
 }) {
   const status = reply.status === "discarded" ? null : REPLY_STATUS[reply.status];
   const byAgent = agentId !== null && reply.draftedBy.userId === agentId;
@@ -203,6 +205,8 @@ function ReplyBubble({ reply, zone, agentId = null, viewerId = null, children }:
     reply.settledAt && <>{reply.status === "failed" ? "Delivery failed" : "Delivered"} <When at={reply.settledAt} zone={zone} /></>,
     reply.deliveryReason === "destination_changed" && "Not sent: the customer's address changed after approval.",
     reply.deliveryReason === "agents_stopped" && "Not sent: your team stopped the agents before it went out.",
+    // connections.md C-33: an order reply is never drafted again for another address.
+    reply.deliveryReason === "destination_changed" && addressLocked && LOOK_UP_AGAIN,
   ].filter(Boolean);
   return (
     <li className="flex flex-col items-end outline-none" tabIndex={-1}
@@ -298,12 +302,13 @@ function ThreadEntries({ thread, zone }: { thread: ThreadDetail; zone: string })
         {thread.entries.map((entry) => entry.type === "request" ? (
           <RequestBubble key={`r-${entry.id}`} entry={entry} zone={zone} resources={resources.data} now={now} />
         ) : entry.type === "email" ? <EmailBubble key={`e-${entry.id}`} entry={entry} zone={zone} /> : (
-          <ReplyBubble key={`m-${entry.reply.id}`} reply={entry.reply} zone={zone} agentId={agentId} viewerId={viewerId}>
+          <ReplyBubble key={`m-${entry.reply.id}`} reply={entry.reply} zone={zone} addressLocked={entry.addressLocked === true}
+            agentId={agentId} viewerId={viewerId}>
             {entry.reply.status === "draft" ? (
-              <DraftActions reply={entry.reply} canApprove={canApprove} canDiscard={canDraft} noEmailRecord={noEmailRecord}
+              <DraftActions reply={entry.reply} addressLocked={entry.addressLocked === true} canApprove={canApprove} canDiscard={canDraft} noEmailRecord={noEmailRecord}
                 busy={step.isPending && step.variables?.replyId === entry.reply.id}
                 onStep={(kind) => step.mutate({ kind, replyId: entry.reply.id })} />
-            ) : canApprove && entry.reply.status === "failed" && entry.reply.deliveryReason === "destination_changed" ? (
+            ) : canApprove && !entry.addressLocked && entry.reply.status === "failed" && entry.reply.deliveryReason === "destination_changed" ? (
               <RedraftAction noEmailRecord={noEmailRecord} busy={step.isPending && step.variables?.replyId === entry.reply.id}
                 onRedraft={() => step.mutate({ kind: "approve", replyId: entry.reply.id })} />
             ) : null}
@@ -317,8 +322,8 @@ function ThreadEntries({ thread, zone }: { thread: ThreadDetail; zone: string })
 const ActionCol = ({ children }: { children: ReactNode }) => (
   <div className="mt-2 flex max-w-[85%] flex-col items-end gap-2">{children}</div>
 );
-export function DraftActions({ reply, canApprove, canDiscard, noEmailRecord = null, busy, onStep }: {
-  reply: ReplyRecord; canApprove: boolean; canDiscard: boolean; noEmailRecord?: string | null; busy: boolean;
+export function DraftActions({ reply, addressLocked = false, canApprove, canDiscard, noEmailRecord = null, busy, onStep }: {
+  reply: ReplyRecord; addressLocked?: boolean; canApprove: boolean; canDiscard: boolean; noEmailRecord?: string | null; busy: boolean;
   onStep: (kind: "approve" | "discard") => void;
 }) {
   const note = `draft-note-${reply.id}`;
@@ -328,7 +333,7 @@ export function DraftActions({ reply, canApprove, canDiscard, noEmailRecord = nu
       <div id={note} className="text-right text-xs text-muted">
         {!canApprove ? <p>Waiting for an owner to approve it before it is queued to send.</p>
           : noEmail ? (
-            <><p>Add an email address to the customer record to approve it.</p>
+            <><p>{addressLocked ? ADD_ORDER_ADDRESS : "Add an email address to the customer record to approve it."}</p>
               <Link href={noEmailRecord!} className={`-mb-2 ${LINK_CLS}`}>Open customer record</Link></>
           ) : <p>Approving queues it for delivery by email.</p>}
       </div>
