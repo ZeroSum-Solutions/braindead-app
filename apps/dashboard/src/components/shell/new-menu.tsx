@@ -21,7 +21,7 @@ export const NewMenu = ({ className }: { className?: string }) => (
       <Plus size={22} weight="bold" aria-hidden className="xl:size-5" /><span aria-hidden className="hidden xl:inline">New</span>
     </DropdownMenu.Trigger>
     <DropdownMenu.Portal>
-      <DropdownMenu.Content align="end" sideOffset={8} className={cn(MENU_PANEL, "min-w-60")}>
+      <DropdownMenu.Content align="end" sideOffset={8} collisionPadding={8} className={cn(MENU_PANEL, "min-w-60")}>
         <DropdownMenu.Label className="px-3 pt-2.5 pb-2 text-xs text-meta">Create new</DropdownMenu.Label>
         {ITEMS.map((item) => (
           <DropdownMenu.Item key={item.href} asChild>

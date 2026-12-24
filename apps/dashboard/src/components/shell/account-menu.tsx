@@ -44,7 +44,7 @@ export function AccountMenu({ variant }: { variant: "header" | "topbar" }) {
         ) : null}
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" side="bottom" sideOffset={8} className={cn(MENU_PANEL, "min-w-56")}>
+        <DropdownMenu.Content align="end" side="bottom" sideOffset={8} collisionPadding={8} className={cn(MENU_PANEL, "min-w-56")}>
           {identity ? (
             <DropdownMenu.Label className="max-w-72 px-3 pt-2.5 pb-2 text-xs [overflow-wrap:anywhere] text-meta">
               {accountLabel(identity)}
