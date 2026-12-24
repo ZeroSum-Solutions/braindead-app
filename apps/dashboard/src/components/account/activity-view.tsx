@@ -17,7 +17,7 @@ import { BackLink, FactList, RowIcon } from "./shared";
 
 export const ACTIVITY_OWNER_ONLY = "Only an owner can see the activity log.";
 export const receiptHref = (id: string) => `/account/activity/${encodeURIComponent(id)}`;
-const ACTOR_ICON = { agent: Robot, system: GearSix, person: UserCircle } as const;
+const ACTOR_ICON = { agent: Robot, seat: Robot, system: GearSix, person: UserCircle } as const;
 const ownerOnly = <EmptyState title="Owners only">{ACTIVITY_OWNER_ONLY}</EmptyState>;
 
 function useWhen() {

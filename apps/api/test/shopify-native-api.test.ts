@@ -15,6 +15,7 @@ import type { ClientIpConfig } from "../src/public/client-ip.js";
 import { parseConnectionsEnv, parseShopifyNativeEnv } from "../src/connections/config.js";
 import { connectionsInternalRoutes } from "../src/connections/internal.js";
 import { shopifyWebhookRoutes } from "../src/connections/shopify-webhook.js";
+import { shopifyNativeReporter, startConnectionsWorker } from "../src/connections/start.js";
 import {
   call, catchMessage, clock, oc, ORIGIN, SECRET, signedInMember, sm, useHarness, type MemberSetup,
 } from "./setup/t11-helpers.js";
@@ -40,7 +41,7 @@ const NATIVE_ENV = {
 const envError = (v: Record<string, string | undefined>) => catchMessage(() => parseConnectionsEnv(v));
 
 describe("parseShopifyNativeEnv (C-22)", () => {
-  it("stays off when unset, parses full set with defaults, requires CONNECTIONS_, and rejects missing/invalid vars", () => {
+  it("stays off when unset, parses full set with defaults, requires CONNECTIONS_, and rejects missing/invalid vars", async () => {
     expect([parseShopifyNativeEnv({}), parseShopifyNativeEnv({ SHOPIFY_BILLING_APP_HANDLE: "zs" }),
       parseConnectionsEnv(WORKER_ENV).worker?.shopify]).toEqual([null, null, null]);
     expect(parseConnectionsEnv({ ...WORKER_ENV, ...NATIVE_ENV }).worker?.shopify).toMatchObject({
@@ -48,6 +49,34 @@ describe("parseShopifyNativeEnv (C-22)", () => {
       signInUrl: NATIVE_ENV.HUB_SIGN_IN_URL, secrets: { current: NATIVE_ENV.SHOPIFY_CLIENT_SECRET }, sealKeys: { current: { id: "k1" } },
     });
     expect(() => parseConnectionsEnv({ ...NATIVE_ENV })).toThrow(/CONNECTIONS_/);
+    // C-32: off unless it says exactly `on`, and never a reason to start the tier.
+    const replies = (v: Record<string, string>) => parseShopifyNativeEnv({ ...NATIVE_ENV, ...v })?.orderReplies;
+    expect([replies({}), replies({ ORDER_REPLIES: "" }), replies({ ORDER_REPLIES: "off" }), replies({ ORDER_REPLIES: "on" }),
+      parseShopifyNativeEnv({ ORDER_REPLIES: "on" }), parseConnectionsEnv({ ...WORKER_ENV, ORDER_REPLIES: "on" }).worker?.shopify])
+      .toEqual([false, false, false, true, null, null]);
+    expect(envError({ ...WORKER_ENV, ...NATIVE_ENV, ORDER_REPLIES: "true" })).toContain("ORDER_REPLIES");
+    // The started worker keeps the switch: off answers at once, on goes to the database (none listens here).
+    const started = async (v: Record<string, string>) => {
+      const env = parseConnectionsEnv({ ...WORKER_ENV, ...NATIVE_ENV, CONNECTIONS_DATABASE_URL: "postgres://zs@127.0.0.1:1/none", ...v }).worker!;
+      const app = startConnectionsWorker(env, { clock: { now: () => new Date(T0) } });
+      try {
+        return await app.native!.orderLookup({ tenantId: randomUUID(), orderNumber: "1", replyEmail: "ada@example.com" })
+          .then((a) => a.outcome, (e: Error) => [e.message, (e.cause as { code?: string }).code]);
+      } finally { await app.pool.end(); }
+    };
+    expect([await started({}), await started({ ORDER_REPLIES: "off" }), await started({ ORDER_REPLIES: "on" })])
+      .toEqual(["off", "off", ["Database unavailable (connect)", "ECONNREFUSED"]]);
+    // A lookup that the database broke is a warning; every other one is an ordinary line.
+    const lines: unknown[] = [], note = (level: string) => (_m: string, e: unknown) => { lines[lines.length] = [level, (e as { code: string }).code]; };
+    const log = shopifyNativeReporter({ info: note("info"), warn: note("warn") });
+    for (const code of ["failed", "answered", "unavailable"]) log({ kind: "order_lookup", tenantId: randomUUID(), connectionId: null, code, ms: 1 });
+    expect(lines).toEqual([["warn", "failed"], ["info", "answered"], ["info", "unavailable"]]);
+    // A customer's privacy request needs a person; an erasure that ran does not (C-34).
+    const kinds: unknown[] = [], seen = (level: string) => (_m: string, e: unknown) => { kinds[kinds.length] = [level, (e as { kind: string }).kind]; };
+    const privacy = shopifyNativeReporter({ info: seen("info"), warn: seen("warn") }), about = { shop: "x.myshopify.com", webhookId: "w" };
+    for (const kind of ["order_data_request", "order_data_erased"] as const) privacy({ ...about, kind, tenantId: randomUUID(), replies: 0, requestId: null });
+    privacy({ ...about, kind: "order_list_unreadable", entries: 1 });
+    expect(kinds).toEqual([["warn", "order_data_request"], ["info", "order_data_erased"], ["warn", "order_list_unreadable"]]);
     for (const name of Object.keys(NATIVE_ENV)) {
       const rest = Object.fromEntries(Object.entries(NATIVE_ENV).filter(([k]) => k !== name));
       const msg = envError({ ...WORKER_ENV, ...rest, SHOPIFY_API_VERSION: "2026-10" });
@@ -101,7 +130,7 @@ const makeNative = () => createShopifyNativeWorker({
   }),
   config: {
     clientId: CLIENT_ID, secrets: { current: CLIENT_SECRET },
-    sealKeys: parseSealKeys({ current: KEY_A, currentId: "k1" }), graceDays: 7,
+    sealKeys: parseSealKeys({ current: KEY_A, currentId: "k1" }), graceDays: 7, orderReplies: false,
   },
 });
 const build = (shopify: ShopifyPort | null, shopifyAppHandle?: string,
@@ -112,7 +141,7 @@ const build = (shopify: ShopifyPort | null, shopifyAppHandle?: string,
     config: { allowedOrigins: [ORIGIN] },
     ...(shopify === null ? {} : { connections: {
       connector: {} as never, stateSecrets: { current: ["conn", "state", "e".repeat(32)].join("-") },
-      returnUrl: "https://app.haldenrowe.example/account/connections", limiter, shopify, ...edge } }),
+      returnUrl: "https://app.haldenrowe.example/account/connections", limiter, shopify, orderReplies: false, ...edge } }),
   });
 
 beforeEach(async () => {
@@ -284,8 +313,15 @@ describe("embedded routes, claims, internal routes, and webhooks (C-21..C-24, C-
       (await send(a, "/internal/shopify/export", {})).status, (await send(make(false), "/internal/shopify/open", body)).status])
       .toEqual([401, 404, 404]);
     for (const [p, b] of [["/internal/shopify/open", { idToken: "x" }], ["/internal/shopify/open", { ...body, extra: 1 }],
-      ["/internal/shopify/orders", { ...body, extra: 1 }], ["/internal/shopify/claim_start", { tenantId: "no", memberId: "no" }]] as const)
+      ["/internal/shopify/orders", { ...body, extra: 1 }], ["/internal/shopify/claim_start", { tenantId: "no", memberId: "no" }],
+      ["/internal/shopify/order_lookup", { tenantId: h.a.tenantId, orderNumber: "1 OR 2", replyEmail: "ada@example.com" }],
+      ["/internal/shopify/order_lookup", { tenantId: h.a.tenantId, orderNumber: "1001", replyEmail: "ada@example.com", verified: true }]] as const)
       expect((await send(a, p, b)).status, p).toBe(400);
+    // This worker has order replies off (the default), so the lookup answers before it reads anything.
+    const lookup = { tenantId: h.a.tenantId, orderNumber: "#1001", replyEmail: "ada@example.com" }, before = fake.calls.length;
+    expect([await json(await send(a, "/internal/shopify/order_lookup", lookup)), fake.calls.length,
+      (await send(a, "/internal/shopify/order_lookup", lookup, { sign: false })).status,
+      (await send(make(false), "/internal/shopify/order_lookup", lookup)).status]).toEqual([{ outcome: "off" }, before, 401, 404]);
     expect([await json(await send(a, "/internal/shopify/orders", body)),
       await json(await send(a, "/internal/shopify/claim_start", { tenantId: h.a.tenantId, memberId: h.a.memberId }))])
       .toEqual([{ outcome: "not_linked" }, oc({ outcome: "started" })]);

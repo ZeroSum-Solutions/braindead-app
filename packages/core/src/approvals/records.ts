@@ -1,10 +1,8 @@
-// Approval rows and shared checks (approvals.md A-3, A-7, A-10, A-11, A-15, A-16).
+// Approval rows and shared checks (approvals.md A-3, A-7, A-10, A-15, A-16). The A-11 reads are in reads.ts.
 import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
-import { asObj, qAll, qFirst } from "../common.js";
+import { asObj, qFirst, readLocked } from "../common.js";
 import { deliveryContentDigest } from "../delivery/policy.js";
-import { decodeCursor, encodeCursor, microsToTimestamp, timestampToMicros } from "../reads/cursor.js";
-import { page } from "../reads/page.js";
 import { sendDigest } from "../templates/render.js";
 
 const SEND_REPLY_ACTION = "inbox.reply.send";
@@ -15,10 +13,11 @@ export interface ApprovalRow {
   revoked_by: string | null; revoked_at: Date | null; revoke_note: string | null; executed_action_id: string | null;
   send_contact_id: string | null; send_channel: "email" | "sms" | null; send_subject: string | null; send_body: string | null;
 }
-const SELECT = `SELECT a.id,a.tenant_id,a.action_type,a.target_type,a.target_id,a.payload,a.summary,a.status,
+export const APPROVAL_COLUMNS = `a.id,a.tenant_id,a.action_type,a.target_type,a.target_id,a.payload,a.summary,a.status,
   a.requested_by,a.requested_at,a.expires_at,a.decided_by,a.decided_at,a.decision_note,a.revoked_by,
   a.revoked_at,a.revoke_note,r.contact_id AS send_contact_id,r.channel::text AS send_channel,
-  r.subject AS send_subject,r.body AS send_body,x.id AS executed_action_id FROM approvals a
+  r.subject AS send_subject,r.body AS send_body,x.id AS executed_action_id`;
+export const APPROVAL_FROM = `approvals a
   LEFT JOIN actions x ON x.tenant_id=a.tenant_id AND x.approval_reference IS NOT NULL AND ((x.approval_reference->>'id')::uuid)=a.id
   LEFT JOIN inbox_replies r ON a.action_type='${SEND_REPLY_ACTION}' AND a.target_type='inbox_reply'
     AND r.tenant_id=a.tenant_id AND r.id=a.target_id`;
@@ -34,6 +33,7 @@ function sendView(r: ApprovalRow): C.ApprovalSend | null {
     destination: typeof bound === "string" ? bound : null, subject: r.send_subject, body: r.send_body,
   };
 }
+/** As an action stores it: without the names that only the A-11 reads add (A-17). */
 export const approvalRecord = (r: ApprovalRow, now: Date): C.ApprovalRecord => ({
   id: r.id, tenantId: r.tenant_id, actionType: r.action_type,
   target: { tenantId: r.tenant_id, type: r.target_type, id: r.target_id }, payload: r.payload, summary: r.summary,
@@ -42,9 +42,17 @@ export const approvalRecord = (r: ApprovalRow, now: Date): C.ApprovalRecord => (
   revokedBy: r.revoked_by, revokedAt: iso(r.revoked_at), revokeNote: r.revoke_note,
   executedActionId: r.executed_action_id, send: sendView(r),
 });
-export const loadApproval = async (tx: Transaction, tId: string, id: string, lock?: "update" | "share") =>
-  (await qFirst<ApprovalRow>(tx,
-    `${SELECT} WHERE a.tenant_id=$1 AND a.id=$2${lock ? ` FOR ${lock.toUpperCase()} OF a` : ""}`, [tId, id])) ?? null;
+export const loadApproval = async (tx: Transaction, tId: string, id: string, lock?: "update" | "share") => {
+  const read = () => qFirst<ApprovalRow>(tx, `SELECT ${APPROVAL_COLUMNS} FROM ${APPROVAL_FROM}
+    WHERE a.tenant_id=$1 AND a.id=$2${lock ? ` FOR ${lock.toUpperCase()} OF a` : ""}`, [tId, id]);
+  return (await (lock ? readLocked(read) : read())) ?? null;
+};
+export const insertApproval = (tx: Transaction, tId: string, requestedBy: string, now: Date, r: {
+  approvalId: string; summary: string; expiresInMinutes: number;
+  action: { actionType: string; target: { type: string; id: string }; payload: C.JsonValue };
+}) => tx.query(`INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [tId, r.approvalId, r.action.actionType, r.action.target.type, r.action.target.id,
+    JSON.stringify(r.action.payload), r.summary, requestedBy, now, new Date(now.getTime() + r.expiresInMinutes * 60_000)]);
 export const approvedBinding = (r: ApprovalRow): C.ActionBinding | null =>
   r.status !== "approved" || r.decided_by === null ? null : {
     tenantId: r.tenant_id, actorId: r.decided_by, actionType: r.action_type,
@@ -110,17 +118,4 @@ export async function approvalForAction(
   if (!a) return null;
   return C.queueActionKind(a.action_type) ? standingCheck(tx, tId, a.payload, now, content)
     : a.approval_id === null ? { kind: "direct" } : checkApproval(tx, tId, a.approval_id, now, content);
-}
-export async function listApprovals(
-  tx: Transaction, tId: string, q: C.ListApprovalsQuery, now: Date, requestedBy: string | null,
-): Promise<C.ApprovalPage> {
-  const cursor = decodeCursor("approvals.recent", q), ts = microsToTimestamp("$6");
-  const pos = cursor ? `AND (a.requested_at<${ts} OR (a.requested_at=${ts} AND a.id>$7::uuid))` : "";
-  const sel = SELECT.replace("x.id AS executed_action_id",
-    `x.id AS executed_action_id,${timestampToMicros("a.requested_at")} AS sort_value`);
-  const rows = await qAll<ApprovalRow & { sort_value: string }>(tx,
-    `${sel} WHERE a.tenant_id=$1 AND ($2::text IS NULL OR a.status=$2) AND ($3::uuid IS NULL OR a.requested_by=$3)
-      ${pos} ORDER BY a.requested_at DESC,a.id LIMIT $4 OFFSET $5`,
-    [tId, q.status ?? null, requestedBy, q.limit + 1, q.offset, ...(cursor ?? [])]);
-  return page(rows.map((r) => approvalRecord(r, now)), q, (i) => encodeCursor("approvals.recent", [rows[i]!.sort_value, rows[i]!.id]));
 }

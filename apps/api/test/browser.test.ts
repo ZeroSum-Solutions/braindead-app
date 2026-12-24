@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  browserClaimResponseSchema, browserRunDetailSchema, browserRunListSchema, browserStatusSchema, type BrowserClaim,} from "@zs/contracts";
+  browserAdmissionSchema, browserClaimResponseSchema, browserRunDetailSchema, browserRunListSchema, browserStatusSchema, type BrowserClaim,} from "@zs/contracts";
 import { asService, type Transaction } from "@zs/db";
 import {
   FAKE_MODEL_PRICES, browserConfig, createBrowserRunnerService, createFakeBrowserRunner, createInvoicePlanner,
@@ -14,7 +14,8 @@ import { call, createApiHarness, NOW, ORIGIN, SECRET, signedInMember, type ApiHa
 const clock = { now: () => new Date(NOW) };
 const RUNNER_TOKEN = "runner-token-for-tests-0123456789";
 const PASSWORD = "p4ss-PLANTED-HTTP-5521";
-const config = browserConfig({ stepPrice: 10, modelPrices: FAKE_MODEL_PRICES, allowLoopback: true, stepModelReserveMicros: 100 });
+const config = browserConfig({ stepPrice: 10, modelPrices: FAKE_MODEL_PRICES, allowLoopback: true,
+  stepMaxRequestBytes: 32_000, stepMaxOutputTokens: 300 });
 let h: ApiHarness; let app: App; let site: FixtureSite; let store: MemoryArtifactStore; let staff: MemberSetup;
 const service = <T>(work: (tx: Transaction) => Promise<T>) => asService(h.database.servicePool, work);
 
@@ -27,7 +28,8 @@ beforeAll(async () => {
   const ref = `browser/${h.a.tenantId}/supplier`;
   const runnerService = createBrowserRunnerService({
     service, clock, generateId: randomUUID, newToken: () => `${randomUUID()}${randomUUID()}`, config,
-    credentials: createStaticCredentialResolver({ [ref]: { username: "buyer@clinic.example", password: PASSWORD } }), artifacts: store,});
+    credentials: createStaticCredentialResolver({ [ref]: { username: "buyer@clinic.example", password: PASSWORD } }), artifacts: store,
+    onOverrun: (o) => { throw o.error; },});
   app = createApp({
     verifier: createHs256Verifier(SECRET, { clock }), sessionCheck: createLocalStubSessionCheck(h.database.db, clock),
     clock, db: h.database.db, generateId: randomUUID, config: { allowedOrigins: [ORIGIN] },
@@ -53,8 +55,15 @@ const httpHooks = (c: BrowserClaim): BrowserHooks => {
     if (res.status !== ok) throw new Error(`${path} ${res.status} ${JSON.stringify(res.body)}`);
     return res.body;
   };
+  let step = 0;
   return {
-    beforeStep: async () => (await check("/control", 200)).stop, recordStep: (body) => check("/events", 201, { body }),
+    beforeStep: async () => {
+      const admission = browserAdmissionSchema.parse(await check("/control", 200));
+      if (admission.stop === null) step = admission.step;
+      expectErr(await runnerCall(`/runs/${c.runId}/control`, { lease: c.leaseToken }), 409, "Conflict", { reason: "step_open" });
+      return admission;
+    },
+    recordStep: (body) => check("/events", 201, { body: { ...body, step } }),
     saveArtifact: (i) => check(`/artifacts?kind=${i.kind}&name=${encodeURIComponent(i.name)}`, 201, { raw: i.bytes }),};
 };
 
@@ -93,7 +102,7 @@ describe("owner routes & runner interface over HTTP", () => {
     expect(new TextDecoder().decode((await file.arrayBuffer()).slice(0, 5))).toBe("%PDF-");
     expect(browserRunListSchema.parse((await a.get("/runs")).body).items).toHaveLength(1);
     expect(browserStatusSchema.parse((await a.get("")).body)).toMatchObject({ runsToday: 1 });
-    expect((await runnerCall(`/runs/${runId}/events`, { lease: claimed.leaseToken, body: { action: "open" } })).status).toBe(403);
+    expect((await runnerCall(`/runs/${runId}/events`, { lease: claimed.leaseToken, body: { step: 1, action: "open" } })).status).toBe(403);
     expect([(await b.get(`/runs/${runId}`)).status, (await b.get("/runs")).body.items.length,
       (await app.request(artPath, { headers: { Authorization: `Bearer ${bTok}` } })).status,
       (await b.post("/runs", { targetId, month: "2026-09" })).status,]).toEqual([404, 0, 404, 409]);

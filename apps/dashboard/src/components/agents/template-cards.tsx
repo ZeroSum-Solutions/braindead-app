@@ -207,7 +207,7 @@ function WordingForm({ kind, state, current, suggestions, onNoSuggestions, onCan
   });
   const suggest = useIntentMutation({
     fn: (input: SuggestTemplateRequest, req) => api.suggestTemplate(kind, input, req),
-    intentOf: (input) => ({ kind, ...input }),
+    intentOf: (input) => ({ kind, ...input }), onSettled: () => inv(keys.followUp, keys.agentKind(kind), keys.browser),
     onSuccess: (s) => {
       edit({ channel: s.channel, subject: s.subject ?? "", body: s.body }); setErrors({});
       toast("Suggested wording filled in. Read it, change what you like, then save it.");

@@ -92,7 +92,7 @@ Six seats. The owner talks to one of them (the Chief of Staff, now the companion
 
 | Seat | Job | Repo modules it uses | State today |
 |---|---|---|---|
-| **Chief of Staff** | Takes the owner's request, turns it into tasks, writes the briefing, runs the approvals queue | `packages/core/src/home`, `packages/core/src/approvals`, `packages/core/src/agents` (runs, switches, cost) | No orchestrator, no task record, no command entry. `agents.md` rules out "an agent org chart or agent-to-agent delegation" |
+| **Chief of Staff** | Takes the owner's request, turns it into tasks, writes the briefing, runs the approvals queue | `packages/core/src/home`, `packages/core/src/approvals`, `packages/core/src/agents` (runs, switches, cost) | No orchestrator, no command entry. The task record and its leases exist (`agents.md` G-23 to G-27); nothing hosted uses them yet |
 | **Assistant** | Sorts the inbox, drafts replies, proposes times, chases open loops | `packages/core/src/inbox`, `packages/core/src/intake`, `packages/core/src/booking`, `packages/core/src/calendar` | One narrow agent drafts follow-ups to unanswered website requests (`agents.md` G-1 to G-13). Inbound email: the signed webhook shipped dark in B19 (ZSB-46); triage and threading are B20, B21 |
 | **Sales and follow-up** | Moves leads through the pipeline, follows up, prepares proposals | `packages/core/src/crm`, `packages/core/src/deals`, `packages/core/src/outreach`, `packages/core/src/enrichment` | CRM and pipeline built. The outreach sequencer exists only for tenants on an allowlist with operator-connected mailboxes (`docs/requirements/outreach-sequencer.md` OS-1, OS-2) |
 | **Front desk** | Booking page, reminders, review requests, missed calls | `packages/core/src/booking`, `packages/core/src/templates`, `packages/core/src/voice`, `packages/core/src/delivery` | Booking, self-service links and templated reminders exist. Missed-call text-back has a first slice. The voice receptionist is not built |
@@ -111,8 +111,8 @@ waits for a named gate. "Park" means stop adding to it until a stage calls for i
 |---|---|---|
 | Action path, idempotency, outbox (`README.md`) | Foundation | It is the trust layer. Every agent acts through it |
 | Tenancy, RLS, members (`AGENTS.md` hard rules) | Foundation | Built and tested. Missing only the public door |
-| `approvals.md` | Foundation | Approvals bind the action, the wording and, since B03 (ZSB-41), the address. There is no single queue screen yet |
-| `agents.md` | Foundation, needs a revision | Good controls. Scope is one agent kind family; the goal needs seats and tasks |
+| `approvals.md` | Foundation | Approvals bind the action, the wording and, since B03 (ZSB-41), the address. `/approvals` lists every pending one (B04, ZSB-25) |
+| `agents.md` | Foundation | Good controls. Seats and durable tasks are G-23 to G-27; no hosted entry point queues or works a task yet |
 | `inbox-home.md` | Foundation | Inbox is where triage lands; Home becomes Today |
 | `business-profile.md` | Foundation, needs a revision | Holds name, description and services. Hours, tone, policies and provenance are missing |
 | `industry-templates.md` | Foundation, needs a general template | Four types only; a business outside them has no path |
@@ -132,7 +132,7 @@ waits for a named gate. "Park" means stop adding to it until a stage calls for i
 | `document-intake.md` | Park | Serves catalog businesses only. Finish the open bug, add nothing |
 | `image-port.md` | Park | Product photo variants. Not on the path to the first team |
 | `browser-tasks.md`, `services/browser-runner` | Park | Runs on one pilot machine; cannot serve every tenant |
-| Shopify native tier and embedded page (`connections.md` C-18 to C-30) | Keep (ZSB-81, 2026-11-24) | The e-commerce cohort's first job: read-only order replies, with lookup by the order number a customer quotes and a check that the requester placed the order. Writes stay in ZSB-77 |
+| Shopify native tier and embedded page (`connections.md` C-18 to C-34) | Keep (ZSB-81, 2026-11-24) | The e-commerce cohort's first job: read-only order replies, with lookup by the order number a customer quotes and a check that the requester placed the order. Writes stay in ZSB-77 |
 | `docs/future/discovery.md` | Park | A second product for stores with a catalog |
 | `docs/build-vs-buy.md` | Revise | "Self-build as much as we can" pulls work away from the base. Keep what is built; build new commodity parts only when a stage needs them; always integrate regulated parts |
 
@@ -142,7 +142,7 @@ waits for a named gate. "Park" means stop adding to it until a stage calls for i
    and an operator script creates each tenant (`industry-templates.md`, scope). A person
    starting a business today cannot get in. The only self-serve path is a Shopify install.
 2. **No team.** There is one drafting agent. A scheduled preview run drafted through Cerebras on
-   2026-11-22 (`agents.md`, hosted notes). The contract excludes an org chart.
+   2026-11-22 (`agents.md`, hosted notes). Seats and tasks are built (G-23 to G-27), but nothing uses them yet.
 3. **No voice and no command entry.** The dashboard has no microphone input and no place to
    type a request. The specced voice work answers callers; it does not listen to the owner.
 4. **Approvals are scattered and do not bind the address.** The API lists approvals
@@ -210,8 +210,9 @@ Release checks. Promotion to production last.
 *Exit gate:* the release checks show zero critical failures (stale approval, changed
 destination, duplicate, stopped queue, unknown provider outcome, withdrawn consent,
 cross-tenant, interrupted session). A person who did not build the product signs up on a phone
-on preview, completes the general setup and approves one agent-drafted reply from the queue;
-it is delivered once, to the bound address. Cost per agent run is recorded.
+on preview, completes the general setup, starts a Solo trial or redeems a tester code (`plans.md`
+PL-28), and approves one agent-drafted reply from the queue; it is delivered once, to the bound
+address. Cost per agent run is recorded.
 
 **Stage 1: The first team on a phone (B17 to B24).** Command box in text, then voice. Today
 briefing. Inbound email in its three contracted slices. A push alert for approvals, before
@@ -251,7 +252,7 @@ State on 2026-11-22 (ZSB-68). The earlier rows of this table are closed.
 | B03, B05, B06, B08, B10, B19 (ZSB-41 to ZSB-46) | Done. Follow-ups are ZSB-53 to ZSB-66 |
 | B25 (ZSB-13) | Done |
 | ZSB-17 (PDF retention sweep) | Done: the owner shipped document intake to production with the sweep on. Intake stays parked for new scope (ZSB-47, ZSB-48 wait) |
-| ZSB-69 (B26) | Entitlement agreed in ZSB-81 (2026-11-24): Free has no AI drafting; Solo drafts under a model-cost cap of $1 per day per agent kind and B11; testers get a 14-day Solo grant by single-use, email-bound invite code. Open until `plans.ts`, `plans.md` and the preview tests match: drafting on a trial and a grant, denial on Free, expiry back to Free |
+| ZSB-69 (B26) | Entitlement agreed in ZSB-81 (2026-11-24): Free has no AI drafting; Solo drafts under a model-cost cap of $1 per day per agent kind and B11; testers get a 14-day Solo grant by single-use, email-bound invite code. `plans.ts` and `plans.md` (PL-28, PL-29) match it since 2026-12-24, with local tests of drafting on a trial and a grant, denial on Free and the return to Free. Open: tester codes (PL-29), who pays to send an approved email when the wallet is empty (`plans.md`, Known limits revision 13), the plan page's wording and the preview test |
 | ZSB-81 | Done: D-1 to D-8 decided 2026-11-24 |
 | ZSB-70 to ZSB-83 | Filed from `docs/vision.md`. ZSB-82 is the OS1 companion study; ZSB-83 the `companion.md` contract |
 | C-17 (Shopify measurement) | Record the scheduled measurement once, then close. It gates nothing |

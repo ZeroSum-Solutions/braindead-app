@@ -42,7 +42,7 @@ describe("http client: setup, business profile, and media", () => {
       json(200, { items: [summary, { ...summary, id: RESOURCE_ID, description: "Pick a time." }] }), json(201, act(deal)),
     ]);
     const empty = await api.getSetup();
-    expect([empty.applied, empty.templates.map((t) => t.id)]).toEqual([null, ["jewelry", "crafts", "agency", "fitness"]]);
+    expect([empty.applied, empty.templates.map((t) => t.id)]).toEqual([null, [...INDUSTRY_TEMPLATE_IDS]]);
     expect((await api.getSetup()).applied).toMatchObject({ bookingPageTitle: "Book a consultation", bookingUrl: appliedRead.bookingUrl });
     await rej(api.getSetup(), INVALID);
     const answer = await api.applyTemplate({ templateId: "jewelry", timeZone: "Europe/London" });

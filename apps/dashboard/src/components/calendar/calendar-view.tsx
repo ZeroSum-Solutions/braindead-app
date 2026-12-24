@@ -108,11 +108,18 @@ export function WeekView({ resource, weekStart, today, onOpenDay }: {
   const zone = resource.timeZone, days = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)), [weekStart]);
   const range = useMemo(() => dayRange(weekStart, 7, zone), [weekStart, zone]);
   const bookings = useBookings({ resourceId: resource.id, ...range }), slots = useSlots({ resourceId: resource.id, ...range, zone });
+  // Unknown after a failed read, also when an older answer is still around; the days then speak of bookings only.
+  const open = slots.isError ? undefined : slots.data?.slots;
   const dayStatus = (day: string, booked: number) => booked > 0 ? `${booked} booked`
-    : day < today || !slots.data ? "No bookings"
-    : slots.data.slots.some((s) => zonedDateKey(s.startsAt, zone) === day) ? "Open" : "No open times";
+    : day < today || !open ? "No bookings"
+    : open.some((s) => zonedDateKey(s.startsAt, zone) === day) ? "Open" : "No open times";
   return (
     <QueryBody query={bookings} rows={5} label="Loading week" offline>{(data) => <><IncompleteNote list={data} />
+      {days[6]! < today ? null : <div className="mb-3 empty:hidden">{slots.isError
+        ? <SlotsError error={slots.error} retry={() => slots.refetch()} lead="Open times could not load." />
+        : waitingOffline(slots) ? <OfflineNote />
+        // Only for another try: a first load needs no line that comes and goes.
+        : slots.isPending && slots.errorUpdateCount > 0 ? <LoadingRows rows={1} label="Loading open times" /> : null}</div>}
       <ol className="tray grid grid-cols-1 gap-1.5 lg:grid-cols-7 lg:gap-2" aria-busy={bookings.isFetching}>{days.map((day) => {
         const items = data.items.filter((b) => zonedDateKey(b.startsAt, zone) === day);
         const [weekday, rest] = formatDateKey(day).split(", "), status = dayStatus(day, items.length);

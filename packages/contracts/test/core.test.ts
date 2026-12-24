@@ -59,6 +59,8 @@ describe("core contracts", () => {
   });
   it("validates document intake and inbound email (IE-12)", () => {
     expect(C.SERVER_IDEMPOTENCY_PREFIXES).toContain("document-intake:");
+    // connections.md C-24, C-34: a caller who took such a key first could stop an erasure.
+    chk(C.idempotencyKeySchema, ["order-1001"], [`redacted:${ID}`, `Redacted:${ID}`]);
     okAll(C.sourceSubjectTypeSchema, ["catalog_item", "knowledge_entry"]);
     const d = "a".repeat(64), row = { includedRowIds: [ID], diffDigest: d };
     chk(C.intakeApplyRequestSchema, [row], [{ ...row, includedRowIds: [] }, { ...row, diffDigest: "nope" }, { ...row, extra: 1 }]);

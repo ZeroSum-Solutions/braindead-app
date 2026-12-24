@@ -47,13 +47,23 @@ Do this by hand on the pilot Mac, once. Nothing in this repository does it for y
 The `BrowserExecutor` protocol in `browser_runner/loop.py` is the seam. An implementation:
 
 - gets the claim and a profile directory, and calls `hooks.before_step()` before every step,
-  stopping when it answers a reason (kill, cap or deadline);
+  stopping when its answer has a `stop` reason (kill, cap, budget or deadline);
+- does one step at a time: each `before_step()` is followed by one `hooks.record_step()` before the next
+  `before_step()`. The server refuses a second one while a step is open (409), and it stops a run that
+  reports a step it never asked for. The hooks send the step's number along, so a report may be sent again;
+- sends at most one model request per `before_step()`, a retry included, and none larger than the
+  answer's `max_request_bytes` and `max_output_tokens`, because that is what the server reserved for the
+  step (BT-9). When a request cannot fit, it records a `stop` step whose usage has no tokens, so the step
+  costs nothing, and returns `Outcome("stopped", "cost_cap")`;
+- reports the usage of every request that the model answered, also when the step then fails: it records
+  a `stop` step with that usage before it returns or raises;
 - passes the claim's credentials to Browser Use only as sensitive-data placeholders bound to the
   target's origins, so the model sees placeholders, never values (BT-8);
 - refuses any request outside the target's origins and paths, and any write other than the one
   sign-in POST (BT-5), mirroring `packages/core/src/browser/policy.ts`;
 - sends each step to `hooks.record_step()` with the URL it touched (the server keeps only origin
-  and path), and each PDF to `hooks.save_artifact()`;
+  and path) and the model usage, and each PDF to `hooks.save_artifact()`. A step without usage is
+  charged its whole reservation;
 - returns `Outcome("read_done")` or `Outcome("stopped", <reason>)`. An exception becomes
   `runner_error` with no detail.
 

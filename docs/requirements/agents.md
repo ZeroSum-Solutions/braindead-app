@@ -1,6 +1,6 @@
 # M6: agents (inquiry follow-up and agent kinds)
 
-Status: contract for M6 (2026-10-20), revision 4 (2026-10-22). Code follows this file; a change to a
+Status: contract for M6 (2026-10-20), revision 7 (2026-12-24). Code follows this file; a change to a
 numbered rule needs a new revision of this file first. Revision 2 (2026-10-22 audit, B5-01,
 B5-02): G-8 adds the skip reason `superseded`, for an inquiry the customer followed with a newer
 request before its draft committed (the draft action re-checks G-7's latest-request condition
@@ -11,6 +11,12 @@ model port, real model adapters per lane, templated reminder and review kinds un
 template approval (`approvals.md` A-15), and a document intake kind. G-1..G-13 are unchanged,
 and so are `agent_followups` and the M6 tests; where a new rule replaces part of an old one
 (G-9's port, G-13's `FOLLOWUP_MODEL`), it says so and takes effect when it is built.
+Revision 5 (2026-12-24, ZSB-28): adds G-22, one model budget per company that every agent kind
+shares, above the per-kind caps of G-15, which stay. G-15's worst case covers the complete
+provider request, G-17's port measures it, and the stop reason `company_budget` joins G-16's check.
+Revision 6 (2026-12-24, ZSB-29): adds G-23..G-27: seats, durable tasks with leases, retry rules, and
+delegation between seats for booking and order replies. G-1..G-22 are unchanged. Revision 7
+(2026-12-24, ZSB-29): adds G-28, the tenant stop.
 
 Build state (checked against the code on 2026-11-22, ZSB-45; this note changes no rule):
 - Built: G-14 (kinds, per-kind settings, kills and actors; `agent_decisions`), G-15
@@ -22,7 +28,12 @@ Build state (checked against the code on 2026-11-22, ZSB-45; this note changes n
   standing approvals and the reminder and review queue actions run. The wording-suggestion
   route exists, but no hosted entry point passes a suggestion model, so it answers 404 on
   preview and production (`apps/api/README.md`).
-- Not built: G-21. `document_intake` cannot be turned on (`Conflict` `kind_not_available`).
+- Built on 2026-12-24 (ZSB-29): G-23..G-27 as a schema, actions and a seat session, with tests. No
+  hosted entry point queues or works a task yet, and the follow-up agent does not record its run as one.
+- Not built: G-21 and the receptionist (`voice-receptionist.md`). `document_intake` and
+  `voice_receptionist` cannot be turned on (`Conflict` `kind_not_available`).
+- Built: G-22 (2026-12-24), for every `agent_model_calls` caller and for browser task steps, with
+  the stop reason, the status figures, the Agents screen and the plan page (`plans.md` PL-26).
 - Hosted: the workers project sets `FOLLOWUP_AGENT`, `AGENT_MODEL_PERSONAL_DATA=cerebras` and
   `CEREBRAS_API_KEY` for both preview and production. On 2026-11-22 a scheduled preview run for
   the demo tenant drafted a reply through Cerebras `gpt-oss-120b` and recorded its model call
@@ -37,8 +48,8 @@ tables, switches and records (G-14): appointment reminders and review requests s
 owner-approved template, document intake proposals for an owner to approve (not enabled yet,
 G-21), and the voice receptionist's usage and caps (`voice-receptionist.md`).
 
-Out of scope: SMS follow-ups by the inquiry agent, a vision lane, an agent org chart or
-agent-to-agent delegation, billing model usage to the wallet. The scheduler that runs the agent
+Out of scope: SMS follow-ups by the inquiry agent, a vision lane, delegation between agents beyond
+G-27's two reply types, billing model usage to the wallet. The scheduler that runs the agent
 on a timer is G-13. Revision 4 adds four more kinds and real model adapters (G-14..G-21).
 
 ## Evidence and decisions
@@ -79,6 +90,9 @@ on a timer is G-13. Revision 4 adds four more kinds and real model adapters (G-1
   approval no longer covers sends. Written as `approvals.md` A-15; G-19 and G-20 use it.
 - Review requests need `marketing_updates` (marketing) consent, decided 2026-10-22 (supervisor
   brief). G-20.
+- Durable tasks and delegation: ADR 0004 replaces the earlier "no agent-to-agent delegation". The
+  companion delegates typed tasks, first for booking and order replies, and every outward step still
+  needs an owner's tap. G-23..G-27.
 
 ## Numbered rules
 
@@ -250,28 +264,33 @@ run guard apply to every kind, each on its own settings row.
 row (`tenant_id, id, call_key, run_id, agent_kind, subject_id, lane, model, input_tokens,
 output_tokens, cost_micros, provider_request_id, outcome, created_at`), forced RLS, with
 `UNIQUE (tenant_id, call_key)` so a replay writes nothing twice. `run_id` and `subject_id` are
-null for calls outside a run. `call_key` is `agent:<kind>:model:<runId>:<subjectId>` in a run,
-`agent:<kind>:suggestion:<idempotencyKey>` for a G-19 suggestion and
-`voice:<CallSid>:model:<n>` for the receptionist (`voice-receptionist.md` V-12). It is append-only
+null for calls outside a run. `call_key` is `agent:<kind>:model:<runId>:<subjectId>:<n>` in a run,
+`agent:<kind>:suggestion:<idempotencyKey>:<n>` for a G-19 suggestion and
+`voice:<CallSid>:model:<n>` for the receptionist (`voice-receptionist.md` V-12). `<n>` counts the
+calls already made for that subject, from 0, so a retry is a new row (G-22). A suggestion key asks
+once: a second request with it is refused (`Conflict` `suggestion_used`) before any cap is read. It is append-only
 apart from one move of `outcome` from `started` to `ok`, `error` or `invalid`.
 `cost_micros` is USD millionths from the injected price table (`modelPrices`); the server
 refuses to start when a configured lane's model has no price. `agent_runs` gains `model`,
 `input_tokens`, `output_tokens` and `cost_micros`, summed from its calls when the run closes.
 Each kind's settings hold `maxCostMicrosPerDay` (0..100000000, default 1000000):
 - before a model call, under the settings lock, the run adds the kind's cost in the 24 hours
-  before now to the call's worst case (its input plus `maxOutputTokens`, priced). Above the cap
+  before now to the call's worst case: the complete provider request (G-17 `requestBytes`, one
+  token per byte), 256 tokens for the framing the provider adds itself, and `maxOutputTokens`,
+  priced. Above the cap
   the run ends `stopped` with `stopReason` `cost_cap` and the call is not made. Otherwise it
   inserts the call's row as `started` at the worst case, so concurrent runs count it, and after
   the call records the reported usage; a call that fails or is aborted (G-17) with no reported
   usage keeps its worst case;
 - `agent_model_calls` rows are plain table writes in the caller's own transactions (no outbox
-  event). The call that first takes that 24-hour cost to 80% or more of the cap then commits the
+  event). The call that first takes that 24-hour cost to 80% or more of the cap, by its worst case
+  or by a bill above it once stored, then commits the
   direct action `agent.cost.warn` through the dispatcher, keyed
   `agent:<kind>:cost-warn:<localDate>`, whose one outbox event is `agent.cost_warning`; a
   template suggestion (G-19) that crosses the line commits it the same way. G-11's
   status read shows `costSpentMicros`, `costCapMicros` and `costWarning`.
 Templated kinds make no calls at run time; their only cost is wording suggestions (G-19). Model cost is recorded and capped, not
-charged to the wallet (Known limits).
+charged to the wallet (Known limits). The company budget of G-22 holds above every kind's cap.
 
 **G-16. Stalled runs.** The scheduler (G-13) closes a run that is still `running` when
 `started_at` is more than `AGENT_STALL_AFTER_MS` before now: `agent.run.stall {runId}`, key
@@ -281,16 +300,19 @@ decisions that committed. Config refuses a value no larger than the run's worst 
 Each decision locks the run row (G-7) and is refused with `Conflict` `run_closed` once the run
 is closed, so a late step of a stalled run writes nothing. A retry with the stalled run's key
 replays the closed run; undecided candidates go to the next run. The stop reasons `cost_cap`
-and `stalled` join the `agent_runs_stop_reason` check.
+and `stalled` join the `agent_runs_stop_reason` check, and since revision 5 `company_budget` (G-22).
 
 **G-17. The model port takes an abort signal and returns usage.** The shared port is
 `TextModel.complete({system, input, schema, maxOutputTokens}, signal)`, which returns
 `{output, usage: {inputTokens, outputTokens}, model, providerRequestId?}`. `system` is fixed
-text owned by the kind; tenant data goes only in `input`, as JSON. `FollowUpModel.draft(prompt,
-signal)` wraps it and keeps G-9's inputs and limits. The runner passes a signal that aborts at
+text owned by the kind; tenant data goes only in `input`, as JSON. `requestBytes(request)` returns
+the size of the exact body the adapter would send for that request, schema text and wrapping
+included; `complete` and `requestBytes` build it with the same code, so they cannot differ.
+`FollowUpModel.draft(prompt, signal)` wraps the port and keeps G-9's inputs and limits. The runner passes a signal that aborts at
 `FOLLOWUP_MODEL_TIMEOUT_MS` by the injected timer, and on G-3 kills: the adapter stops its HTTP
 request, and the decision is `model_error`, recorded within the timeout. `output` must pass
-`schema`, or the decision is `model_invalid`. The fakes take the signal, honour an abort, and
+`schema`, or the decision is `model_invalid`. An answer with a readable `usage` but no usable text
+returns `output` null with that usage, so the call settles at its bill. The fakes take the signal, honour an abort, and
 report fixed token counts, so tests see usage without a network.
 
 **G-18. Real model adapters per lane.** Two lanes, each with its own adapter behind G-17:
@@ -337,11 +359,12 @@ rendered from an approved template revision and never call a model at run time:
   Settings form asks owners to keep customer details out of them (a known limit of
   `business-profile.md`). Each suggestion is one model call
   under G-15: it writes an `agent_model_calls` row (the requested kind, no `run_id`, key
-  `agent:<kind>:suggestion:<idempotencyKey>`) and counts against that kind's
+  `agent:<kind>:suggestion:<idempotencyKey>:<n>`) and counts against that kind's
   `maxCostMicrosPerDay`, so a templated kind's cap is not zero once suggestions are used. At the
-  cap it is refused with `Conflict` `cost_cap` before any provider call. Apart from that row
-  and, when it crosses 80%, G-15's `agent.cost.warn` (which the server dispatches as the kind's
-  principal, not as the owner), it writes nothing.
+  cap it is refused with `Conflict` `cost_cap` before any provider call, and above the company
+  budget with `company_budget` (G-22). Apart from that row, the kind's default settings row when it
+  has none and, when it crosses 80%, G-15's `agent.cost.warn` (which the server dispatches as the
+  kind's principal, not as the owner), it writes nothing.
 
 **G-20. Review requests need marketing consent.** `review_request` sends with purpose
 `marketing` and only to a customer whose consent for the channel is `granted`. Contact consent
@@ -376,6 +399,222 @@ nothing is applied before an owner approves it. Text in a document that asks for
 admitted. Caps: `maxDocumentsPerDay` (1..500, default 50), `maxPagesPerDocument` (1..50,
 the `document-intake.md` DL-8 limit, default 20; a longer document is skipped `too_long`), and G-15's cost cap.
 
+**G-22. One model budget per company.** A company (tenant) has one budget for model calls that all
+its agents share. It holds above the per-kind caps of G-15: a call must fit both.
+- Unit and window: USD millionths (`cost_micros`), spent in the 24 hours before now. The window
+  rolls; it does not restart at midnight. Now is the injected clock, read after the locks below. The
+  sum has no upper time bound, as in G-4.
+- What counts: every `agent_model_calls` row of the tenant, whatever its kind, lane, run or outcome,
+  and the model cost of browser task steps, settled and reserved. `browser-tasks.md` BT-9 sets a
+  step's upper bound and how it reserves, in its own admission but under the same first two locks and
+  against the same total. A new caller of a model, in or out of a run, reserves in one of these two ways or it may not call:
+  `voice_receptionist` cannot be turned on (`Conflict` `kind_not_available`) until V-4, V-6 and V-12
+  reserve every call and say what the caller hears when one is refused. Image jobs (`image-port.md`
+  IM-7) are not agent model calls: each is held against the wallet before the vendor call, and they do
+  not count here.
+- The amount follows the plan standing (`plans.md` PL-27), read at every reservation, so an upgrade,
+  a downgrade, a lapse or the end of a grant decides the next call. The table is
+  `COMPANY_DAILY_BUDGET_CENTS` in `packages/contracts`:
+
+  | Standing | USD cents in 24 hours |
+  |---|---|
+  | Free (`free_tier`, also after its paid plan lapsed) | 5 |
+  | Solo | 100 |
+  | Studio | 100 |
+  | Pro | 300 |
+  | Active grant | the granted plan's amount |
+  | Comped (no plan, not free) | 300 |
+  | Read-only (PL-8) | 0 |
+
+  Each plan's amount is its PL-1 agent daily model cap, so no plan can spend more than one agent
+  kind could before this rule. A comped tenant gets Pro's amount, because it has no plan to read
+  one from and must still have a ceiling. No member sets the budget: an owner can only lower one
+  kind's cap (G-15). An operator raises a Free, Solo or Studio company with a plan grant (PL-24). 300
+  cents is the most any company gets, whatever its kinds' caps say; more needs a new revision of this
+  table. After a downgrade the spend already made still counts, so a company above its new budget
+  makes no call until enough of it leaves the window.
+- Reservation: in one transaction, the call's worst case (G-15) is added to the company's spend.
+  Above the budget no call row is written and the call is not made. Otherwise its row is inserted as
+  `started` at the worst case, so every other kind counts it at once.
+- One lock order for every reservation: the plan lock (shared, PL-27), the company budget lock (an
+  exclusive transaction advisory lock per tenant), the tenant stop's lock (shared, G-28), the kind's
+  settings row, the run row; then the clock is read. A caller that writes the settings row first
+  (G-19's suggestion) takes the first three locks before that write. Settling a call takes none of the
+  first four.
+- After the call: the reported usage replaces the worst case. A failed, aborted or timed-out call,
+  one with no usable usage, one whose worker died and one whose run was closed meanwhile keep the
+  worst case for the whole window, because the provider may still bill them. Every retry is a new
+  call with its own reservation.
+- A call never costs more than it reserved, unless the provider reports a higher bill. That call
+  settles at the whole bill, never cut to the reservation: the total then includes the excess, the
+  next reservation counts it, and the server reports an error, because a price or the size rule is
+  wrong. That holds for a call whose run was closed meanwhile too; the closed run's own totals do not
+  change. Apart from a budget that falls (a downgrade, a lapse, the end of a grant), such a bill is
+  the only way the recorded total can pass the budget.
+- Assumption: the provider enforces `maxOutputTokens`, so it neither writes nor bills more output
+  tokens than that, reasoning included. Each adapter sends it as the provider's own output limit
+  (G-18). Nothing here can stop a provider that ignores it; the bill is recorded and reported as above.
+- Refusal: when both refuse, the kind's cap decides the reason (`cost_cap`). When only the budget
+  refuses, a follow-up run ends `stopped` with `stopReason` `company_budget`, and one that starts
+  with nothing left is recorded `stopped` with the same reason. A wording suggestion is refused with
+  `Conflict` `company_budget`. A browser run stops with `company_budget`. The runs of templated
+  kinds (reminders, review requests) make no model call, so the budget never stops them.
+- Reading it: the status reads of G-11 and G-14 add `companyBudget: {spentMicros, capMicros, warning}`,
+  the same for every kind; `warning` is true from 80%. `blockedBy` can be `company_budget`, except
+  for a templated kind, which neither limit blocks. The key and the reason are new to a strict response schema, so the dashboard that reads them deploys
+  before the API that sends them (`plans.md` PL-22). The plan page shows either limit as `no_budget`
+  (PL-26).
+
+**G-23. Seats and their principals.** `SEAT_CATALOG` (`packages/contracts/src/agent-tasks.ts`) names
+the six seats of `docs/direction.md` section 3. Each entry holds the agent kinds that sit in the
+seat, every action the seat's own principal may run, and its model lane (G-18):
+
+| Seat | Kinds | Actions of its principal | Lane |
+|---|---|---|---|
+| `chief_of_staff` | none | queue, cancel | `personal_data` |
+| `assistant` | `inquiry_followup`, `document_intake` | queue, cancel, claim, expire, complete, fail, wait, settle | `personal_data` |
+| `sales` | none | none | `personal_data` |
+| `front_desk` | `appointment_reminder`, `review_request`, `voice_receptionist` | none | `personal_data` |
+| `marketer` | none | none | `no_personal_data` |
+| `bookkeeper` | none | none | `personal_data` |
+
+A kind sits in exactly one seat, on that seat's lane. The principal is
+`seatActorId(tenantId, seat) = derivedId(tenantId, "<seat>-seat", "actor")`: no member, no
+permission, and `TenantDenied` for every action its entry does not name, `approval.approve` and
+every send included. It gains nothing from the kinds in its seat: they keep their own principals
+and actions (G-1, G-14). Members, tokens and kind principals cannot run a task action. A new action
+or task type for a seat needs a revision of this file.
+
+**G-24. The task record.** `agent_tasks (tenant_id, id, seat, task_type, input, status,
+requested_by, on_behalf_of, attempts, next_attempt_at, lease_token, lease_expires_at, approval_id,
+failure_counts, last_failure, result, created_at, updated_at, finished_at)`, forced RLS, two-tenant
+test. `input` and `result` hold record IDs, counts, flags and fixed words, never a customer's text:
+`TASK_CATALOG` gives each type its own strict schema for both, and `complete` refuses any other result.
+The worker reads the records again when it works. Every change runs on the one action path as
+`agent.task.*`, so it writes one action and one event; the tenant stop (G-28) cancels in bulk inside its
+own action, whose result counts the tasks. The service role may only read the table, to
+find due work across tenants (`openTaskSteps`): it takes steps in turn from each tenant and leaves out
+claims that the global switch or a read-only plan would refuse, so one backlog never hides the rest.
+The states:
+
+| From | To | Step |
+|---|---|---|
+| (new) | `queued` | `queue`, by the seat that `TASK_CATALOG` names for the type |
+| `queued` | `claimed` | `claim`, when `next_attempt_at` has come |
+| `claimed` | `done` | `complete` |
+| `claimed` | `waiting_approval` | `wait`, naming a proposal of this seat or of a kind in it |
+| `claimed` | `queued` or `failed` | `fail` or `expire`, by G-26 |
+| `waiting_approval` | `done` or `cancelled` | `settle`: done when the approval was executed; cancelled when it was rejected, revoked, or ran out unused |
+| `queued`, `claimed` | `cancelled` | `cancel`, by the seat that queued it, or the tenant stop (G-28) |
+
+`done`, `failed` and `cancelled` are final. The trigger `agent_tasks_guard` refuses every other move,
+for every role. A waiting task closes only from the state of its approval record, never from what the
+caller says, and one approval answers one task. The trigger checks the move, not the approval: only the
+`settle` handler reads that, under a lock. An action that names an approval as its reference counts as its
+execution, so every `agent.task.*` command that names one is refused.
+
+**G-25. Claims, leases and completion.** `claim` locks the row, so of many workers one wins and the
+others get 409 `task_not_claimable`. It adds one attempt and stores a new lease token and the lease's
+end (1 second to 1 hour). `complete`, `fail` and `wait` need that token and are refused with 409
+`lease_lost` from the instant the lease ends, swept or not: a late worker never writes over the next
+one. A lease cannot be extended. Work outside the database must therefore carry its own idempotency
+key, because a task whose lease ended is worked again. `expire` names the attempt it saw and is
+refused with 409 `lease_active` before the lease ends. Each step's key is made of the task and the
+attempt, so a repeated `complete` replays its first answer and writes nothing, even after the lease
+ended; the same key with another result is `IdempotencyConflict`. While the global switch (G-3) is on, nothing
+can be claimed (409 `global_killed`); work already claimed may still close. On a read-only plan
+(`plans.md` PL-8) nothing is queued or claimed, and everything open may still close.
+
+**G-26. Failures and retries.** Each failure type is counted by itself on the task. The task fails for
+good when one type has happened `Most` times; until then it returns to `queued` and waits
+`First wait` × 2^(n-1) after the n-th failure of that type, at most 6 hours:
+
+| Type | Means | Most | First wait |
+|---|---|---|---|
+| `lease_expired` | the worker died or was too slow; only `expire` records it | 3 | none |
+| `worker_error` | an error inside our own code or database | 5 | 30 seconds |
+| `model_error` | the model did not answer, or timed out (G-17) | 5 | 1 minute |
+| `model_invalid` | the answer failed its schema | 2 | none |
+| `limit_reached` | a cap, a budget or quiet hours refused the work | 8 | 1 hour |
+| `input_gone` | the record it is about is gone or closed | 1 | |
+| `refused` | a rule or a switch forbids the work | 1 | |
+
+**G-27. Delegation between seats.** One seat may queue work for another only for a type whose
+`TASK_CATALOG` entry says so: today `booking_reply` and `order_reply`, from the chief of staff to the
+assistant (ADR 0004). The input names records of the same tenant (a contact, and at least one of an
+intake item and a booking, or a connection and an order number), and `on_behalf_of` is required and names the member who
+asked, who must be an active member. A task gives its worker no permission: a reply it drafts is a proposal under
+`approvals.md`, only an owner approves and sends it, and no agent approves, its own work or
+another's. A worker cannot delegate further.
+
+**G-28. The tenant stop.** `agent.tenant.stop` (permission `inbox.drafts`, so owners and staff) stops
+every agent of the tenant with one action: `agent_stops` holds `stopped`, a `revision`, who, when and
+why. The stop takes one advisory lock per tenant exclusive; every step that queues agent work, starts a
+run or reserves a model call (G-22), and the delivery worker's last check (`delivery.md` D-12), takes the
+same lock shared. So each piece of work is wholly before the stop or refused by it. In its own
+transaction the stop:
+- cancels every `queued` and `claimed` task; the worker that held one is refused `lease_lost`;
+- holds every agent-requested message whose delivery has no final outcome, delivered to the worker or
+  not yet, leased ones included: one row in `agent_send_holds` each. A message is agent-requested when
+  a kind or seat principal ran the action that queued it, or drafted the Inbox reply an owner approved.
+  The copy that Inbox makes when the customer's address changed holds the agent's words, so it counts too.
+
+A task that waits for an approval stays as it is; its proposal can be approved after the resume.
+
+Until an owner resumes, queueing and claiming a task, sending an agent's draft and asking for a template
+suggestion (G-19) are refused with 409 `agents_stopped`.
+Every kind reads as stopped (`tenant_killed`): a run that asks to start is recorded stopped, a run under
+way ends at its next step, and neither pays for a model call, drafts or queues anything. A run's model
+call reserved before the stop is aborted within seconds and its answer is not used. A member's own
+messages and booking notices are not agent work and still go out. A second stop keeps the first one's
+who, when and why, and sweeps again.
+
+An owner's approval of an agent's draft is refused before it is written, so the request stays open. Only
+when the stop commits in the instant between the approval and its send is the approval saved although
+the send is refused. It sends nothing by itself. After the resume the same owner approves once more, and
+only then the reply goes out. Once that approval has expired (`approvals.md` A-5), the approvals list
+refuses it and an approval in the Inbox is a new one (`inbox-home.md` I-6).
+
+Moving a request to a customer's new address (`approvals.md` A-16) sends nothing. The approvals list
+refuses the approval before it would move the request; the Inbox may still move it. The moved request is
+for the same agent's draft, so approving it is refused until the resume.
+
+A send can no longer be stopped from the instant the transaction that records its attempt commits
+(D-12); that is always before the provider is called. A stop that commits first prevents the call, also
+for a send a worker had already leased. A send past that point is held too, as `uncertain`. While its
+outcome is unknown it is only looked up, never sent again, and it ends as sent, as blocked
+`agents_stopped`, or as D-8's `outcome_unknown`. When the provider itself answers that it did not take the
+message, the message is an ordinary held one, or ends `provider_rejected`.
+
+`agent.tenant.resume` (permission `agents`, owners only) names the `revision` the owner saw (409
+`stale_revision`), so an older decision never lifts a newer stop. It releases nothing: cancelled tasks
+stay cancelled, and each held message waits for its own decision, `agent.send.release` (permission
+`approve`, owners only; 409 `agents_stopped` before the resume, `outcome_unknown` for an uncertain one,
+`booking_over` for a reminder whose appointment was cancelled or has started) or `agent.send.discard`
+(permission `inbox.drafts`; blocks it as `agents_stopped`). Both name the hold and not only the message:
+`heldAt` is the time the member's screen showed, and when the message was released and held again since,
+they are refused with 409 `hold_changed`. A released message
+passes every check of D-6 again, its approval included, and a later stop holds it again if it is not out.
+On a read-only plan stop and discard still run.
+
+Routes under `/v1/agents/stop`: `GET /` (state, and the held messages, newest first, at most 100 with
+their full count), `POST /` with an optional `note`, `POST /resume` with `expectedRevision`,
+`POST /sends/:messageId/release` and `POST /sends/:messageId/discard`, both with `heldAt`.
+
+Deploy order: the migration `20261224080000_agent_tenant_stop.sql`, the dashboard, the workers, then the
+API, and only then a button for the stop. The new worker reads the hold table before every send, so it
+needs the migration. An older dashboard rejects an Inbox reply that ended `agents_stopped`. An older
+worker does not know holds and sends a held message, so the API, which is what lets anyone stop, goes last,
+after the last run of the old workers has ended (30 seconds on Vercel; restart a worker that runs
+elsewhere). Nobody uses the stop until the last request of the old API has ended too (30 seconds after the
+deploy): such a request does not know the stop and can still queue an agent's send just after it. If someone
+did stop earlier, stop again after that, which sweeps again.
+
+To roll back, roll back the API only and keep the migration, the dashboard and the workers, which keep
+every held message held. The older API cannot resume a tenant or decide a held message, and it does not
+refuse agent work of a stopped tenant. So first list the tenants that are stopped or have open holds. Let
+their owners resume and decide, or turn off each kind with its own switch (G-3), which the older API obeys.
+
 ## Known limits (revision 1)
 
 - `POST /runs` runs inside one HTTP request and its deadline. If the deadline fires mid-run the
@@ -386,11 +625,18 @@ the `document-intake.md` DL-8 limit, default 20; a longer document is skipped `t
 - Every run that has room left after the undecided inquiries records a skip again for an
   inquiry that is still suppressed, without an address or capped.
 
-## Known limits (revision 4)
+## Known limits (revisions 4 and 5)
 
-- Model cost is recorded and capped per kind (G-15) but not charged to the tenant's wallet:
-  `delivery.md` D-11 has no model-call job kind. Whether tenants pay for model usage is an open
-  question.
+- Model cost is recorded and capped per kind (G-15) and per company (G-22) but not charged to the tenant's wallet:
+  `delivery.md` D-11 has no model-call job kind. The plan includes model usage and Zero Sum
+  pays the provider (`plans.md` PL-28).
+- The worst case assumes that a token is at least one byte of the request and that the provider's
+  own framing fits 256 tokens. A provider that breaks this shows as a bill above the reservation
+  (G-22). A wrong entry in `modelPrices` does not show: the reservation and the recorded cost use
+  the same table, so only the provider's invoice reveals it.
+- The kinds share the budget first come, first served: a busy kind can use all of it. An owner
+  keeps room for the others by lowering that kind's cap. No amount is held back per kind.
+- The 80% warning of G-22 is a figure in the status read; only G-15's warning has an event.
 - No vision lane is approved. No kind reads images, and any task that needs vision waits for a
   business-billed lane (`docs/integrations.md`, open question 2).
 - Templated kinds queue only for `confirmed` bookings, and a review request only for one marked
@@ -402,6 +648,24 @@ the `document-intake.md` DL-8 limit, default 20; a longer document is skipped `t
   then skip `template_not_approved` until an owner approves the revision again.
 - `document_intake` depends on `document-intake.md` for the document, the diff schema and its
   approval; G-21 is not built yet.
+
+## Known limits (revision 6)
+
+- Nothing works `booking_reply` or `order_reply` yet: the types, their inputs and their denials exist
+  so the companion (ADR 0004) and the reply drafting can be built against them.
+- An owner cannot see or cancel a task in the app yet, except as entries in the action log.
+- `order_reply` checks its connection, not the order: orders live in the shop, and the worker reads
+  the order when it drafts.
+- The app has no button for the tenant stop yet; it runs through the API.
+- The stop reaches the agents of this file. Outreach sequences (`outreach-sequencer.md`) and browser
+  tasks keep their own switches. Drafts an outside assistant writes through MCP still wait for an owner's
+  approval. The text back after a missed call still goes out: the voice webhook sends it and not an agent.
+- A member's own reply that repeats an agent's draft to the same contact word for word counts as the
+  agent's and is held too.
+- Held messages are released one by one, in the order the owner chooses, and a released reminder can still
+  reach the customer after the appointment has started if the delivery waits long enough.
+- `agent.task.wait` takes a proposal by who asked for it, not by what it proposes. A worker that names
+  the wrong proposal of its own seat waits for that one.
 
 ## First slice (revision 4)
 
@@ -433,5 +697,16 @@ default and killed on its own; the cost cap, the 80% warning once per local date
 recording; a stalled run closed and its late step refused `run_closed`; the lane guard at
 start; templated sends refused before the grant, covered after it, and stopped by a new
 revision (`approvals.md` A-15); a review request skipped `consent_missing` without a grant;
-two-tenant isolation over the new tables. Not yet written, with G-21: a document whose text asks
+two-tenant isolation over the new tables. Revision 6 adds `agent-tasks.test.ts`: one winner of eight
+concurrent claims; a task whose worker died is queued again and done once, with the fake model, and
+the late worker is refused; a repeated completion writes nothing; every failure type's own retries;
+a waiting task that follows its approval, a send committing as the approval runs out included;
+cancelling; every seat denied every action outside its entry; two-tenant isolation and the database
+guard. Revision 7 adds `agent-stop.test.ts`: the stop against a leased send, both orders of a stop racing
+a dispatch, an unknown outcome looked up once and never resent, no release without a fresh decision, a
+copied reply, a long hold after a failed attempt, and what is refused while stopped. Not yet written, with G-21: a document whose text asks
 for a send yielding only a diff proposal.
+Revision 5 adds: the size and price of the complete request for each adapter, the budget of every
+plan standing, and, with the shared reservation, concurrent kinds, retries, failed calls and a bill
+above the estimate against one ceiling, a downgrade between two calls, and two tenants with
+separate budgets.

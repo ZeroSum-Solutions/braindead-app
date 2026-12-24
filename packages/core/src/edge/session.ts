@@ -6,6 +6,7 @@ import { createDispatcher, type DispatchConfig, type DispatchContext } from "../
 import { getActionReceipt, listActionLog } from "../actions/log.js";
 import * as agents from "../agents/index.js";
 import * as approvals from "../approvals/index.js";
+import * as rAppr from "../approvals/reads.js";
 import { automationHandlers } from "../automation/handlers.js";
 import type { StripePlansClient } from "../billing/plan-stripe.js";
 import * as plansMod from "../billing/plans.js";
@@ -56,6 +57,7 @@ import {
 import { Unauthenticated } from "./errors.js";
 import { derivedId } from "./ids.js";
 import { createReplyMethods } from "./reply-flow.js";
+import { createSendRebind } from "./send-rebind.js";
 import type { SessionCheck } from "./session-check.js";
 import { createSiteMethods } from "./site-methods.js";
 
@@ -71,6 +73,8 @@ export interface EdgeDependencies {
   readonly connections?: {
     readonly connector: conn.ConnectorPort; readonly stateSecrets: conn.ConnectionStateSecrets;
     readonly limiter: conn.ConnectionLimiter; readonly report?: (e: conn.ConnectionsQuotaReport) => void; readonly shopify?: ShopifyPort;
+    /** connections.md C-32: `ORDER_REPLIES`, off when absent. The worker has the same switch. */
+    readonly orderReplies?: boolean;
   };
   readonly sites?: { readonly store: C.SiteObjectStore; readonly compiler: SiteCompiler; readonly syncTimeoutMs?: number };
   readonly images?: img.ImageDependencies; readonly timeLeft?: () => number; readonly outreach?: { readonly tenants: readonly string[] };
@@ -95,6 +99,7 @@ const dispatch = createDispatcher({
   ...automationHandlers, ...siteHandlers, ...agents.agentHandlers, ...templateHandlers, ...templatedKindHandlers,
   ...browserHandlers, ...businessHandlers, ...enrichmentHandlers, ...outreachHandlers, ...transcriptionHandlers,
   ...img.imageHandlers, ...documentIntakeHandlers, ...setup.setupHandlers,
+  ...agents.agentTaskHandlers, ...agents.agentStopHandlers,
   ...exportHandlers,
 });
 const permMap = (entries: ReadonlyArray<readonly [C.Permission, readonly string[]]>) =>
@@ -105,8 +110,8 @@ export const ACTION_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object
     ["calendar", ["booking.create", "booking.cancel", "booking.outcome.set", "booking.contact.link", "booking.contact.unlink"]],
     ["customers", ["crm.contact.create-or-find", "crm.deal.create", "crm.deal.move-stage", "crm.deal.set-details", "crm.stage.create",
       "crm.stage.rename", "crm.stage.reorder", "crm.stage.archive", "crm.stage.restore", "contact.enrichment.block"]],
-    ["inbox.drafts", ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send"]],
-    ["approve", ["inbox.reply.resume", "approval.approve", "approval.reject"]],
+    ["inbox.drafts", ["inbox.reply.draft", "inbox.reply.discard", "inbox.reply.send", C.ORDER_REPLY_DRAFT_ACTION]],
+    ["approve", ["inbox.reply.resume", "inbox.reply.rebind", "approval.approve", "approval.reject"]],
     ["intake", ["intake.item.link", "intake.item.reject"]],
     ["members", ["member.invite", "member.change-role", "member.remove"]],
     ["publish", ["site.create", "site.release.publish", "site.release.activate", "media.asset.upload", "media.variant.generate",
@@ -121,7 +126,7 @@ export const ACTION_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object
       C.OUTREACH_CAMPAIGN_PAUSE_ACTION, C.OUTREACH_PROSPECT_STOP_ACTION]],
     ["export", [C.EXPORT_START_ACTION]],
   ]),
-  ...agents.AGENT_MEMBER_PERMISSIONS, ...BROWSER_MEMBER_PERMISSIONS,
+  ...agents.AGENT_MEMBER_PERMISSIONS, ...BROWSER_MEMBER_PERMISSIONS, ...agents.AGENT_STOP_PERMISSIONS,
 });
 export const ALSO_REQUIRED_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object.freeze({
   "booking.contact.link": "customers", "booking.contact.unlink": "customers",
@@ -222,10 +227,9 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       return work(tx, a);
     }, o);
   const readPub = <T>(work: (tx: Transaction) => Promise<T>) => read("publish", work);
-  const readAt = <T>(p: C.Permission | null, work: (tx: Transaction, now: Date, a: mem.MemberAccess) => Promise<T>) => {
-    const now = nowDate();
-    return read(p, (tx, a) => work(tx, now, a));
-  };
+  /** Reads the clock once the transaction runs: what expired while it waited for a connection counts as expired. */
+  const readAt = <T>(p: C.Permission | null, work: (tx: Transaction, now: Date, a: mem.MemberAccess) => Promise<T>) =>
+    read(p, (tx, a) => work(tx, nowDate(), a));
   const readSnap = async <T>(p: C.Permission | null, work: (tx: Transaction) => Promise<T>): Promise<T> => {
     for (let i = 1; ; i += 1) {
       try { return await read(p, work, { isolation: "repeatable read" }); }
@@ -276,16 +280,19 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       tenantId, actorId, authz)(cmd);
     return { output: out, replayed: !minted.has(out.actionId) };
   };
-  const appliedAnswer = (templateId: string, tz: string) => read("business", async (tx): Promise<C.ApplyTemplateResponse | null> => {
-    if (!C.isIndustryTemplateId(templateId)) throw new C.NotFound("No such template");
-    if (!C.bookingTimeZoneSchema.safeParse(tz).success || !(await setup.zoneKnown(tx, tz)))
+  const appliedAnswer = (req: C.ApplyTemplateRequest) => read("business", async (tx): Promise<C.ApplyTemplateResponse | null> => {
+    if (!C.isIndustryTemplateId(req.templateId)) throw new C.NotFound("No such template");
+    if (!C.bookingTimeZoneSchema.safeParse(req.timeZone).success || !(await setup.zoneKnown(tx, req.timeZone)))
       throw new C.Refused(422, "invalid_time_zone", "Unknown time zone");
     const stored = await setup.loadSetup(tx, tenantId);
     if (!stored) return null;
-    if (stored.setup.templateId !== templateId)
+    if (stored.setup.templateId !== req.templateId)
       throw new C.Conflict("Another template is already applied", { reason: "template_already_applied" });
-    return parseInput(C.applyTemplateResponseSchema, {
-      actionId: stored.actionId, result: await setup.storedApplyResult(tx, tenantId, stored.actionId), replayed: true }, "result");
+    const { payload, result } = await setup.storedApply(tx, tenantId, stored.actionId);
+    // IT-12: only `general` binds its replay to what the owner confirmed.
+    if (req.facts && !C.sameSetupFacts(req, payload))
+      throw new C.Conflict("The business is set up with other facts", { reason: "setup_facts_differ" });
+    return parseInput(C.applyTemplateResponseSchema, { actionId: stored.actionId, result, replayed: true }, "result");
   });
   const stagedGrant = (token: unknown): cal.PendingGrant & { readonly grantId: string } => {
     const g = cal.verifyPendingGrant(mustFind(deps.calendar).stateSecrets, typeof token === "string" ? token : undefined, nowDate());
@@ -330,7 +337,11 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     envelope: (key, siteId) => { const { id: _id, ...rest } = env(key, "site", siteId); return rest; },
   });
   const decide = (a: string) => ct(a, "approval", "approvalId", "approval ID", C.decideApprovalRequestSchema, C.approvalOutputSchema);
+  /** A-11: null (every request) for a member who may approve, else only their own. */
+  const ownRequests = (a: mem.MemberAccess) => C.roleCan(a.role, "approve") ? null : actorId;
+  const sends = createSendRebind({ tenantId, run, runApproved, read });
   const agentAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.followUpStatusOutputSchema);
+  const decideSend = (a: string) => ct(a, "agent_send", "messageId", "message ID", C.decideHeldSendRequestSchema, C.heldSendOutputSchema);
   const kindAct = (a: string, reqS: SafeInputSchema<unknown>) => ck(a, reqS, C.agentKindStatusOutputSchema, true);
   return {
     principal: { tenantId, actorId } as Principal,
@@ -361,6 +372,7 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     rejectIntakeItem: wt("intake.item.reject", "intake_item", "intakeItemId", "intake item ID",
       C.rejectIntakeItemRequestSchema, intake.rejectIntakeItem),
     ...createReplyMethods({ tenantId, actorId, clock: deps.clock, run, runApproved, read }),
+    draftOrderReply: conn.createOrderReplyDraft({ deps, tenantId, read, runWith }),
     // IE-24/IE-33: email threads included only when caller asks.
     listThreads: inboxRead(C.listThreadsQuerySchema, "query",
       (tx, q, opts) => listThreads(tx, tenantId, q, opts)) as (q: unknown, opts?: InboxReadOptions) => ReturnType<typeof listThreads>,
@@ -447,28 +459,28 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     },
     getBusiness: () => read(null, (tx) => getBusinessProfile(tx, tenantId)),
     updateBusiness: ck("business.profile.update", C.updateBusinessProfileRequestSchema, C.businessProfileOutputSchema),
-    getSetup: () => {
+    getSetup: (opts: { general?: boolean } = {}) => {
       const keys = deps.bookingKeys;
       const pageUrl = keys ? (id: string) =>
         bookingPageSnippets(keys.publicBaseUrl, intake.signBookingKey(keys.secret, { tenantId, pageId: id })).bookingUrl : undefined;
-      return read(null, (tx) => setup.readSetup(tx, tenantId, pageUrl));
+      return read(null, (tx) => setup.readSetup(tx, tenantId, pageUrl, opts.general));
     },
     async applyTemplate(body: unknown): Promise<C.ApplyTemplateResponse> {
       await read("business", async () => undefined); // Owner 403 precedes input/404/422.
-      const req = parseInput(C.applyTemplateRequestSchema, body), known = await appliedAnswer(req.templateId, req.timeZone);
+      const req = parseInput(C.applyTemplateRequestSchema, body), known = await appliedAnswer(req);
       if (known) return known;
       const templateId = req.templateId as Parameters<typeof C.templateApplyKey>[0];
       const { id: _id, ...rest } = keyedEnvelope(tenantId, C.templateApplyKey(templateId), "tenant_setup", tenantId);
       try {
         const { output, replayed } = await runTracked({
-          actionType: C.TEMPLATE_APPLY_ACTION, ...rest, payload: { templateId, timeZone: req.timeZone } });
+          actionType: C.TEMPLATE_APPLY_ACTION, ...rest, payload: toJson({ ...req, templateId }) });
         return parseInput(C.applyTemplateResponseSchema, { ...output, replayed }, "result");
       } catch (err) {
         const lost = err instanceof C.BindingMismatch || err instanceof C.IdempotencyConflict
           || (err instanceof C.Conflict && (err.details.constraint === "tenant_setups_pkey"
             || (err.details.reason === "plan_limit" && err.details.resource === "bookableResources")));
         if (!lost) throw err;
-        return (await appliedAnswer(req.templateId, req.timeZone)) ?? Promise.reject(err);
+        return (await appliedAnswer(req)) ?? Promise.reject(err);
       }
     },
     setBookingPagePublished: (pageId: unknown, body: unknown, key: unknown) => pageWrite(pageId, body, key,
@@ -570,17 +582,21 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       const id = parseId(approvalId, "approval ID"), req = parseInput(C.decideApprovalRequestSchema, body);
       const { id: _id, ...rest } = env(key, "approval", id);
       // A-6/P0-2: if already approved by caller and not yet executed, retry execution without re-approving.
-      const decided = await read("approve", async (tx) => {
+      const { moved, decided } = await read("approve", async (tx) => {
         const row = await approvals.loadApproval(tx, tenantId, id);
-        if (!row || row.status !== "approved" || row.decided_by !== actorId || row.executed_action_id !== null) return null;
-        return (await qFirst<{ id: string; result: C.JsonValue }>(tx,
+        const moved = await sends.moved(tx, rest.idempotencyKey); // After the row, so a move seen there is seen here.
+        if (moved) return { moved, decided: null };
+        if (!row || row.status !== "approved" || row.decided_by !== actorId || row.executed_action_id !== null)
+          return { moved: null, decided: null };
+        return { moved: null, decided: (await qFirst<{ id: string; result: C.JsonValue }>(tx,
           `SELECT id, result FROM actions WHERE tenant_id=$1 AND action_type='approval.approve'
             AND target->>'type'='approval' AND target->>'id'=$2 AND actor_id=$3 ORDER BY created_at LIMIT 1`,
-          [tenantId, id, actorId])) ?? null;
+          [tenantId, id, actorId])) ?? null };
       });
+      if (moved) throw await sends.rebind(id, moved, rest.idempotencyKey); // A-16: the same answer again, or a conflict when it moved another.
       const out = decided ? { actionId: decided.id, result: decided.result }
         : await run({ actionType: "approval.approve", ...rest, payload: toJson({ approvalId: id, ...req }) });
-      return { approval: parseInput(C.approvalOutputSchema, out, "result"), execution: await runApproved(id) };
+      return { approval: parseInput(C.approvalOutputSchema, out, "result"), execution: await sends.run(id, rest.idempotencyKey) };
     },
     rejectApproval: decide("approval.reject"), revokeApproval: decide("approval.revoke"),
     listActions: (q: unknown) =>
@@ -591,16 +607,17 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
     }),
     listApprovals: (query: unknown) => {
       const q = parseInput(C.listApprovalsQuerySchema, query, "query");
-      return readAt(null, (tx, now, a) => approvals.listApprovals(tx, tenantId, q, now, C.roleCan(a.role, "approve") ? null : actorId));
+      return readAt(null, (tx, now, a) => rAppr.listApprovals(tx, tenantId, q, now, ownRequests(a)));
     },
+    countApprovals: () => readAt(null, (tx, now, a) => rAppr.countPendingApprovals(tx, tenantId, now, ownRequests(a))),
     getApproval: (approvalId: unknown) => {
       const id = parseId(approvalId, "approval ID");
-      return readAt(null, async (tx, now, a) => {
-        const row = await approvals.loadApproval(tx, tenantId, id);
-        if (!row || !(C.roleCan(a.role, "approve") || row.requested_by === actorId)) throw new C.NotFound();
-        return approvals.approvalRecord(row, now);
-      });
+      return readAt(null, async (tx, now, a) => mustFind(await rAppr.getApproval(tx, tenantId, id, now, ownRequests(a)), "Not found"));
     },
+    getAgentStop: () => read("inbox.drafts", (tx) => agents.agentStopStatus(tx, tenantId)),
+    stopAgents: ck(C.TENANT_STOP_ACTION, C.stopAgentsRequestSchema, C.agentStopOutputSchema),
+    resumeAgents: ck(C.TENANT_RESUME_ACTION, C.resumeAgentsRequestSchema, C.agentStopOutputSchema),
+    releaseHeldSend: decideSend(C.SEND_RELEASE_ACTION), discardHeldSend: decideSend(C.SEND_DISCARD_ACTION),
     getFollowUpStatus: () => readAt("inbox.drafts", (tx, now) => agents.followUpStatus(tx, tenantId, now)),
     updateFollowUpSettings: agentAct("agent.settings.update", C.updateFollowUpSettingsRequestSchema),
     killFollowUp: agentAct("agent.kill", C.killFollowUpRequestSchema),

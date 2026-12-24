@@ -190,7 +190,7 @@ test("Home's Try again brings back the needs-you line and the tray together", as
   await expect(next.getByRole("alert")).toBeVisible({ timeout: 10_000 });
   await page.evaluate(() => window.__zsDemo!.failBookingReads(false));
   await clickBtn(lede, "Try again");
-  await expect(lede).toContainText(/Nothing needs you right now\.|(One thing needs|(Two|Three) things need) you today\./);
+  await expect(lede).toContainText(/Nothing needs you right now\.|(One thing needs|(Two|Three|Four) things need) you today\./);
   await expectGone(btn(lede, "Try again"), next.getByRole("alert"));
   await expect(cal).not.toContainText("Couldn't check");
   await expect(cal).toContainText(/Next: |No appointments coming up/);

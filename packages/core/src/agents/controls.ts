@@ -1,21 +1,20 @@
-// M6 agent controls & candidates (agents.md G-2..G-9, G-14, G-15).
+// M6 agent controls & candidates (agents.md G-2..G-9, G-14, G-15, G-22).
 import {
   DEFAULT_FOLLOW_UP_SETTINGS, DEFAULT_MAX_COST_MICROS_PER_DAY, ValidationFailed, agentKindConfigSchemas,
   isTemplatedKind,
-  type AgentKind, type AgentKindSettings, type AgentKindStatus, type FollowUpSettings,
+  type AgentKind, type AgentKindSettings, type AgentKindStatus, type CompanyBudget, type FollowUpSettings,
   type FollowUpSkipReason, type FollowUpStatus, type FollowUpStopReason, type FollowUpSwitchReason,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { advisoryLock } from "../automation/worker-loop.js";
 import { offsetAt } from "../booking/time-zone.js";
 import { consentBlock, usableEmail } from "../delivery/policy.js";
-import { derivedId } from "../edge/ids.js";
-import { atWarningLine, costSpent, effectiveCostCap } from "./cost.js";
+import { atWarningLine, companyFigures, costSpent, effectiveCostCap } from "./cost.js";
 import { DAY_MS, HOUR_MS, countSince, iso, qOne, qRows } from "./shared.js";
+import { readTenantStopped } from "./stop.js";
 export { buildPrompt } from "./candidates.js";
+export { agentActorId } from "./principals.js";
 
-export const agentActorId = (tid: string, kind: AgentKind = "inquiry_followup") =>
-  derivedId(tid, kind === "inquiry_followup" ? "followup-agent" : `${kind}-agent`, "actor");
 export interface SettingsRow {
   agent_kind: AgentKind; config: AgentKindSettings["config"]; max_cost_micros_per_day: number; enabled: boolean;
   max_drafts_per_day: number; max_drafts_per_contact: number; contact_window_hours: number; wait_hours: number;
@@ -26,6 +25,8 @@ export interface AgentControls {
   readonly settings: FollowUpSettings; readonly revision: number; readonly updatedAt: Date | null;
   readonly killed: { readonly at: Date; readonly by: string; readonly note: string | null } | null;
   readonly config: AgentKindSettings["config"]; readonly maxCostMicrosPerDay: number;
+  /** G-28: the whole tenant is stopped, whatever this kind's own switch says. */
+  readonly stopped?: boolean;
 }
 export const SETTINGS_COLUMNS = `agent_kind, config, max_cost_micros_per_day, enabled, max_drafts_per_day,
   max_drafts_per_contact, contact_window_hours, wait_hours, lookback_days, quiet_start_minute, quiet_end_minute,
@@ -40,10 +41,15 @@ export const controlsFromRow = (r: SettingsRow | undefined, kind: AgentKind = "i
     revision: r.revision, updatedAt: r.updated_at, config: r.config, maxCostMicrosPerDay: r.max_cost_micros_per_day,
     killed: r.killed_at && r.killed_by ? { at: r.killed_at, by: r.killed_by, note: r.kill_note } : null,
   };
-export const loadControls = async (tx: Transaction, tid: string, lock: boolean, kind: AgentKind = "inquiry_followup") =>
-  controlsFromRow(await qOne<SettingsRow>(tx,
+/** Lock order: global switch -> tenant stop (shared) -> settings row. */
+export const loadControls = async (
+  tx: Transaction, tid: string, lock: boolean, kind: AgentKind = "inquiry_followup",
+): Promise<AgentControls> => {
+  const stopped = await readTenantStopped(tx, tid, lock);
+  return { ...controlsFromRow(await qOne<SettingsRow>(tx,
     `SELECT ${SETTINGS_COLUMNS} FROM agent_settings WHERE tenant_id=$1 AND agent_kind=$2${lock ? " FOR UPDATE" : ""}`,
-    [tid, kind]), kind);
+    [tid, kind]), kind), stopped };
+};
 // G-3: shared lock on drafts, exclusive on flip; missing row fails closed as killed.
 const GLOBAL_LOCK = "agent-global-switch";
 export const readGlobalKilled = async (tx: Transaction, lock: boolean) => {
@@ -64,7 +70,7 @@ export function inQuietHours(s: FollowUpSettings, now: Date): boolean {
     ? min >= s.quietStartMinute && min < s.quietEndMinute : min >= s.quietStartMinute || min < s.quietEndMinute;
 }
 export const gate = (c: AgentControls, g: boolean, now: Date): FollowUpSwitchReason | null =>
-  g ? "global_killed" : !c.settings.enabled ? "disabled" : c.killed ? "tenant_killed" : inQuietHours(c.settings, now) ? "quiet_hours" : null;
+  g ? "global_killed" : !c.settings.enabled ? "disabled" : c.killed || c.stopped ? "tenant_killed" : inQuietHours(c.settings, now) ? "quiet_hours" : null;
 export const draftsToday = (tx: Transaction, tid: string, now: Date) =>
   countSince(tx, "SELECT count(*)::text AS n FROM agent_followups WHERE tenant_id=$1 AND outcome='drafted' AND created_at > $2",
     [tid, new Date(now.getTime() - DAY_MS)]);
@@ -72,25 +78,29 @@ export const contactDrafts = (tx: Transaction, tid: string, cid: string, s: Foll
   countSince(tx, "SELECT count(*)::text AS n FROM agent_followups WHERE tenant_id=$1 AND contact_id=$2 AND outcome='drafted'" +
     " AND created_at > $3", [tid, cid, new Date(now.getTime() - s.contactWindowHours * HOUR_MS)]);
 
+type HasBudget = { readonly companyBudget: CompanyBudget };
 const readStatus = async (tx: Transaction, tid: string, kind: AgentKind, now: Date) => {
   const controls = await loadControls(tx, tid, false, kind), globalKilled = await readGlobalKilled(tx, false);
   const spent = await costSpent(tx, tid, kind, now);
   const cap = await effectiveCostCap(tx, tid, kind, controls.maxCostMicrosPerDay, now);
-  return { controls, blockedBy: gate(controls, globalKilled, now) as FollowUpStopReason | null, spent, cap, base: {
+  const companyBudget = await companyFigures(tx, tid, now);
+  const noBudget: FollowUpStopReason | null = spent >= cap ? "cost_cap"
+    : companyBudget.spentMicros >= companyBudget.capMicros ? "company_budget" : null;
+  return { controls, blockedBy: gate(controls, globalKilled, now) as FollowUpStopReason | null, noBudget, base: {
     revision: controls.revision, updatedAt: iso(controls.updatedAt), globalKilled,
     killed: controls.killed ? { at: controls.killed.at.toISOString(), by: controls.killed.by, note: controls.killed.note } : null,
-    costSpentMicros: spent, costCapMicros: cap, costWarning: atWarningLine(spent, cap),
+    costSpentMicros: spent, costCapMicros: cap, costWarning: atWarningLine(spent, cap), companyBudget,
   } };
 };
-export async function followUpStatus(tx: Transaction, tid: string, now: Date): Promise<FollowUpStatus> {
+export async function followUpStatus(tx: Transaction, tid: string, now: Date): Promise<FollowUpStatus & HasBudget> {
   const s = await readStatus(tx, tid, "inquiry_followup", now);
   const blockedBy = s.blockedBy
-    ?? ((await draftsToday(tx, tid, now)) >= s.controls.settings.maxDraftsPerDay ? "daily_cap" : s.spent >= s.cap ? "cost_cap" : null);
+    ?? ((await draftsToday(tx, tid, now)) >= s.controls.settings.maxDraftsPerDay ? "daily_cap" : s.noBudget);
   return { settings: { ...s.controls.settings }, canDraft: blockedBy === null, blockedBy, ...s.base };
 }
-export async function agentKindStatus(tx: Transaction, tid: string, kind: AgentKind, now: Date): Promise<AgentKindStatus> {
+export async function agentKindStatus(tx: Transaction, tid: string, kind: AgentKind, now: Date): Promise<AgentKindStatus & HasBudget> {
   const s = await readStatus(tx, tid, kind, now);
-  const blockedBy = s.blockedBy ?? (!isTemplatedKind(kind) && s.spent >= s.cap ? "cost_cap" : null);
+  const blockedBy = s.blockedBy ?? (isTemplatedKind(kind) ? null : s.noBudget);
   const { enabled, quietStartMinute, quietEndMinute, timeZone } = s.controls.settings;
   return { agentKind: kind, canRun: blockedBy === null, blockedBy, ...s.base, settings: {
     enabled, quietStartMinute, quietEndMinute, timeZone, maxCostMicrosPerDay: s.controls.maxCostMicrosPerDay, config: s.controls.config,
