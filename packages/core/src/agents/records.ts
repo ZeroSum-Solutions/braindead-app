@@ -1,7 +1,7 @@
 // M6 run and decision records (agents.md G-10, G-11).
-import type {
-  AgentKind, FollowUpDecision, FollowUpRun, FollowUpRunDetail, FollowUpRunPage,
-  FollowUpSkipReason, FollowUpStopReason, ListFollowUpRunsQuery,
+import {
+  TenantDenied, type AgentKind, type FollowUpDecision, type FollowUpRun, type FollowUpRunDetail, type FollowUpRunPage,
+  type FollowUpSkipReason, type FollowUpStopReason, type ListFollowUpRunsQuery,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { decodeCursor, encodeCursor, microsToTimestamp, timestampToMicros } from "../reads/cursor.js";
@@ -30,6 +30,30 @@ export const loadRun = async (tx: Transaction, tid: string, runId: string, lock 
   const r = await qOne<RunRow>(tx, `SELECT ${RUN_COLS} FROM agent_runs WHERE tenant_id=$1 AND id=$2${lock ? " FOR UPDATE" : ""}`, [tid, runId]);
   return r ? runRecord(r) : null;
 };
+/** A worker's clock may be ahead of the one that closes its run, and a tenant stop must never fail on that. */
+export async function closeRun(
+  tx: Transaction, tid: string, runId: string, kind: AgentKind, now: Date, stopReason: FollowUpStopReason | null,
+): Promise<void> {
+  const table = kind === "inquiry_followup" ? "agent_followups" : "agent_decisions";
+  const cond = kind === "inquiry_followup" ? "outcome='drafted'" : "outcome<>'skipped'";
+  await tx.query(
+    `UPDATE agent_runs r SET finished_at=greatest($3::timestamptz, r.started_at), status=$4, stop_reason=$5, considered=c.considered, drafted=c.drafted, skipped=c.skipped,
+       model=u.model, input_tokens=u.input_tokens, output_tokens=u.output_tokens, cost_micros=u.cost_micros
+       FROM (SELECT count(*)::int AS considered, (count(*) FILTER (WHERE ${cond}))::int AS drafted,
+         (count(*) FILTER (WHERE outcome='skipped'))::int AS skipped FROM ${table} WHERE tenant_id=$1 AND run_id=$2) c,
+         (SELECT min(model) AS model, coalesce(sum(input_tokens), 0)::int AS input_tokens,
+           coalesce(sum(output_tokens), 0)::int AS output_tokens, coalesce(sum(cost_micros), 0)::bigint AS cost_micros
+           FROM agent_model_calls WHERE tenant_id=$1 AND run_id=$2) u
+      WHERE r.tenant_id=$1 AND r.id=$2`, [tid, runId, now, stopReason ? "stopped" : "completed", stopReason]);
+}
+export async function closeRunIfOpen(
+  tx: Transaction, tid: string, runId: string, expectedKind: AgentKind, stopReason: FollowUpStopReason | null, now: Date,
+) {
+  const run = (await loadRun(tx, tid, runId, true))!;
+  if (run.agent !== expectedKind) throw new TenantDenied();
+  if (run.status === "running") await closeRun(tx, tid, runId, run.agent, now, stopReason);
+  return { result: (await loadRun(tx, tid, runId))! };
+}
 export const loadDecision = async (tx: Transaction, tid: string, id: string) => {
   const r = await qOne<DecisionRow>(tx, `SELECT ${DEC_COLS} FROM agent_followups WHERE tenant_id=$1 AND id=$2`, [tid, id]);
   return r ? decisionRecord(r) : null;

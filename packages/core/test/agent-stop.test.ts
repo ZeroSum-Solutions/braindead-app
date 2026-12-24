@@ -123,6 +123,14 @@ describe("what a stop reaches", () => {
     expect([model.prompts.length, await calls()]).toEqual([0, before]);
   });
 
+  it("lets a task that starts to wait for an approval take its turn before it holds the task, so it blocks no stop", async () => {
+    const [draft] = await drafts(1), claim = await seat("assistant").claim((await queueTask()).id, HOUR);
+    const { id } = await w.one<{ id: string }>("SELECT id FROM approvals WHERE tenant_id=$1 AND target_id=$2", [w.a, draft]);
+    const gate = await holdLock(w.service, LOCK, [w.a]), waiting = seat("assistant").waitForApproval(claim, id); await blocked(1);
+    const free = await w.runA("SELECT status FROM agent_tasks WHERE id=$1 FOR UPDATE NOWAIT", [claim.task.id]).catch((e: unknown) => e);
+    gate.release(); expect(free).toMatchObject({ rows: [{ status: "claimed" }] }); await match(waiting, { status: "waiting_approval" });
+  });
+
   it("lets a run that is under way draft nothing more", async () => {
     await w.dueInquiries(1); const model = createFakeFollowUpModel();
     await match(w.sch({ ...model, draft: async (...a) => { await stop(); return model.draft(...a); } }), { status: "stopped", stopReason: "tenant_killed", drafted: 0 });
@@ -261,9 +269,9 @@ describe("while stopped, and after", () => {
     await release(b!); await run(); await match(row(b!), { status: "blocked", final_reason: "destination_changed" });
   });
 
-  it("decides only the hold that was on the screen, not a newer one of the same message", async () => {
+  it("decides only the hold that was on the screen, not a newer one of the same message made in the same instant", async () => {
     const [id] = await approved(); await stop(); await resume(); const old = await seen(id!);
-    await release(id!); w.clk.add(1); await stop(); const fresh = await seen(id!); expect(fresh).not.toEqual(old);
+    await release(id!); await stop(); const fresh = await seen(id!); expect(fresh).not.toEqual(old);
     await expectErr(w.st().discardHeldSend(id!, old, uid()), "Conflict", "hold_changed");
     await resume(); await expectErr(w.o().releaseHeldSend(id!, old, uid()), "Conflict", "hold_changed");
     await run(); expect(provider.calls).toHaveLength(0); expect(await held()).toEqual([id]);

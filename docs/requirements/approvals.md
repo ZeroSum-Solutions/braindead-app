@@ -20,6 +20,8 @@ ID (A-6), so a send whose address changed comes back to the queue instead of sta
 and unsent. A-11 says when a read takes the time.
 Revision 11 (2026-12-24, ZSB-25): A-12 says which cards of the approvals queue may offer "Approve".
 Revision 12 (2026-12-24, ZSB-73): A-16, nothing more is proposed about an order reply that is no longer a draft (`connections.md` C-34).
+Revision 13 (2026-12-24, ZSB-30): A-7 refuses to run an action type that can never be approved,
+however its row was written.
 Revision 15 (2026-12-24, ZSB-38): adds A-18 to A-20, a push alert on an owner's phone when an approval waits.
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
 
@@ -123,7 +125,8 @@ note it carries, returns the stored decision action, and goes to the run (A-7). 
 same `createDispatcher` registry as direct writes, with:
 - command = the stored action type, target (with tenant) and payload, approval reference
   `{tenantId, id: approvalId}`, idempotency key `approval:<approvalId>`;
-- `authorize`: the caller is a member holding `ACTION_PERMISSIONS[actionType]`;
+- `authorize`: the caller is a member holding `ACTION_PERMISSIONS[actionType]`, and the action
+  type is one that can be approved (not `cannotBeApproved`); otherwise `TenantDenied`;
 - `resolveApproval`: reads the approval `FOR SHARE` (so it serializes with A-8) and returns
   the binding only when the record exists in the tenant, its status is `approved`, `now <
   expires_at` with `now` read from the injected clock after the lock is granted (a wait on

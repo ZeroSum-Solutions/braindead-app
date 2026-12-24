@@ -1,8 +1,8 @@
 // Seat principals and their task steps (agents.md G-23..G-27).
 import * as C from "@zs/contracts";
 import { seatActorId } from "../agents/principals.js";
+import { taskIdFor } from "../agents/tasks.js";
 import { directCommand, parseInput, toJson } from "./dispatch-util.js";
-import { derivedId } from "./ids.js";
 import { directDispatch, type Authorize, type EdgeDependencies } from "./session.js";
 
 /** G-23: a seat's principal runs only the actions its catalog entry names. */
@@ -21,7 +21,7 @@ export function createSeatSession(deps: EdgeDependencies, tenantId: string, seat
   return {
     principal: { tenantId: tid, actorId },
     queue: (key: string, type: C.AgentTaskType, input: Readonly<Record<string, string>>, onBehalfOf: string | null) =>
-      run(C.TASK_QUEUE_ACTION, `queue:${key}`, derivedId(tid, key, "agent_task"), { type, input, onBehalfOf }),
+      run(C.TASK_QUEUE_ACTION, `queue:${key}`, taskIdFor(tid, key), { type, input, onBehalfOf }),
     async claim(taskId: string, leaseMs: number): Promise<TaskClaim> {
       const leaseToken = deps.generateId();
       return { task: await run(C.TASK_CLAIM_ACTION, `claim:${leaseToken}`, taskId, { leaseToken, leaseMs }), leaseToken };

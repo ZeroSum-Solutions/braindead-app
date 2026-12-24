@@ -191,7 +191,7 @@ describe("inquiry follow-up agent (G-1..G-12)", () => {
     };
     const go = (db: typeof w.database.db, dispatch: typeof real, key: string) => runFollowUps({
       db, clock: w.clk.clock, model: fm(), config: { maxCandidatesPerRun: 2 }, dispatch, report: (e) => reports.push(e.error),
-    }, w.a, { key, requestedBy: null });
+    }, w.a, { runId: followUpRunId(w.a, key), requestedBy: null });
     await expect(go(w.database.db, flaky, rk1)).rejects.toBeInstanceOf(DatabaseUnavailable);
     expect(reports.splice(0)).toEqual([expect.any(DatabaseUnavailable)]);
     const open = await w.one<{ id: string; status: string }>(
@@ -291,7 +291,7 @@ describe("inquiry follow-up agent (G-1..G-12)", () => {
       const out = await real(cmd); if (cmd.actionType === "agent.followup.draft") seen.push({ cmd, out }); return out;
     };
     await match(runFollowUps({ db: w.database.db, clock: w.clk.clock, model: fm(), config: { maxCandidatesPerRun: 1 }, dispatch },
-      w.a, { key: `schedule:${uid()}`, requestedBy: null }), runObj("completed", null, { drafted: 1 }));
+      w.a, { runId: uid(), requestedBy: null }), runObj("completed", null, { drafted: 1 }));
     const { action_at: actionAt, ...rest } = await w.one<Record<string, Date>>(
       "SELECT x.created_at AS action_at,o.created_at AS event_at,f.created_at AS decision_at,r.created_at AS reply_at,a.requested_at"
       + " FROM actions x JOIN outbox o ON o.tenant_id=x.tenant_id AND o.action_id=x.id"

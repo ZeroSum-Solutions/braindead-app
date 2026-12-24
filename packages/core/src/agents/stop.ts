@@ -11,6 +11,7 @@ import { advisoryLock } from "../automation/worker-loop.js";
 import { parseOrFail } from "../crm/rows.js";
 import { requireMember } from "../members/access.js";
 import { agentPrincipals } from "./principals.js";
+import { closeRun, loadRun } from "./records.js";
 import { iso, qOne, qRows, resolveSettings, staleRevision } from "./shared.js";
 
 const stopLock = (tx: Transaction, tid: string, shared: boolean) => advisoryLock(tx, `agent-tenant-stop:${tid}`, shared);
@@ -112,9 +113,15 @@ export const agentStopHandlers: Readonly<Record<string, ActionHandler>> = Object
       await tx.query(`INSERT INTO agent_stops (tenant_id, revision, stopped, stopped_at, stopped_by, note) VALUES ($1,1,true,$2,$3,$4)
         ON CONFLICT (tenant_id) DO UPDATE SET revision=agent_stops.revision+1, stopped=true, stopped_at=$2, stopped_by=$3, note=$4,
           resumed_at=NULL, resumed_by=NULL WHERE NOT agent_stops.stopped`, [tid, now, binding.actorId, p.note ?? null]);
-      const cancelledTasks = (await tx.query(`UPDATE agent_tasks SET status='cancelled', lease_token=NULL, lease_expires_at=NULL,
-        finished_at=$2, updated_at=$2 WHERE tenant_id=$1 AND status IN ('queued','claimed')`, [tid, now])).rowCount ?? 0;
+      const cancelled = await qRows<{ run: string | null }>(tx, `UPDATE agent_tasks SET status='cancelled', lease_token=NULL, lease_expires_at=NULL,
+        finished_at=$2, updated_at=$2 WHERE tenant_id=$1 AND status IN ('queued','claimed') RETURNING input->>'runId' AS run`, [tid, now]);
+      // G-29: a run ends with its task, so a worker that is still on it can write nothing more, even after a quick resume.
+      for (const { run } of cancelled) {
+        const open = run && await loadRun(tx, tid, run, true);
+        if (open && open.status === "running") await closeRun(tx, tid, open.id, open.agent, now, "tenant_killed");
+      }
       // Every agent-requested message without a final outcome, delivered to the worker or not yet.
+      // `held_at` names the hold, so a new hold of the same message is always later than the one before.
       await tx.query(`INSERT INTO agent_send_holds (tenant_id, message_id, action_id, held_at)
         SELECT o.tenant_id, m.id, a.id, $2 FROM outbox o
           JOIN actions a ON a.tenant_id=o.tenant_id AND a.id=o.action_id
@@ -123,9 +130,9 @@ export const agentStopHandlers: Readonly<Record<string, ActionHandler>> = Object
           LEFT JOIN message_deliveries d ON d.tenant_id=o.tenant_id AND d.message_id=m.id
          WHERE o.tenant_id=$1 AND o.event_type=$3 AND m.id IS NOT NULL AND ((d.id IS NULL AND o.processed_at IS NULL) OR d.status IN ('pending','leased','uncertain'))
            AND (a.actor_id = ANY($4::uuid[]) OR ${agentReply("o.tenant_id", "m.id", "$4")})
-        ON CONFLICT (tenant_id, message_id) DO UPDATE SET held_at=$2, decision=NULL, decided_at=NULL, decided_by=NULL
+        ON CONFLICT (tenant_id, message_id) DO UPDATE SET held_at=greatest($2, agent_send_holds.held_at + interval '1 ms'), decision=NULL, decided_at=NULL, decided_by=NULL
           WHERE agent_send_holds.decision='released'`, [tid, now, MESSAGE_SEND_REQUESTED, agentPrincipals(tid)]);
-      return stopResult(tx, tid, cancelledTasks);
+      return stopResult(tx, tid, cancelled.length);
     },
   },
   [TENANT_RESUME_ACTION]: {

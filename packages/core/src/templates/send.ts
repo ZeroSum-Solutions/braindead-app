@@ -9,7 +9,8 @@ import {
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
 import { agentActorId, contactConsentSql, gate, loadControls, readGlobalKilled, type AgentControls } from "../agents/controls.js";
-import { closeRunIfOpen, insertAgentRun } from "../agents/handlers.js";
+import { insertAgentRun } from "../agents/handlers.js";
+import { closeRunIfOpen } from "../agents/records.js";
 import { loadRun, loadRunWithDecisions } from "../agents/records.js";
 import {
   DAY_MS, HOUR_MS, countSince, isUnique, qOne, qRows, recordSkip, requireOpenRun, resolveNewDecision, resolveRun,

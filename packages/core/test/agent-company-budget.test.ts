@@ -279,6 +279,15 @@ describe("runs, suggestions and status at the ceiling (G-22)", () => {
     await eq(w.one("SELECT cost_micros::int AS cost FROM agent_runs WHERE tenant_id=$1 AND id=$2", [w.a, run.id]), { cost: 0 });
   });
 
+  it("counts and reports a bill above the worst case even when its worker had lost the run (G-29)", async () => {
+    await w.dueInquiries(1);
+    const errors: unknown[] = [], usage = { inputTokens: 1_000, outputTokens: 2_000_000 }, bill = 1_500_350;
+    const run = await reporting(withUsage(usage, async () => { w.clk.add(HOUR); }), errors).runScheduled(w.a, uid());
+    expect(run).toMatchObject({ status: "running", considered: 0 });
+    expect([await total(), errors]).toEqual([bill, [expect.objectContaining({ billedMicros: bill })]]);
+    await eq(w.rows("SELECT outcome, cost_micros::int AS cost FROM agent_model_calls WHERE run_id=$1", [run.id]), [{ outcome: "ok", cost: bill }]);
+  });
+
   it("warns at 80% and stores every stop reason of the contract", async () => {
     const figures = async () => (await w.o().getFollowUpStatus()).companyBudget;
     await spend(w.a, BUDGET * 0.8 - 1); expect((await figures())!.warning).toBe(false);
