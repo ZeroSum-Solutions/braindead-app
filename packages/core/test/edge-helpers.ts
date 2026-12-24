@@ -3,6 +3,7 @@ import { expect, vi } from "vitest";
 import { ActionError, type ActionCommand, type AgentKind, type FollowUpSettings, type MemberRole } from "@zs/contracts";
 import { asService, type Transaction } from "@zs/db";
 import { createTestDatabase, createTwoTenantFixture, type TestDatabase } from "@zs/db/testing";
+import type { ModelBillOverrun } from "../src/agents/cost.js";
 import {
   FAKE_MODEL_PRICES, agentActorId, agentAuthorize, agentAuthorizeFor, approvalForAction, approvalsFromRecords, browserConfig,
   createBrowserRunnerService, createBrowserSession, createDeliveryWorker, createFakeBrowserRunner, createFakeFollowUpModel,
@@ -15,6 +16,9 @@ import {
 export const uid = randomUUID, HOUR = 3_600_000, DAY = 24 * HOUR, STEP_PRICE = 10, CALL_COST = 87;
 export const ATTEST = { termsAllowAutomatedAccess: true, notInsurerOrPayerPortal: true } as const;
 export const BROWSER_USAGE = { lane: "personal_data" as const, model: "fake-follow-up", inputTokens: 120, outputTokens: 60 };
+/** What one browser step may send. The small one costs exactly 100 micros and fits no real request. */
+export const STEP_LIMITS = { stepMaxRequestBytes: 32_000, stepMaxOutputTokens: 300 };
+export const SMALL_STEP = { stepMaxRequestBytes: 1, stepMaxOutputTokens: 13 };
 export const BASE_FU: FollowUpSettings = {
   enabled: true, maxDraftsPerDay: 10, maxDraftsPerContact: 1, contactWindowHours: 168,
   waitHours: 24, lookbackDays: 14, quietStartMinute: 21 * 60, quietEndMinute: 8 * 60, timeZone: "UTC",
@@ -123,12 +127,14 @@ export async function waitForLock(pool: TestDatabase["pool"], holderPid: number,
     await new Promise((r) => setTimeout(r, 10));
   }
 }
-export async function holdLock(service: Svc, sql: string, params: unknown[]) {
+export const holdLock = (service: Svc, sql: string, params: unknown[]) => holdWork(service, (tx) => tx.query(sql, params));
+/** Runs `work` in one transaction and keeps that open until `release`. */
+export async function holdWork(service: Svc, work: (tx: Transaction) => Promise<unknown>) {
   let release!: () => void, locked!: (pid: number) => void;
   const held = new Promise<void>((r) => { release = r; }), ready = new Promise<number>((r) => { locked = r; });
   const done = service(async (tx) => {
     const pid = (await tx.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
-    await tx.query(sql, params); locked(pid); await held;
+    await work(tx); locked(pid); await held;
   }).catch(() => undefined);
   return { pid: await ready, release, done };
 }
@@ -183,10 +189,11 @@ export async function openFollowUpWorld(start: string, twoPages = false) {
     directDispatch(env.deps(), t, agentActorId(t, k), k ? agentAuthorizeFor(k) : agentAuthorize);
   return { ...env, resourceId, pageId, owner, staff, ownerB, o, st, ob, inquiry, dueInquiries, configure, nextEpoch, agent, sch, agDisp };
 }
-export async function openBrowserEnv(start = "2026-10-20T12:00:00.000Z", reserve = 100, allowLoopback = true) {
+export async function openBrowserEnv(start = "2026-10-20T12:00:00.000Z", limits = STEP_LIMITS, allowLoopback = true) {
   const base = openBase(await createTestDatabase(), start), sites: FixtureSite[] = [];
+  const overruns: { tenantId: string; runId: string; error: ModelBillOverrun }[] = [];
   const config: BrowserConfig = browserConfig({
-    stepPrice: STEP_PRICE, modelPrices: FAKE_MODEL_PRICES, allowLoopback, stepModelReserveMicros: reserve,
+    stepPrice: STEP_PRICE, modelPrices: FAKE_MODEL_PRICES, allowLoopback, ...limits,
   });
   const world = async (opts: {
     credit?: number; maxRunsPerDay?: number; maxCostMicrosPerDay?: number; username?: string; password?: string;
@@ -208,7 +215,8 @@ export async function openBrowserEnv(start = "2026-10-20T12:00:00.000Z", reserve
     const secrets = opts.credentials === false ? {} : { [secretRef]: { username, password } };
     const runnerWith = (cfg: BrowserConfig) => createBrowserRunnerService({
       service: base.service, clock: base.clk.clock, generateId: uid, newToken: () => `${uid()}${uid()}`,
-      config: cfg, credentials: createStaticCredentialResolver(secrets), artifacts: store });
+      config: cfg, credentials: createStaticCredentialResolver(secrets), artifacts: store,
+      onOverrun: (e) => { overruns.push(e); } });
     const runner = runnerWith(config);
     const sessionFor = (actor: string, cfg: BrowserConfig = config) =>
       createBrowserSession(base.deps(), { tenantId, actorId: actor }, { config: cfg, artifacts: store });
@@ -232,5 +240,5 @@ export async function openBrowserEnv(start = "2026-10-20T12:00:00.000Z", reserve
         + " WHERE tenant_id=$1 AND run_id=$2 ORDER BY seq", [tenantId, id]),
     };
   };
-  return { ...base, config, closeSites: async () => { await Promise.all(sites.splice(0).map((s) => s.close())); }, world };
+  return { ...base, config, overruns, closeSites: async () => { await Promise.all(sites.splice(0).map((s) => s.close())); }, world };
 }

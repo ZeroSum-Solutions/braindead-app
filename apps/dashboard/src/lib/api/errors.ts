@@ -99,7 +99,7 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   checkout_closed: "That checkout closed. Start a new one.",
   plan_exists: "You already have a plan. Change it in Manage billing.",
   cost_cap: "This agent's daily limit for the writing service is used up or set to zero.",
-  company_budget: "Your agents together reached the company's daily limit for the writing service. Try again later.",
+  company_budget: "Your agents and website tasks together reached the company's daily limit. Try again later.",
   billing_provider: "Your plan is billed through Shopify. Manage it from your Shopify admin.",
 };
 

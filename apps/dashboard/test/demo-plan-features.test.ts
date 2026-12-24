@@ -42,6 +42,15 @@ describe("demo plan features", () => {
     expect(await states(api)).toMatchObject({ inquiry_followup: "included", [REM]: "included" });
     expect((await api.startKindRun(REM, key())).stopReason).toBeNull();
 
+    const budget = makeDemo(NOW), bs = await budget.getFollowUpStatus(), offers = async () => Object.fromEntries((await budget.getBillingPlan()).catalog.map((e) =>
+      [e.plan, e.features!.find((f) => f.kind === "inquiry_followup")?.offReason ?? null]));
+    budget.setOtherAgentSpend(1_000_000);
+    expect([await states(budget), await offers()]).toMatchObject([{ inquiry_followup: "no_budget" }, { studio: "no_budget", pro: null }]);
+    await budget.updateFollowUpSettings({ ...bs.settings, enabled: true, maxDraftsPerDay: 1, expectedRevision: bs.revision }, key());
+    budget.setOtherAgentSpend(0); await budget.startFollowUpRun(key()); budget.setOtherAgentSpend(1_000_000);
+    expect((await budget.getFollowUpStatus()).blockedBy).toBe("daily_cap");
+    expect([await states(budget), await offers()]).toMatchObject([{ inquiry_followup: "no_budget" }, { studio: "no_budget", pro: null }]);
+
     const night = makeDemo(new Date("2026-10-21T07:00:00.000Z")); // 03:00 NY
     const ns = await night.getFollowUpStatus();
     await night.updateFollowUpSettings({ ...ns.settings, enabled: true, expectedRevision: ns.revision }, key());

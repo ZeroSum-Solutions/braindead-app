@@ -4,7 +4,7 @@ export {
   abortable, createFakeFollowUpModel, createFakeTextModel, createFollowUpModel, createHangingFollowUpModel, FAKE_MODEL_ID,
   type FakeFollowUpModel, type FollowUpModel, type ModelUsage, type TextModel, type TextModelRequest, type TextModelResult,
 } from "./model.js";
-export { FAKE_MODEL_PRICES, priceUsage, worstCase, type ModelPrice, type ModelPrices } from "./cost.js";
+export { FAKE_MODEL_PRICES, ModelBillOverrun, priceUsage, worstCase, type ModelPrice, type ModelPrices } from "./cost.js";
 export {
   CEREBRAS_DEFAULT_MODEL, DEEPSEEK_DEFAULT_MODEL, createCerebrasModel, createDeepSeekModel, type FetchLike,
 } from "./adapters/chat-completions.js";
