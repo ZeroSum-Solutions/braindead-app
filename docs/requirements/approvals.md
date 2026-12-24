@@ -1,6 +1,6 @@
 # M3b: approval and source records
 
-Status: contract for M3b (2026-10-20), revision 11 (2026-12-24). Revision 2 (review round 1):
+Status: contract for M3b (2026-10-20), revision 12 (2026-12-24). Revision 2 (review round 1):
 A-2, A-6, A-7, A-14, F-5. Revision 3 (audit B1): F-4 limits `observedAt` to UTC years 0001
 through 9999, the range CRM consent (crm.md C-9) and booking instants also apply. Records and
 replays accept any stored UTC ISO instant, and a derived `fresh_until` or a clock outside the
@@ -18,7 +18,8 @@ action that drafts one among those that can never be proposed.
 Revision 10 (2026-12-24, ZSB-25): A-16's re-approve rule also covers an `approve` by approval
 ID (A-6), so a send whose address changed comes back to the queue instead of staying approved
 and unsent. A-11 says when a read takes the time.
-Revision 11 (2026-12-24, ZSB-73): A-16, nothing more is proposed about an order reply that is no longer a draft (`connections.md` C-34).
+Revision 11 (2026-12-24, ZSB-25): A-12 says which cards of the approvals queue may offer "Approve".
+Revision 12 (2026-12-24, ZSB-73): A-16, nothing more is proposed about an order reply that is no longer a draft (`connections.md` C-34).
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
 
 Scope: two tenant records the rest of M3 builds on.
@@ -31,8 +32,8 @@ Scope: two tenant records the rest of M3 builds on.
   until when it counts as fresh. Readers that act on a fact (an agent, a delivery, a sync)
   require a fresh record instead of trusting whatever row is there.
 
-Out of scope: how a screen looks (the dashboard's queue screen is a later change; the rules
-it needs are A-11, A-12 and A-17), multi-step or quorum approvals, automatic expiry jobs,
+Out of scope: how a screen looks (the dashboard's queue screen is in `apps/dashboard/README.md`;
+the rules it needs are A-11, A-12, A-16 and A-17), multi-step or quorum approvals, automatic expiry jobs,
 provider syncs (M5), standing approvals of anything but a message template revision (A-15).
 
 ## Evidence and decisions
@@ -170,6 +171,15 @@ Members holding `approve` see every approval; other members see only the ones th
 **A-12. Summary is the requester's text.** The approver UI must render the action type,
 target and payload; `summary` is a hint written by the requester and is never the only thing
 an approver sees.
+A payload of IDs and digests does not say what will happen, so a queue card offers "Approve" only for a
+type whose card shows everything that will (revision 11). This is an allow list, today only
+`inbox.reply.send` with its `send` view (A-16): the bound address and the exact words. A card of any
+other type, a new or unknown one too, shows the type, target and payload and can only be rejected; it
+links to the screen that shows the content and approves it, or says that there is none yet. Those
+screens are Customers' company details (`contact.profile.apply`), Site's images (`media.variant.approve`)
+and Agents (`catalog.intake.apply`, `template.standing.grant`). A type joins the list when its card
+shows what its own contract asks an approver to see. This rule is about the screen: the API's
+`approve` (A-6) is the same for every type.
 
 **A-13. Permission.** `approve` joins the permission list; owners hold it, staff do not.
 
@@ -281,7 +291,7 @@ message to one address, not to whatever address the contact has when the worker 
   409 `order_reply_address` and write nothing: no proposal is withdrawn and none is made. (An address that is saved at the
   same moment as an approval or a send: `connections.md` C-33.) An approval that was decided
   before the address changed stays `approved` and runs only once the address is the matched one again. Once such a reply is
-  no longer a draft, `approval.request` for any action on it answers 409 `not_draft` (revision 11), so that nobody's words about the
+  no longer a draft, `approval.request` for any action on it answers 409 `not_draft` (revision 12), so that nobody's words about the
   order are stored after its erasure (C-34).
 - Read. A-11 records of `inbox.reply.send` carry `send: {contactId, channel, destination,
   subject, body}`: the bound address from the stored payload and the reply's words, so the
@@ -438,6 +448,11 @@ owner approves revision 2; a reminder from revision 1 still in the outbox is not
 
 - An approved action whose run failed (A-6) is `approved`, not `pending`, so the queue and the
   count no longer hold it. Its decider retries it with `approve` (A-6).
+- No screen yet shows and approves an outreach campaign (`outreach.campaign.activate`), nor an action
+  that a member asks for over the API or an outside tool proposes (a contact, a deal, a booking). The
+  queue can only reject those (A-12); approving one takes the API.
+- Site and Agents approve a request of their own. An older request for the same image, price list or
+  wording stays in the queue until it is rejected or expires.
 - When a draft reply is discarded by a member who may not withdraw its approval (A-8), that
   approval stays pending until it is decided or expires. Approving it answers `not_draft` and
   sends nothing.

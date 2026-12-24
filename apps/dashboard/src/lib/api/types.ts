@@ -43,7 +43,7 @@ export type EnrichmentDecision = "approve" | "reject";
 export interface ManagedConnectOutcome { connection: "connected" | "confirm" | "pending" | "error"; reason?: string | undefined }
 export interface CancelManagedConnectResult { cancelled: boolean; revokeFailed: boolean }
 
-export const RUN_PAGE_SIZE = 20, THREAD_PAGE_SIZE = 30, ACTION_PAGE_SIZE = 30;
+export const RUN_PAGE_SIZE = 20, THREAD_PAGE_SIZE = 30, ACTION_PAGE_SIZE = 30, APPROVAL_PAGE_SIZE = 20;
 export const CONTACT_PAGE_SIZE = 50, CONTACT_IDS_PER_CALL = 100;
 
 export interface ZsApi {
@@ -149,7 +149,11 @@ export interface ZsApi {
   rejectImageVariant(i: { variantId: string; sha256: string }, o: WriteOptions): Promise<C.ImageVariant>;
   listActions(q?: { cursor?: string | undefined; limit?: number | undefined }, o?: ReadOptions): Promise<Page<C.ActionLogEntry>>;
   getAction(id: string, o?: ReadOptions): Promise<C.ActionLogEntry>;
+  /** What can still be decided, newest first (approvals.md A-11). */
+  listApprovals(q?: CursorQuery, o?: ReadOptions): Promise<Page<C.ApprovalView>>;
+  countApprovals(o?: ReadOptions): Promise<C.ApprovalSummary>;
   approveApproval(approvalId: string, o: WriteOptions): Promise<C.ApproveApprovalResponse>;
+  rejectApproval(approvalId: string, o: WriteOptions): Promise<C.ApprovalRecord>;
   listIntakeJobs(o?: ReadOptions): Promise<C.IntakeJob[]>;
   getIntakeJob(id: string, o?: ReadOptions): Promise<C.IntakeJobDetail>;
   proposeIntakeApply(id: string, i: C.IntakeApplyRequest, o: WriteOptions): Promise<{ approvalId: string }>;

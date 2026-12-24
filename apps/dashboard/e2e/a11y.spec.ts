@@ -5,7 +5,7 @@ import {
 } from "./helpers";
 
 const PAGES = [
-  ["/", "This week"], ["/inbox", "Inbox"], ["/calendar", "Calendar"], ["/customers", "Customers"],
+  ["/", "This week"], ["/approvals", "Approvals"], ["/inbox", "Inbox"], ["/calendar", "Calendar"], ["/customers", "Customers"],
   ["/customers?view=pipeline", "Customers"], ["/customers/enrichment", "Company details to review"],
   ["/site", "Site"], ["/agents", "Agents"], ["/account/settings", "Settings"], ["/account/connections", "Connections"],
   ["/account/activity", "Activity"], ["/account/activity/5d3f9b21-7c4e-4a6b-8f82-1e3d5c7b9f01", "Receipt"],
