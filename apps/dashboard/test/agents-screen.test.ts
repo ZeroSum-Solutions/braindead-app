@@ -74,6 +74,7 @@ describe("agents & connections screens, copy, forms, and actor ID", () => {
     const off = renderAgents(offStatus), quiet = renderAgents(fu({ canDraft: false, blockedBy: "quiet_hours" }));
     const longStop = fu({ killed: { ...killed, note: "x".repeat(400) }, canDraft: false, blockedBy: "tenant_killed" });
     const longHtml = renderAgents(longStop), stopped = fu({ killed, canDraft: false, blockedBy: "tenant_killed" });
+    expect(zoneName("Europe/Kiev")).toBe("Eastern European Time (Kiev)"); // Not the Moscow time of 1970.
     expect([zoneName("America/New_York"), zoneName("UTC"),
       quietHoursLabel({ quietStartMinute: 1260, quietEndMinute: 480, timeZone: "America/New_York" }),
       agentState(paused), agentState(fu(), { runnable: false }), blockedSentence(fu(), { runnable: false }),
@@ -181,7 +182,7 @@ describe("agents & connections screens, copy, forms, and actor ID", () => {
       as(fu({ killed, canDraft: false, blockedBy: "tenant_killed" })).label,
       as(fu({ killed, globalKilled: true, canDraft: false, blockedBy: "global_killed" })).label,
       bs(fu()), bs(fu({ canDraft: false, blockedBy: "quiet_hours" })),
-      quietHoursLabel({ quietStartMinute: 600, quietEndMinute: 600, timeZone: "UTC" }), [0, 59, 720, 1439].map(minuteLabel),
+      quietHoursLabel({ quietStartMinute: 600, quietEndMinute: 600, timeZone: "UTC" }), [0, 59, 720, 1439, 1440].map(minuteLabel),
       [0, 1, 87, 10_000, 10_001, 250_000, 1_000_000, 12_340_000].map(dollars), costLine(fu()),
       costLine(fu({ costSpentMicros: 800_000, costWarning: true })),
       bs(fu({ canDraft: false, blockedBy: "cost_cap", costSpentMicros: 1_000_000 })),
@@ -216,7 +217,7 @@ describe("agents & connections screens, copy, forms, and actor ID", () => {
     ]).toEqual([
       { label: "On", tone: "success" }, "On, waiting", "Off", "Stopped", "Paused by support", null,
       "It is quiet hours (9:00 PM to 8:00 AM, Eastern Time (New York)). It drafts again when they end.", "No quiet hours",
-      ["12:00 AM", "12:59 AM", "12:00 PM", "11:59 PM"], ["$0.00", "$0.01", "$0.01", "$0.01", "$0.02", "$0.25", "$1.00", "$12.34"],
+      ["12:00 AM", "12:59 AM", "12:00 PM", "11:59 PM", "12:00 AM"], ["$0.00", "$0.01", "$0.01", "$0.01", "$0.02", "$0.25", "$1.00", "$12.34"],
       { text: "Writing service cost in the last 24 hours: $0.00 of $1.00.", warning: false },
       { text: "Writing service cost in the last 24 hours: $0.80 of $1.00. That is 80% of the limit or more.", warning: true },
       "The writing service cost $1.00 in the last 24 hours, its daily limit of $1.00. It drafts again as that cost drops.",

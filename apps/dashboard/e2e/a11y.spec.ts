@@ -1,7 +1,8 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import {
-  actAs, clickBtn, dealCard, expectFetched, expectGone, expectIdle, h1, mainNav, openAccountItem, openPage, seriousAxe, sw, tid,
+  actAs, clickBtn, dealCard, expectFetched, expectGone, expectIdle, fillLabels, h1, mainNav, openAccountItem, openPage, seriousAxe, sw,
+  tid,
 } from "./helpers";
 
 const PAGES = [
@@ -106,6 +107,19 @@ test.describe("accessibility", () => {
     await clickBtn(tid(page, "template-fitness"), "See the full preview");
     await expect(h1(page, "Gym or personal trainer")).toBeVisible();
     await checkClean(page, "preview");
+    await clickBtn(page, "All templates");
+    await clickBtn(tid(page, "template-general"), "Enter your details");
+    await sw(page, "Open on Monday").click();
+    await clickBtn(page, "Check the result");
+    await expect(page.getByText("Some details need another look.")).toBeVisible();
+    await checkClean(page, "details");
+    await fillLabels(page, { "What it does": "We tune pianos.", Services: "Tuning", "Monday opens": "09:00", "Monday closes": "17:00" });
+    await clickBtn(page, "Check the result");
+    await expect(h1(page, "Check and confirm")).toBeVisible();
+    await checkClean(page, "details, confirm");
+    await clickBtn(page, "Change the details");
+    await clickBtn(page, "All templates");
+    await clickBtn(tid(page, "template-fitness"), "See the full preview");
     await clickBtn(page, "Set up with this template");
     await expect(h1(page, "This week")).toBeVisible();
     await openAccountItem(page, "Setup");

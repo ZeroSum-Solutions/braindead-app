@@ -162,7 +162,7 @@ export interface ZsApi {
   approveIntakeApply(approvalId: string, o: WriteOptions): Promise<void>;
   discardIntakeJob(id: string, o: WriteOptions): Promise<void>;
   getSetup(o?: ReadOptions): Promise<C.SetupRead>;
-  applyTemplate(i: { templateId: string; timeZone: string }): Promise<C.ApplyTemplateResponse>;
+  applyTemplate(i: C.ApplyTemplateRequest): Promise<C.ApplyTemplateResponse>;
   setBookingPagePublished(pageId: string, published: boolean, o: WriteOptions): Promise<C.BookingPagePublished>;
   updateBookingPage(pageId: string, changes: C.BookingPageChanges, o: WriteOptions): Promise<C.BookingPageUpdated>;
   getBillingPlan(o?: ReadOptions): Promise<C.BillingPlan>;

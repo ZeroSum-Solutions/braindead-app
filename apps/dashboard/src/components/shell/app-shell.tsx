@@ -28,7 +28,8 @@ export function Brand({ identity, compact = false }: { identity: Identity | null
   return (
     <Link href="/" className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-md">
       <span aria-hidden className={markCls}>{brandMark(name)}</span>
-      <span className={cn("min-w-0 truncate text-base font-bold tracking-[-0.01em] text-fg", compact && "sr-only xl:not-sr-only")}>
+      {/* `relative` keeps the hidden words inside, so a long name does not widen the page. */}
+      <span className={cn("relative min-w-0 truncate text-base font-bold tracking-[-0.01em] text-fg", compact && "max-xl:sr-only")}>
         {name}<span className="sr-only">, home</span>
       </span>
     </Link>

@@ -23,7 +23,8 @@ describe("cron alert rows, safety, redaction and routes", () => {
     const [first] = await db.rows();
     expect(first).toMatchObject({ job: "billing", failure_count: 1, last_error: "Error: Stripe read timed out",
       resolved_at: null, notified_at: null });
-    expect([Math.abs(first.opened_at.getTime() - t0) < 10_000, first.last_failed_at.getTime()]).toEqual([true, first.opened_at.getTime()]);
+    // The row reads the database clock twice, so the two times can fall in different milliseconds.
+    expect([Math.abs(first.opened_at.getTime() - t0) < 10_000, Math.abs(first.last_failed_at.getTime() - first.opened_at.getTime()) < 1_000]).toEqual([true, true]);
     await sleep(15); await a.failed("billing", new Error("second")); await a.failed("billing", new Error("third"));
     const [deduped] = await db.rows();
     expect([deduped.failure_count, deduped.last_error, deduped.opened_at.getTime(), deduped.last_failed_at.getTime() > first.opened_at])
