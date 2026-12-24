@@ -11,6 +11,8 @@ export interface TextModelResult {
 }
 export interface TextModel<L extends AgentLane = AgentLane> {
   readonly lane: L; readonly model: string;
+  /** G-17: size of the exact body `complete` sends for this request, schema text and wrapping included. */
+  requestBytes(request: TextModelRequest): number;
   complete(request: TextModelRequest, signal?: AbortSignal): Promise<TextModelResult>;
 }
 
@@ -37,12 +39,14 @@ export const FAKE_USAGE: ModelUsage = Object.freeze({ inputTokens: 120, outputTo
 export interface FollowUpModel {
   readonly lane: "personal_data"; readonly model: string;
   request(prompt: FollowUpPrompt): TextModelRequest;
+  requestBytes(request: TextModelRequest): number;
   draft(prompt: FollowUpPrompt, signal?: AbortSignal): Promise<TextModelResult>;
 }
 export function createFollowUpModel(text: TextModel<"personal_data">): FollowUpModel {
   const request = (input: FollowUpPrompt): TextModelRequest =>
     ({ system: FOLLOW_UP_SYSTEM, input, schema: followUpDraftSchema, maxOutputTokens: FOLLOW_UP_MAX_OUTPUT_TOKENS });
-  return { lane: text.lane, model: text.model, request, draft: (p, signal) => text.complete(request(p), signal) };
+  return { lane: text.lane, model: text.model, request, requestBytes: (r) => text.requestBytes(r),
+    draft: (p, signal) => text.complete(request(p), signal) };
 }
 export interface FakeFollowUpModel extends FollowUpModel { readonly prompts: FollowUpPrompt[] }
 export type FakeAnswer = { subject: string; body: string };
@@ -56,6 +60,8 @@ export const createFakeTextModel = <L extends AgentLane>(
   lane: L, answer: (req: TextModelRequest) => unknown = (r) => defaultFollowUp(r.input as FollowUpPrompt),
 ): TextModel<L> => ({
   lane, model: FAKE_MODEL_ID,
+  // A fake sends no body, so it measures what a caller hands it.
+  requestBytes: (req) => Buffer.byteLength(req.system, "utf8") + Buffer.byteLength(JSON.stringify(req.input) ?? "", "utf8"),
   complete: async (req, signal) => ({
     output: await abortable(Promise.resolve().then(() => answer(req)), signal), usage: FAKE_USAGE, model: FAKE_MODEL_ID,
   }),

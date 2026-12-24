@@ -51,15 +51,20 @@ export function createChatCompletionsModel<L extends AgentLane>(cfg: ChatComplet
   }
   if (!cfg.apiKey) throw new Error(`${cfg.vendor}: an API key is required`);
   if (!cfg.baseUrl.startsWith("https://")) throw new Error(`${cfg.vendor}: the base URL must be https`);
+  // G-17: the one place a body is built, so what is reserved is what is sent.
+  const bodyFor = (req: TextModelRequest) => {
+    const mode = cfg.jsonMode(req);
+    return JSON.stringify({
+      ...cfg.extraBody, model: cfg.model,
+      messages: [{ role: "system", content: mode.system }, { role: "user", content: JSON.stringify(req.input) }],
+      [cfg.maxTokensParameter]: req.maxOutputTokens, temperature: 0.2, stream: false, response_format: mode.responseFormat,
+    });
+  };
   return {
     lane: cfg.lane, model: cfg.model,
+    requestBytes: (req) => Buffer.byteLength(bodyFor(req), "utf8"),
     async complete(req, signal): Promise<TextModelResult> {
-      const mode = cfg.jsonMode(req);
-      const body = JSON.stringify({
-        ...cfg.extraBody, model: cfg.model,
-        messages: [{ role: "system", content: mode.system }, { role: "user", content: JSON.stringify(req.input) }],
-        [cfg.maxTokensParameter]: req.maxOutputTokens, temperature: 0.2, stream: false, response_format: mode.responseFormat,
-      });
+      const body = bodyFor(req);
       const res = await abortable(cfg.fetch(`${cfg.baseUrl}/chat/completions`, {
         method: "POST", headers: { authorization: `Bearer ${cfg.apiKey}`, "content-type": "application/json" },
         body, ...(signal ? { signal } : {}),

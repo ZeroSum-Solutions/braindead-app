@@ -52,7 +52,7 @@ export async function suggestTemplate(
   const now = () => new Date(deps.clock.now().getTime());
   priceFor(deps.prices, deps.model.model);
   const req = suggestionRequest(companyFactsForPrompt(await read((tx) => readCompanyFacts(tx, tenantId))), kind, channel);
-  const worst = worstCase(deps.prices, deps.model.model, req);
+  const worst = worstCase(deps.prices, deps.model, req);
   const warn = (at: Date) => warnCost(deps.dispatch, tenantId, kind, COST_WARN_ACTION,
     async () => (await read((tx) => loadControls(tx, tenantId, false, kind))).settings.timeZone, at,
     (error) => deps.report?.({ tenantId, error }));

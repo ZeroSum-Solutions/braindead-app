@@ -35,6 +35,10 @@ export const PLAN_CATALOG: Readonly<Record<HubPlan, PlanCatalogEntry>> = Object.
 export const FREE_PLAN_LIMITS: PlanLimits = Object.freeze(mkLimits(1, 1, 1, 1, false, false, 5, 100));
 export const EMAIL_ALLOWANCE_WINDOW_DAYS = 30;
 export const planModelCapMicros = (limits: PlanLimits) => limits.agentDailyCapCents * 10_000;
+/** What all agents of one company may spend on model calls in 24 hours, in USD cents (agents.md G-22). */
+export const COMPANY_DAILY_BUDGET_CENTS: Readonly<Record<HubPlan | "free" | "comped", number>> = Object.freeze({
+  free: 5, solo: 100, studio: 100, pro: 300, comped: 300,
+});
 
 export const PLAN_FEATURE_KINDS = ["appointment_reminder", "review_request", "inquiry_followup", "missed_call_textback"] as const;
 export const planFeatureKindSchema = z.enum(PLAN_FEATURE_KINDS);

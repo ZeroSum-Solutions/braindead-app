@@ -8,6 +8,8 @@ import {
   type FetchLike, type TextModelRequest,
 } from "../src/index.js";
 import { createChatCompletionsModel } from "../src/agents/adapters/chat-completions.js";
+import { PROVIDER_FRAMING_TOKENS } from "../src/agents/cost.js";
+import { suggestionRequest } from "../src/templates/suggest.js";
 import { rejected } from "./edge-helpers.js";
 
 type Sent = { url: string; headers: Record<string, string>; body: Record<string, unknown>; signal?: AbortSignal | undefined };
@@ -114,6 +116,57 @@ describe("Cerebras & DeepSeek adapters", () => {
   });
 });
 
+describe("worst case of the complete request (G-15, G-17)", () => {
+  const facts = { name: "Halden Rowe", description: "x", services: "x", timeZone: "UTC", hours: "x", tone: "x", policies: "x" };
+  const wide = (t: string): TextModelRequest => ({ ...req, system: `Say "hi". ${t}`, input: { note: t.repeat(400) } });
+  const requests: [string, TextModelRequest][] = [
+    ["a plain request", req], ["quotes and backslashes", wide('"\\')], ["four-byte text", wide("\u{1F33F}")],
+    ["a lone surrogate", wide("\ud800")], ["a wording suggestion", suggestionRequest(facts as never, "review_request", "email")],
+  ];
+  const adapters = [["Cerebras", createCerebrasModel], ["Cerebras without reasoning", (c: { apiKey: string; fetch: FetchLike }) =>
+    createCerebrasModel({ ...c, model: "qwen-3.8-27b" })], ["DeepSeek", createDeepSeekModel]] as const;
+
+  it.each(adapters)("%s measures the exact body it sends, schema included", async (_name, create) => {
+    for (const [label, r] of requests) {
+      let body = "";
+      const model = create({ apiKey: "k", fetch: async (_url, init) => (body = init.body, { ok: false, status: 500, json: async () => ({}) }) });
+      await rejected(model.complete(r));
+      expect([label, model.requestBytes(r)]).toEqual([label, Buffer.byteLength(body, "utf8")]);
+      expect(body).toContain("https://json-schema.org/");
+      const price = { inputMicrosPerMillionTokens: 1_000_000, outputMicrosPerMillionTokens: 1_000_000 };
+      expect(worstCase({ [model.model]: price }, model, r)).toEqual({ inputTokens: Buffer.byteLength(body, "utf8") + PROVIDER_FRAMING_TOKENS,
+        outputTokens: r.maxOutputTokens, costMicros: Buffer.byteLength(body, "utf8") + PROVIDER_FRAMING_TOKENS + r.maxOutputTokens });
+    }
+  });
+
+  it("reserves at least what every recorded answer bills", async () => {
+    for (const [name, create] of [["cerebras-ok", createCerebrasModel], ["cerebras-truncated", createCerebrasModel],
+      ["deepseek-ok", createDeepSeekModel]] as const) {
+      const model = create({ apiKey: "k", fetch: replay(name).fetch }), { usage } = await model.complete(req);
+      const worst = worstCase(VENDOR_MODEL_PRICES, model, req);
+      expect([name, worst.inputTokens >= usage.inputTokens, worst.costMicros >= priceUsage(VENDOR_MODEL_PRICES, model.model, usage)])
+        .toEqual([name, true, true]);
+    }
+  });
+
+  it("covers the framing a provider bills on top of a body where every byte is a token", async () => {
+    const { body: answer } = JSON.parse(readFileSync(fileURLToPath(
+      new URL("./fixtures/model/cerebras-ok.json", import.meta.url)), "utf8")) as { body: Record<string, unknown> };
+    const model = createCerebrasModel({ apiKey: "k", fetch: async (_url, init) => ({ ok: true, status: 200, json: async () =>
+      ({ ...answer, usage: { prompt_tokens: Buffer.byteLength(init.body, "utf8") + 200, completion_tokens: 600 } }) }) });
+    const { usage } = await model.complete(req), worst = worstCase(VENDOR_MODEL_PRICES, model, req);
+    expect(usage.inputTokens).toBe(model.requestBytes(req) + 200);
+    expect(worst.inputTokens).toBeGreaterThanOrEqual(usage.inputTokens);
+    expect(worst.costMicros).toBeGreaterThanOrEqual(priceUsage(VENDOR_MODEL_PRICES, model.model, usage));
+  });
+
+  it("the follow-up port measures the request of its own text model", () => {
+    const text = createCerebrasModel({ apiKey: "k", fetch: replay("cerebras-ok").fetch }), fu = createFollowUpModel(text);
+    const r = fu.request({ customerName: "K" } as never);
+    expect(fu.requestBytes(r)).toBe(text.requestBytes(r));
+  });
+});
+
 describe("lanes (G-18)", () => {
   it("enforces lanes, prices defaults/worst-case and aborts fakes", async () => {
     for (const k of AGENT_KINDS) expect(AGENT_KIND_LANES[k]).toBe("personal_data");
@@ -129,9 +182,11 @@ describe("lanes (G-18)", () => {
     expect(() => modelForLane("no_personal_data", { provider: "cerebras", apiKey: "k", fetch })).toThrow(ValidationFailed);
     const prices = { "fake-follow-up": { inputMicrosPerMillionTokens: 1_000_000, outputMicrosPerMillionTokens: 2_000_000 } };
     const small: TextModelRequest = { ...req, system: "abc", input: "é", maxOutputTokens: 10 };
-    expect(worstCase(prices, "fake-follow-up", small)).toEqual({ inputTokens: 71, outputTokens: 10, costMicros: 91 });
-    expect(() => worstCase({}, "fake-follow-up", small)).toThrow(ValidationFailed);
     const fake = createFakeTextModel("personal_data", () => ({ ok: true })), ac = new AbortController();
+    expect(worstCase(prices, fake, small)).toEqual({ inputTokens: 7 + PROVIDER_FRAMING_TOKENS, outputTokens: 10, costMicros: 283 });
+    expect(() => worstCase({}, fake, small)).toThrow(ValidationFailed);
+    for (const size of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, undefined as never, "7" as never])
+      expect(() => worstCase(prices, { ...fake, requestBytes: () => size }, small), String(size)).toThrow(ValidationFailed);
     expect(await fake.complete(req)).toMatchObject({ output: { ok: true }, usage: { inputTokens: 120, outputTokens: 60 } });
     ac.abort(new Error("stop"));
     await expect(fake.complete(req, ac.signal)).rejects.toThrow("stop");

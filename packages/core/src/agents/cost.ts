@@ -3,7 +3,7 @@ import { ValidationFailed, type AgentKind, type AgentLane } from "@zs/contracts"
 import type { Transaction } from "@zs/db";
 import { lockTenantPlanShared, planModelCap } from "../billing/plan-gate.js";
 import { derivedId } from "../edge/ids.js";
-import { FAKE_MODEL_ID, type ModelUsage, type TextModelRequest, type TextModelResult } from "./model.js";
+import { FAKE_MODEL_ID, type ModelUsage, type TextModel, type TextModelRequest, type TextModelResult } from "./model.js";
 import { DAY_MS, callWithTimeout, countSince, qOne, qRows, validUsage, type Timers } from "./shared.js";
 
 export interface ModelPrice { readonly inputMicrosPerMillionTokens: number; readonly outputMicrosPerMillionTokens: number }
@@ -17,10 +17,14 @@ export const priceUsage = (prices: ModelPrices, model: string, u: ModelUsage) =>
   const p = priceFor(prices, model);
   return Math.ceil((u.inputTokens * p.inputMicrosPerMillionTokens + u.outputTokens * p.outputMicrosPerMillionTokens) / 1_000_000);
 };
-export function worstCase(prices: ModelPrices, model: string, req: TextModelRequest) {
-  const bytes = Buffer.byteLength(req.system, "utf8") + Buffer.byteLength(JSON.stringify(req.input) ?? "", "utf8");
-  const u = { inputTokens: bytes + 64, outputTokens: req.maxOutputTokens };
-  return { ...u, costMicros: priceUsage(prices, model, u) };
+/** Room for the text a provider adds around the body we send: its own system message, roles and separators. */
+export const PROVIDER_FRAMING_TOKENS = 256;
+/** G-15: upper bound of one call. A token is at least one byte, so the complete body bounds the input. */
+export function worstCase(prices: ModelPrices, model: Pick<TextModel, "model" | "requestBytes">, req: TextModelRequest) {
+  const bytes = model.requestBytes(req);
+  if (!Number.isSafeInteger(bytes) || bytes < 0) throw new ValidationFailed(`The model ${model.model} gave no valid request size`);
+  const u = { inputTokens: bytes + PROVIDER_FRAMING_TOKENS, outputTokens: req.maxOutputTokens };
+  return { ...u, costMicros: priceUsage(prices, model.model, u) };
 }
 export const atWarningLine = (spent: number, cap: number) => cap > 0 && spent * 5 >= cap * 4;
 export const costSpent = (tx: Transaction, tid: string, kind: AgentKind, now: Date) => countSince(tx,
