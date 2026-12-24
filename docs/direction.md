@@ -92,7 +92,7 @@ Six seats. The owner talks to one of them (the Chief of Staff, now the companion
 
 | Seat | Job | Repo modules it uses | State today |
 |---|---|---|---|
-| **Chief of Staff** | Takes the owner's request, turns it into tasks, writes the briefing, runs the approvals queue | `packages/core/src/home`, `packages/core/src/approvals`, `packages/core/src/agents` (runs, switches, cost) | No orchestrator, no task record, no command entry. `agents.md` rules out "an agent org chart or agent-to-agent delegation" |
+| **Chief of Staff** | Takes the owner's request, turns it into tasks, writes the briefing, runs the approvals queue | `packages/core/src/home`, `packages/core/src/approvals`, `packages/core/src/agents` (runs, switches, cost) | No orchestrator, no command entry. The task record and its leases exist (`agents.md` G-23 to G-27); nothing hosted uses them yet |
 | **Assistant** | Sorts the inbox, drafts replies, proposes times, chases open loops | `packages/core/src/inbox`, `packages/core/src/intake`, `packages/core/src/booking`, `packages/core/src/calendar` | One narrow agent drafts follow-ups to unanswered website requests (`agents.md` G-1 to G-13). Inbound email: the signed webhook shipped dark in B19 (ZSB-46); triage and threading are B20, B21 |
 | **Sales and follow-up** | Moves leads through the pipeline, follows up, prepares proposals | `packages/core/src/crm`, `packages/core/src/deals`, `packages/core/src/outreach`, `packages/core/src/enrichment` | CRM and pipeline built. The outreach sequencer exists only for tenants on an allowlist with operator-connected mailboxes (`docs/requirements/outreach-sequencer.md` OS-1, OS-2) |
 | **Front desk** | Booking page, reminders, review requests, missed calls | `packages/core/src/booking`, `packages/core/src/templates`, `packages/core/src/voice`, `packages/core/src/delivery` | Booking, self-service links and templated reminders exist. Missed-call text-back has a first slice. The voice receptionist is not built |
@@ -112,7 +112,7 @@ waits for a named gate. "Park" means stop adding to it until a stage calls for i
 | Action path, idempotency, outbox (`README.md`) | Foundation | It is the trust layer. Every agent acts through it |
 | Tenancy, RLS, members (`AGENTS.md` hard rules) | Foundation | Built and tested. Missing only the public door |
 | `approvals.md` | Foundation | Approvals bind the action, the wording and, since B03 (ZSB-41), the address. There is no single queue screen yet |
-| `agents.md` | Foundation, needs a revision | Good controls. Scope is one agent kind family; the goal needs seats and tasks |
+| `agents.md` | Foundation | Good controls. Seats and durable tasks are G-23 to G-27; no hosted entry point queues or works a task yet |
 | `inbox-home.md` | Foundation | Inbox is where triage lands; Home becomes Today |
 | `business-profile.md` | Foundation, needs a revision | Holds name, description and services. Hours, tone, policies and provenance are missing |
 | `industry-templates.md` | Foundation, needs a general template | Four types only; a business outside them has no path |
@@ -142,7 +142,7 @@ waits for a named gate. "Park" means stop adding to it until a stage calls for i
    and an operator script creates each tenant (`industry-templates.md`, scope). A person
    starting a business today cannot get in. The only self-serve path is a Shopify install.
 2. **No team.** There is one drafting agent. A scheduled preview run drafted through Cerebras on
-   2026-11-22 (`agents.md`, hosted notes). The contract excludes an org chart.
+   2026-11-22 (`agents.md`, hosted notes). Seats and tasks are built (G-23 to G-27), but nothing uses them yet.
 3. **No voice and no command entry.** The dashboard has no microphone input and no place to
    type a request. The specced voice work answers callers; it does not listen to the owner.
 4. **Approvals are scattered and do not bind the address.** The API lists approvals

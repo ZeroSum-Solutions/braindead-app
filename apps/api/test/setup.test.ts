@@ -200,7 +200,10 @@ describe("industry templates & setup endpoints", () => {
     expect([await issues(base), await issues({ ...base, templateId: "agency", facts: FACTS }),
       await issues({ ...base, facts: { ...FACTS, services: [] } }), await issues({ ...base, facts: { ...FACTS, hours: short } })])
       .toEqual([["facts"], ["facts"], ["facts.services"], ["facts.hours.mon"]]);
-    expect([(await raw(staff, base)).status, (await raw(owner, { ...base, templateId: "bakery", facts: FACTS })).status]).toEqual([403, 404]);
+    // The role is checked before the facts, so staff learn nothing about them.
+    for (const body of [base, { ...base, facts: { ...FACTS, services: [] } }, { ...base, facts: { ...FACTS, hours: short } }])
+      expectErr(await raw(staff, body), 403, "Forbidden");
+    expect((await raw(owner, { ...base, templateId: "bakery", facts: FACTS })).status).toBe(404);
     const stale = expectErr(await apply(owner, "general", ZONE, { expectedRevision: 4 }), 409, "Conflict", "stale_revision");
     expect([(stale.details as { currentRevision: number }).currentRevision, await countRows(h, "actions", "tenant_id=$1", [tenantId])])
       .toEqual([1, 0]);

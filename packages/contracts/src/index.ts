@@ -25,6 +25,7 @@ export * from "./transcription.js";
 export * from "./document-intake.js";
 export * from "./delivery.js";
 export * from "./agents.js";
+export * from "./agent-tasks.js";
 export * from "./templates.js";
 export * from "./billing.js";
 export * from "./plans.js";

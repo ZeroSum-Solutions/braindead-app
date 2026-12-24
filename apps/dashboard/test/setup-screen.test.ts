@@ -76,6 +76,14 @@ describe("setup screens (IT-7, IT-8, IT-10, IT-11)", () => {
     has(sms, "1 hour before the appointment, by text message", "1 hour after the appointment, by text message");
   });
 
+  it("keeps the templates on screen when a refresh fails", () => {
+    const html = sv((c) => {
+      c.setQueryData(keys.setup, fresh);
+      c.getQueryCache().find({ queryKey: keys.setup })!.setState({ status: "error", fetchStatus: "idle", error: err() });
+    });
+    expect([html.includes('data-testid="template-jewelry"'), html.includes("Something went wrong")]).toEqual([true, false]);
+  });
+
   it("renders applied view, switch, Google status, staff view, Home line, and recommended order", () => {
     const off = sv(fillSetup(applied("jewelry")));
     has(off, "Jewelry: custom and bridal", "Book a consultation", ">Off line<", "Google Calendar is not connected yet",
