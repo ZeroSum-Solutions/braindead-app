@@ -49,7 +49,8 @@ const freshTenant = async (name = "Fresh") => {
   return { tenantId, owner: (await env.addMember(tenantId, "owner")).userId };
 };
 const insAction = async (
-  t: string, actor: string, type: string, min: number, o: { payload?: unknown; result?: unknown; approval?: string; target?: string } = {},
+  t: string, actor: string, type: string, min: number,
+  o: { payload?: unknown; result?: unknown; approval?: string | undefined; target?: string } = {},
 ) => {
   const id = uid();
   await env.exec("INSERT INTO actions (tenant_id,id,actor_id,action_type,target,payload,approval_reference,idempotency_key,result,created_at)"
@@ -61,7 +62,7 @@ const insAction = async (
 
 async function seed(t: string, owner: { userId: string; memberId: string }, staffId: string, tag: string) {
   const id = { mira: uid(), phoneOnly: uid(), pipeline: uid(), stage: uid(), deal: uid(), room: uid(), page: uid(), intake: uid(),
-    linked: uid(), website: uid(), cancelled: uid(), draft: uid(), failed: uid(), lapsed: uid(), sent: uid(), token: uid(),
+    linked: uid(), website: uid(), cancelled: uid(), draft: uid(), failed: uid(), sending: uid(), lapsed: uid(), sent: uid(), token: uid(),
     wonStage: uid(), wonDeal: uid(), bareDeal: uid(), known: uid(), knownIntake: uid(), byPhone: uid(), discarded: uid(), revoked: uid() };
   const mail = `${tag}-mira@example.test`, phone = tag === "xx" ? "+15555550101" : "+15555550202", by = owner.userId;
   await env.session(by, t).updateBusiness({ expectedRevision: 1, changes: {
@@ -112,17 +113,22 @@ async function seed(t: string, owner: { userId: string; memberId: string }, staf
       rid, id.mira, `${tag} subject`, `${tag} body`, staffId, at(-100), ...p);
   await reply(id.draft);
   await reply(id.failed, ",status,approved_by,approved_at,settled_at", ",'failed',$8,$9,$10", by, at(-90), at(-80));
+  await reply(id.sending, ",status,approved_by,approved_at", ",'approved',$8,$9", by, at(-90));
   await reply(id.discarded, ",status,discarded_by,discarded_at", ",'discarded',$8,$9", by, at(-70));
   // What a delivery holds beside its reason: signed links, a key and the provider's words.
-  const box = uid(), send = await insAction(t, by, "inbox.reply.send", -90,
-    { approval: id.sent, payload: { replyId: id.failed, note: SECRET.payload } });
-  await q("INSERT INTO outbox (tenant_id,id,action_id,event_type,payload,created_at,processed_at)"
-    + " VALUES ($1,$2,$3,'message.send_requested','{}',$4,$4)", box, send, at(-90));
-  await q("INSERT INTO message_deliveries (tenant_id,id,outbox_id,message_id,channel,contact_id,action_id,subject,body,status,"
-    + "next_attempt_at,idempotency_key,recipient_address,provider,request,last_error,final_reason,created_at,updated_at)"
-    + " VALUES ($1,$2,$3,$4,'email',$5,$6,'s',$7,'dead',$8,$9,$10,'resend',$11,$12,'provider_rejected',$8,$8)",
-  uid(), box, id.failed, id.mira, send, `https://api.example.test/manage/${SECRET.manage}`, at(-90), SECRET.key, mail,
-  JSON.stringify({ text: SECRET.unsubscribe }), SECRET.provider);
+  const deliver = async (replyId: string, approvalId: string | undefined, reason: string) => {
+    const box = uid(), send = await insAction(t, by, "inbox.reply.send", -90, { approval: approvalId, payload: { replyId, note: SECRET.payload } });
+    await q("INSERT INTO outbox (tenant_id,id,action_id,event_type,payload,created_at,processed_at)"
+      + " VALUES ($1,$2,$3,'message.send_requested','{}',$4,$4)", box, send, at(-90));
+    await q("INSERT INTO message_deliveries (tenant_id,id,outbox_id,message_id,channel,contact_id,action_id,subject,body,status,"
+      + "next_attempt_at,idempotency_key,recipient_address,provider,request,last_error,final_reason,created_at,updated_at)"
+      + " VALUES ($1,$2,$3,$4,'email',$5,$6,'s',$7,'dead',$8,$9,$10,'resend',$11,$12,$13,$8,$8)",
+    uid(), box, replyId, id.mira, send, `https://api.example.test/manage/${SECRET.manage}`, at(-90), `${SECRET.key}:${replyId}`, mail,
+    JSON.stringify({ text: SECRET.unsubscribe }), SECRET.provider, reason);
+    return send;
+  };
+  const send = await deliver(id.failed, id.sent, "provider_rejected");
+  await deliver(id.sending, undefined, "worker_error");
   const approval = (aid: string, type: string, target: string, payload: unknown, exp: number, cols = "", vals = "", ...p: unknown[]) =>
     q(`INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at${cols})`
       + ` VALUES ($1,$2,$3,'inbox_reply',$4,$5,$6,$7,$8,$9${vals})`,
@@ -218,6 +224,8 @@ describe("what an export holds (EX-1..EX-3, EX-7)", () => {
     expect(byId(files.replies, A.failed)).toEqual({ id: A.failed, contactId: A.mira, contactName: "xx Mira", channel: "email",
       subject: "xx subject", body: "xx body", status: "failed", draftedBy: staffMail, approvedBy: A.member, createdAt: iso(-100),
       approvedAt: iso(-90), discardedAt: null, settledAt: iso(-80), failureReason: "provider_rejected" });
+    // A dead delivery that may still be retried: the reply has not failed, so the file gives no reason.
+    expect(byId(files.replies, A.sending)).toMatchObject({ status: "approved", settledAt: null, failureReason: null });
     expect(byId(files.replies, A.discarded)).toMatchObject({ status: "discarded", discardedAt: iso(-70), approvedAt: null });
     expect(byId(files.approvals, A.lapsed)).toMatchObject(
       { actionType: "browser.target.save", status: "expired", sendTo: null, executedActionId: null });
@@ -449,6 +457,19 @@ describe("limits, expiry and a read-only plan (EX-6, EX-8, EX-9)", () => {
     try { await waitForLock(env.database.pool, other.pid); } finally { other.release(); await other.done; }
     expect(await mine).toMatchObject({ code: "Conflict", details: { reason: "export_limit" } });
     expect(await env.cnt("actions", "tenant_id=$1", [tenantId])).toBe(EXPORT_DAILY_LIMIT);
+  });
+
+  it("counts and dates a start from the time after its wait, not before it", async () => {
+    const { tenantId, owner } = await freshTenant(), s = xs(owner, tenantId);
+    for (let i = 0; i < EXPORT_DAILY_LIMIT; i += 1) await s.start(uid());
+    const lock = await holdLock(env.service, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [`tenant-export:${tenantId}`]);
+    try {
+      env.clk.now = START + DAY - 1;
+      const mine = s.start(uid()).then((v) => v, (e: unknown) => e);
+      try { await waitForLock(env.database.pool, lock.pid); env.clk.now = START + DAY; } finally { lock.release(); await lock.done; }
+      expect(await mine).toMatchObject({ result: { startedAt: iso(1440), expiresAt: iso(1500) } });
+      expect(await env.one("SELECT max(created_at) AS at FROM actions WHERE tenant_id=$1", [tenantId])).toEqual({ at: at(1440) });
+    } finally { env.clk.now = START; }
   });
 
   it("stops answering pages an hour after the start", async () => {

@@ -131,7 +131,7 @@ function ExportPanel({ onRefused }: { onRefused: () => void }) {
           ))}
         </dl>
         <p className="mt-4 text-sm text-muted">
-          Not in the export yet: {listed(NOT_EXPORTED)}. Passwords, keys and access tokens are never in it.
+          Not in the export yet: {listed(NOT_EXPORTED)}. The passwords, keys and access tokens of your accounts are never in it.
         </p>
       </Card>
     </div>

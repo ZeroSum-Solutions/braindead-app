@@ -1,6 +1,7 @@
 # Owner data export
 
-Status: revision 1 (2026-12-24, ZSB-30, backlog B13), built. The API is in `packages/core/src/export/`,
+Status: revision 2 (2026-12-24: EX-3 says what free text can hold, EX-8 counts from after the wait, EX-11
+is written out). Revision 1 (2026-12-24, ZSB-30, backlog B13). Built. The API is in `packages/core/src/export/`,
 `packages/contracts/src/export.ts` and `/v1/exports`; the screen and the saved file are in
 `apps/dashboard` (`src/components/account/export-view.tsx`, `src/lib/export-file.ts`). Code follows
 this file; a change to a numbered rule needs a new revision of this file first.
@@ -66,6 +67,10 @@ null; an instant is ISO 8601 in UTC with milliseconds; money is in minor units b
 - anything from `inbound_emails` (`inbound-email.md` IE-30), calendar and mailbox connections,
   automation tokens or the plan and wallet records.
 
+This is a rule about columns. Text that a person wrote (a name, note, title, subject, reply, summary,
+reason or company fact) is exported as written, because it is the business's own record. So a booking
+link or a password that someone pasted into such a text is in the file, and `about.txt` says so.
+
 Records that exist and are not in an export yet, so the screen must not call it "everything":
 website requests without a booking, received email, researched company details of a contact, sites
 and media, outreach campaigns, texts and automatic messages, voicemails and transcripts.
@@ -101,7 +106,8 @@ current ones. The `actions` file includes the export's own row.
 **EX-8. Limit.** A business can start 5 exports in any 24 hours, all owners together. The next start
 is 409 `export_limit` and writes nothing. Starts of one tenant are counted under a transaction lock
 taken last, after the membership and idempotency locks (a start takes no plan lock), so two starts
-cannot both take the fifth place. A replay does not count again.
+cannot both take the fifth place. The 24 hours, the start and the expiry use the time read after that
+wait. A replay does not count again.
 
 **EX-9. Read-only plan.** `tenant.export` is on the read-only list of `plans.md` PL-8, and the pages
 are reads, so a business whose plan has lapsed can still take its data out. No plan limit counts it.

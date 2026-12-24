@@ -75,7 +75,8 @@ describe("the saved file (EX-11)", () => {
     has(files["contacts.csv"]!, `\r\n${uid(1)},'=cmd(),zoë@example.test,+15555550101,,`);
     has(files["company-facts.csv"]!, "\r\npolicy,Refunds,\"Within 14 days\nwith a receipt\",,\r\n");
     has(files["about.txt"]!, "Business: Corner Bakery\r\n", `Export started: ${AT}`, `Export ID: ${ACTION_ID}`, "- contacts.csv: 1 row. Customers:",
-      "- deals.csv: 0 rows.", ...NOT_EXPORTED.map((x) => `- ${x}\r\n`), "125000 with USD is 1,250.00 US dollars");
+      "- deals.csv: 0 rows.", ...NOT_EXPORTED.map((x) => `- ${x}\r\n`), "125000 with USD is 1,250.00 US dollars",
+      "A password or booking link typed into one is in the file.");
   });
 
   it("reads every page of every list, and goes on from the page that failed", async () => {

@@ -111,8 +111,9 @@ function about(job: ExportJob, business: string | undefined): string {
     "- valueMinor in deals.csv is in the smallest unit of its currency: 125000 with USD is 1,250.00 US dollars.",
     "- Text that starts with =, +, - or @ has an apostrophe in front, so a spreadsheet does not run it as a formula.",
     "- A record that was being saved while the export started can be missing.",
+    "- Names, notes and replies are as people wrote them. A password or booking link typed into one is in the file.",
     "", "Not in this export",
-    ...NOT_EXPORTED.map((x) => `- ${x}`), "- passwords, keys and access tokens, which no export holds",
+    ...NOT_EXPORTED.map((x) => `- ${x}`), "- the passwords, keys and access tokens of your accounts",
     "", "These files hold personal details of your customers. Keep them somewhere safe.", "",
   ].join("\r\n");
 }
