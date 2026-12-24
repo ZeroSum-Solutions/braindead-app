@@ -125,7 +125,7 @@ Verdicts: **Keep** (build it in its stage), **Reshape** (build a safer or cheape
 
 | ID | Idea | Verdict | Today | Next |
 |---|---|---|---|---|
-| V-22 | About $49 to start and try | Reshape | Three sources disagree. Code: Solo $49, Studio $99, Pro $199, a card-required 14-day trial (`packages/contracts/src/plans.ts`, `plans.md`). ZAB: Solo $49, Pro $99, Enterprise $499, no trial, 14-day money back. The recording: "try" for about $49 | One price source (D-2). Solo has no model agents today (ZSB-69) |
+| V-22 | About $49 to start and try | Reshape | Three sources disagree. Code: Solo $49, Studio $99, Pro $199, a card-required 14-day trial (`packages/contracts/src/plans.ts`, `plans.md`). ZAB: Solo $49, Pro $99, Enterprise $499, no trial, 14-day money back. The recording: "try" for about $49 | One price source (D-2). Solo includes AI drafting (`plans.md` PL-28) |
 | V-23 | Unlock fee per phase plus a small monthly price | Defer | Hub plans only | ZSB-78, after the first cohort shows which milestones carry value |
 | V-24 | Revenue share by phase (examples 8, 6, 4, 2 percent) | Defer | No read of the owner's own sales | ZSB-78: counsel and finance. One definition of revenue, refunds, chargebacks, offline sales, audit rights and exit. The example phase ranges overlap |
 | V-25 | Detect several accounts per person under contract | Drop phone-based enforcement; keep abuse controls | Sign-in rate limits, free-tier allowances (PL-27) | Phone numbers are shared and recycled, and one owner may run several real businesses. Cap free usage, allow one owner across tenants, review and appeal (ZSB-78) |
@@ -162,8 +162,9 @@ Kept as written before the grill. All nine were resolved in the ZSB-81 grill on 
 1. **First cohort.** Recording: e-commerce and SaaS. `direction.md`: neutral base, parks Shopify
    and catalog work. ZAB: solo online sellers. D-1.
 2. **The Stage 0 gate cannot pass as written.** It asks a fresh sign-up to approve an
-   agent-drafted reply, but Free and Solo have `modelAgents: false` and the plan gate refuses it
-   (`packages/core/src/billing/plan-gate.ts`). ZSB-69 (B26).
+   agent-drafted reply, but Free and Solo had `modelAgents: false` and the plan gate refused it
+   (`packages/core/src/billing/plan-gate.ts`). ZSB-69 (B26). Resolved in the contract by D-2:
+   Solo and the tester grant draft, Free does not (`plans.md` PL-28).
 3. **Setup timing.** `direction.md` puts the setup interview in stage 2. The recording makes it
    the front door, and ZAB-58 wants a guided flow by 2027-01-14. ZSB owns the records and the
    actions either way; the handoff is ZSB-71. D-3.

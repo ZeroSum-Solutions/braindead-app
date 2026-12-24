@@ -389,8 +389,8 @@ the `document-intake.md` DL-8 limit, default 20; a longer document is skipped `t
 ## Known limits (revision 4)
 
 - Model cost is recorded and capped per kind (G-15) but not charged to the tenant's wallet:
-  `delivery.md` D-11 has no model-call job kind. Whether tenants pay for model usage is an open
-  question.
+  `delivery.md` D-11 has no model-call job kind. The plan includes model usage and Zero Sum pays the
+  provider (`plans.md` PL-28).
 - No vision lane is approved. No kind reads images, and any task that needs vision waits for a
   business-billed lane (`docs/integrations.md`, open question 2).
 - Templated kinds queue only for `confirmed` bookings, and a review request only for one marked

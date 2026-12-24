@@ -1,6 +1,6 @@
 # Hub plans: paid subscriptions through Stripe Billing and Shopify App Pricing
 
-Status: draft contract, revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
+Status: draft contract, revision 12 (2026-12-24, ZSB-69: Solo holds AI drafting; PL-28, who may get an AI draft after a sign-up, how many, who pays and when it ends; PL-29, tester codes, which PL-21 and PL-23 now name). Revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
 (2026-11-11: PL-21..PL-24, a plan an operator grants to one tenant, which wins over
 the provider subscription). Revision 4 (2026-11-10: PL-8 also lets a customer cancel their own booking, `booking.self_cancel`,
 booking-self-service.md BS-12). Revision 3 (2026-11-07: PL-15..PL-20, Shopify merchants pay through
@@ -10,7 +10,8 @@ GPT-6.1 Sol review of the first draft (mixed intervals, event order, stale check
 replacements, worker serialization). Code
 follows this file; a change to a numbered rule needs a new revision of this file first. Extends `stripe.md` (revision 5): the same Stripe
 account, webhook endpoint, event inbox (`stripe_events`) and billing worker carry plan events.
-Prices come from `zs-agency-site/design/PRICING.md` (final, 2026-11-07), section 1B and section 5.
+Prices came from `zs-agency-site/design/PRICING.md` (2026-11-07), section 1B and section 5; since ZSB-81 (D-2) the catalog in
+`packages/contracts/src/plans.ts` is the one price source.
 
 Scope: an owner picks a Hub plan (Solo, Studio or Pro, monthly or yearly), with extra managed
 connections as an add-on, and pays through Stripe Checkout in subscription mode. Stripe's signed
@@ -34,7 +35,8 @@ billing, and requiring a plan of a tenant that never had one (Known limits).
 - Trial: **14 days, card required, once per tenant** (PRICING.md section 1B: "14-day free trial
   with a card on file"). Checkout always collects a card, so a trial converts on its own.
 - Grace: **7 days** after the first failed renewal payment the plan stays on; then the tenant is
-  read-only until a payment succeeds or a new subscription starts.
+  read-only until a payment succeeds or a new subscription starts. A tenant that signed itself up goes back to the free
+  allowances instead (PL-27).
 - Provider behaviour (studied from Stripe's public API docs, in our own words): a Checkout Session
   with `mode=subscription` takes catalog prices as line items (`line_items[n][price]`, quantity),
   an optional existing `customer`, `subscription_data[metadata]` (copied onto the subscription),
@@ -65,7 +67,7 @@ billing, and requiring a plan of a tenant that never had one (Known limits).
   because a free creator publishes its link page with a `sites:publish` token (PL-25, hosting step 5: one link-page
   site and one token per tenant); that is the one row above Solo's 0, and a tenant that moves to Solo keeps the token
   it holds (only a new one is refused). Model-assisted agents are
-  off as on Solo, and the 5-cent cap applies to each agent kind on its own: the template suggestions (the only model
+  off (ADR 0005; Solo has them since revision 12, PL-28), and the 5-cent cap applies to each agent kind on its own: the template suggestions (the only model
   calls left, for the reminder and the review-request kinds) are bounded at about 10 cents a day, about $3 a month per
   tenant. 100 emails bound abuse of our sending domain while covering a small practice's booking mail. The numbers
   are `FREE_PLAN_LIMITS` in `packages/contracts` and change with a later revision.
@@ -83,7 +85,7 @@ API, the worker and the dashboard). Amounts are USD cents.
 | Bookable resources | 1 | 3 | 10 |
 | Managed connections (connections.md; Google Calendar and, since revision 9, the native Shopify link not counted) | 1 | 3 | 10 |
 | MCP and automation tokens (hub-access.md; unrevoked, unexpired) | 0 | 2 | 10 |
-| Model-assisted agents with approvals | no | yes | yes |
+| Model-assisted agents with approvals (PL-28) | yes | yes | yes |
 | Voice receptionist and missed-call text-back | no | no | yes |
 | Agent daily model cap, cents | 100 | 100 | 300 |
 | Emails a month | 1,000 | 4,000 | 15,000 |
@@ -494,7 +496,7 @@ Why: plan limits come only from a provider subscription (PL-3, PL-10). An operat
 tenant that once held one a different entitlement: the operator's own tenant holds a Shopify test
 subscription (`solo`, `trialing`), so it has no automation tokens (PL-1). The agency also includes a
 Hub plan in a client retainer, with no Stripe or Shopify subscription behind it. A **grant** is a plan
-the operator gives one tenant by hand. It wins over the provider subscription while it lasts.
+the operator gives one tenant by hand, or that a tester code gives it (PL-29). It wins over the provider subscription while it lasts.
 
 **PL-21. The grant and the limits.** `tenant_plans` carries the grant in five columns: `granted_plan`
 (`solo`, `studio` or `pro`), `granted_until` (null = no end), `grant_note` (1 to 200 characters,
@@ -511,7 +513,8 @@ read of the plan record:
 - one exception: the Shopify embedded plan screen (C-29) shows the provider subscription only. A granted
   tenant with no Shopify subscription still reads "No plan yet" there; its limits follow the grant.
 When the grant has ended or was removed, the tenant is exactly what PL-3, PL-8 and PL-10 derive from its
-provider rows, with no grant: its subscription's limits, or comped when it has no plan. The code reads
+provider rows, with no grant: its subscription's limits, the free allowances when it signed itself up (PL-27), or comped
+when it has neither. The code reads
 the clock at each use, so no job has to clear an ended grant. The other plan columns may hold any state, status `none` included.
 
 **PL-22. Reading it.** `GET /v1/billing/plan` (PL-7) adds `grant` while a grant is active, and leaves the key out
@@ -523,7 +526,8 @@ parse tolerates its absence. The API must not send it before the dashboard reads
 strict), so the dashboard deploys first. The dashboard plan page shows "Included plan: <name>" and the end
 date when there is one, with no checkout prompts and no billing notice, while `grant` is present.
 
-**PL-23. Who writes it.** Only the service role, through the PL-24 script. The runtime role (`authenticated`,
+**PL-23. Who writes it.** Only the service role, through the PL-24 script, and the one database function that redeems a
+tester code (PL-29, not built yet). The runtime role (`authenticated`,
 `zs_runtime`) reads its own tenant's row (PL-12) and never writes any column of `tenant_plans`, the grant
 columns included; another tenant cannot read or change it. The billing workers (PL-10, PL-18) and
 `setFoundingInvite` (PL-11) name their own columns in every statement and never write, clear or
@@ -605,7 +609,8 @@ the free one is the hosting decision's. They are tunable by a later revision. Th
   plans, registration fee paid; proof outside the repository); what stays manual is the private
   plan access of the two founding plans, granted per store (PL-16).
 - Shopify tenants cannot buy the extra-connection add-on (PL-16) or wallet usage (PL-15).
-- A linked Shopify tenant that never chooses a plan is comped, as any tenant without a plan.
+- A linked Shopify tenant that never chooses a plan has the free allowances when the merchant made the hub (PL-27), and is
+  comped when an operator made it.
 - A Shopify freeze is not told apart from a cancellation: both read as no contract (PL-18), so a
   frozen store's hub turns read-only until Shopify unfreezes it.
 - `pendingUpdate` (a plan change at the next cycle) is not stored; the record changes when the
@@ -715,8 +720,8 @@ list of what is live:
 ## Known limits (revision 7)
 
 - The voice receptionist (voice-receptionist.md, a draft) has no runner and is not named on the plan page.
-- The runtime does not enforce the `voice` limit. Revision 9 (PL-27) enforces `modelAgents`: a Solo or free tenant
-  can no longer switch follow-ups on, and the scheduler skips one that had them on before. The page follows the plan's advertised tier: the AI line is left out for a plan
+- The runtime does not enforce the `voice` limit. Revision 9 (PL-27) enforces `modelAgents`: a free tenant (until revision 12
+  a Solo one too) can no longer switch follow-ups on, and the scheduler skips one that had them on before. The page follows the plan's advertised tier: the AI line is left out for a plan
   without `modelAgents`, which never claims a feature that is off, and at worst omits a line that runs. Enforcing
   those limits is a product decision and not part of this rule.
 - A heartbeat says a runner finished a clean run recently, not that it is healthy for every tenant. A runner that
@@ -783,14 +788,15 @@ The native Shopify link (connections.md C-21) is the hub's own store, not a mana
 `connection.connect` count leaves out `tier = 'native'` for every plan, so a merchant's one free connection is free
 for a mailbox. The rules below apply to **every tenant with limits** (free, provider plan or grant),
 by the PL-1 row of the plan in force; a comped tenant has no limits and passes them all.
-- **Model-assisted agents.** When the plan does not hold `modelAgents` (Solo and free), the plan gate refuses
+- **Model-assisted agents.** When the plan does not hold `modelAgents` (since revision 12 only Free, PL-28), the plan gate refuses
   `agent.run.start`, `agent.followup.draft`, `agent.settings.update` with `enabled: true` and
   `agent.kind.settings.update` with `enabled: true` for a model-assisted kind (today `inquiry_followup`), and the
   resumes that restart one (`agent.resume`, `agent.kind.resume` for a model-assisted kind), with 409 `plan_limit`, `resource: "modelAgents"`, `limit: 0`,
   `used: 0`. These actions take the plan lock in shared mode before the gate reads the plan, so a plan change that is
   under way finishes first and its plan is the one that decides. Switching one off, the kill switches and the templated kinds (reminders, review requests) are not
-  refused. The follow-up scheduler (`dueFollowUpTenants`) skips a tenant whose plan does not hold `modelAgents`, so a
-  tenant that switched follow-ups on before revision 9, or before a downgrade, records no refused runs.
+  refused. The follow-up scheduler (`dueFollowUpTenants`) skips a tenant whose plan does not hold `modelAgents` or, since
+  revision 12, is read-only, so a tenant that switched follow-ups on before revision 9, or before a downgrade or a lapse,
+  records no refused runs.
 - **Agent daily model cap.** Each agent kind's daily model budget (agents.md G-15, `max_cost_micros_per_day`) is
   clamped to the plan's `agentDailyCapCents` (times 10,000 micros): the reservation of a model call, the cost figures
   on the Agents page, the start-of-run cost check, the cost warning, the PL-26 `no_budget` reason and the template
@@ -830,3 +836,96 @@ by the PL-1 row of the plan in force; a comped tenant has no limits and passes t
   `plan_limit` stop reason yet (follow-up ticket).
 - The public sign-up (B09) does not exist yet; it must call `markSelfSignup` when it ships.
 - The company budget (B11) will start from these allowances; it is not part of this rule.
+
+## AI drafts after a sign-up (revision 12)
+
+Why: the Stage 0 gate (direction.md) asks a person who signs up to approve an agent-drafted reply, but Free and Solo both
+had `modelAgents` off, so the plan gate refused the draft. The owner decided D-2 on 2026-11-24 (vision.md section 6,
+`docs/adr/0005-email-signup-no-card.md`): a sign-up needs a verified email and no card; Free has no AI drafting; Solo has
+it, in its 14-day trial with a card too; a tester gets 14 days of Solo with a code and no card. These two rules write that
+down once. The backlog items B08, B09, B15, B16 and B26 point here.
+
+**PL-28. Who may get an AI draft, how many, who pays and when it ends.** An **AI draft** is a message that a model writes
+to one customer and that waits for the owner's approval (today only `agent.followup.draft`, agents.md G-6). The plan
+standing of PL-27 decides, at each run and again at each draft:
+
+| Standing | AI drafts | How a fresh sign-up gets there |
+|---|---|---|
+| Free | none | every sign-up starts here (PL-27) |
+| Trial of Solo, Studio or Pro | yes | the owner starts Checkout with a card (PL-4), or picks the plan in Shopify (PL-15) |
+| Paid plan, the 7 grace days included | yes | the trial converts |
+| Tester grant | yes, as Solo | the owner redeems a tester code, no card (PL-29) |
+| Operator grant | yes, as the granted plan | not open to a sign-up; an operator writes it (PL-24) |
+| Held plan (`plan_held`, PL-2) | yes, as Solo | the provider's price is one this catalog does not know |
+| Comped | yes | never: a sign-up is always marked `free_tier` |
+| Read-only (PL-8) | none | never: a sign-up falls back to Free |
+
+- **How many.** A trial or a grant holds no fixed number of drafts. The first limit met decides:
+  - 10 drafts in any 24 hours, 1 for a customer in any 7 days, and one for an inquiry, ever (the defaults of agents.md
+    G-4; the owner can move the first two). A draft the owner discards still counts;
+  - the daily model cost: the plan's cap for the kind (PL-1: $1 on Solo), and the company budget (agents.md G-22) once it
+    is enforced. The owner can lower the kind's cap and never raise it above the plan's.
+
+  The count binds first. The one hosted run on record cost 294 micros, so ten such drafts cost less than one cent.
+- **Who pays.** Zero Sum pays the model provider, in a trial and a grant as in a paid plan. The plan includes it: a model
+  call never touches the wallet (S-1). An approved reply that goes out by email counts in the plan's emails (PL-1).
+- **When it ends**, at the instant itself, for a tenant that signed itself up:
+  - a trial cancelled before it converts keeps its drafts until the trial's end, then the tenant is on Free;
+  - a trial or renewal whose charge fails keeps them for the 7 grace days (PL-10), then the tenant is on Free;
+  - a subscription that ends or is paused: Free at once;
+  - a grant: at `granted_until`. The tenant returns to its live subscription when it has one, else to Free;
+  - a Shopify plan: at the first sync that finds no contract (PL-18), with no grace.
+
+  A tenant an operator created is read-only after its plan and comped after its grant, as before (PL-8, PL-21).
+- **What stays after the end.** The agent's switch keeps its position, so drafting resumes with the next plan. A draft
+  made before the end stays the owner's to edit, approve and send: that calls no model. A run that is open at the end
+  makes no further model call and no further draft.
+- **What is not an AI draft.** Template wording suggestions (agents.md G-19) write a template, not a message to a
+  customer: Free keeps them inside its 5 cents a day. A templated kind sends fixed text and calls no model.
+- **A new way to draft joins this gate.** A kind, seat or task in which a model writes to a customer adds its actions to
+  the model-assisted sets of the plan gate (`MODEL_AGENT_KINDS` and `MODEL_ALWAYS` in `plan-gate.ts`), with a test that Free is refused, in the pull
+  request that builds it.
+- **What the app tells the owner** (not built, see Known limits): before Checkout, the length of the trial, the price, that
+  the card is charged when the trial ends, and how to cancel; during the trial, the date, the amount and how to cancel;
+  during a tester grant, its end date and that nothing is charged; on Free, that AI drafts need a plan.
+
+**PL-29. Tester codes** (contract only: not built). A tester code lets one invited person give their own new company the
+Solo plan for 14 days (`TESTER_GRANT` in `packages/contracts`), with no card and no operator step at redemption. The owner
+of this product approves each batch before its codes exist.
+- **The code.** 16 characters from `ABCDEFGHJKLMNPQRSTUVWXYZ23456789` (80 random bits), shown in groups of four; case,
+  spaces and dashes do not matter when it is typed. It works once, for one email address, until the batch's expiry. The
+  database stores its SHA-256 hash and never the code. The code is in no log, receipt, action payload or outbox event:
+  the API hashes it before dispatch.
+- **The table.** One global service table, a row per code: hash, bound email, batch, expiry, who approved it, and when and
+  by which tenant it was redeemed or that it was revoked. Row-level security is forced and the runtime role has no grant
+  on it. An address has at most one open code; a tenant redeems at most one code, ever.
+- **Redeeming.** One owner-only action (`billing`) on the action path, idempotent on its key, under the plan lock taken
+  exclusively before the clock is read. The code row, the grant and the audit row commit in one transaction, so two
+  redemptions of one code cannot both win. One database function does the write; it checks for itself that the caller is
+  an owner of the tenant and that the owner's verified email is exactly the bound one. An unknown, expired, revoked or
+  used code and another person's code all get the same answer. Attempts are rate limited before the lookup.
+- **Who can redeem.** Only a tenant whose standing is Free. A comped, paying, trialing or granted tenant is refused and the
+  code stays unused, so a code never lowers or replaces what a tenant has.
+- **The grant.** PL-21's columns: `solo`, ending 14 times 24 hours after redemption. `granted_by` names the batch and
+  `grant_note` the code's row, never the email. It does not use up the card trial of PL-4: the tester may still start it.
+- **The operator script.** As PL-24 (dry run, backup, apply, receipt). A batch names its addresses, its expiry and who
+  approved it. The dry run prints the most it can cost: codes times 14 days times Solo's daily model cap, $14 a code once
+  the company budget is enforced. `--apply` is the approval. The codes go to a file only the operator can read, never to
+  the terminal or the receipt. The script also lists and revokes unused codes.
+- **Personal data.** The bound email of a code that was never redeemed is erased 30 days after the code expires.
+- **Tests it must bring.** The runtime role can neither read nor write the table; tenant B cannot use tenant A's code; two
+  redemptions of one code at once, one loses; a replay answers the first result; each refusal leaves the code unused;
+  Free is refused a draft, allowed after redemption, refused after 14 days.
+
+## Known limits (revision 12)
+
+- Tester codes (PL-29) are not built: until then an operator can give a tester the same 14 days with the PL-24 script.
+- The plan page does not yet say all of PL-28's disclosures: no amount or way to cancel before Checkout, and a trial that
+  is already cancelled still reads "Your card is charged then."
+- While a grant is active the page hides Checkout (PL-22), so a tester can only subscribe from the page after it ends.
+  A tenant that holds both sees the grant and not the charge of its subscription.
+- No email is sent before a trial converts.
+- The end of a Stripe trial comes from Stripe's events (PL-10), not from a timer on `trial_end`: a lost event leaves the
+  trial's drafts on until the next event for that subscription.
+- The Agents page still blames the daily budget when the plan is what holds no AI drafts.
+- The company budget (agents.md G-22) is not enforced yet, so today each agent kind has the plan's daily cap for itself.

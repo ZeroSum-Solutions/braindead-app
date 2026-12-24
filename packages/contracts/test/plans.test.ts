@@ -18,6 +18,7 @@ describe("plans catalog, grants, and features", () => {
       { seats: 15, bookableResources: 10, managedConnections: 10, automationTokens: 10,
         modelAgents: true, voice: true, agentDailyCapCents: 300, emailsPerMonth: 15_000 },
     ]);
+    expect(C.TESTER_GRANT).toEqual({ plan: "solo", days: 14 });
     expect([C.EXTRA_CONNECTION_PRICE, C.MAX_EXTRA_CONNECTIONS, C.ALL_PLAN_PRICE_KEYS.includes(C.PLAN_ADDON_LOOKUP_KEY)])
       .toEqual([1_000, 20, true]);
     expect(C.ALL_PLAN_PRICE_KEYS).toEqual([
