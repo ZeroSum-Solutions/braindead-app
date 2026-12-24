@@ -7,6 +7,9 @@ Revision 2 (2026-12-24, ZSB-28): BT-9 states the most one step's model request c
 that before the step, against the company budget that all agents share (`agents.md` G-22). A step that
 reports no usage keeps its reservation. New stop reason `company_budget`.
 
+Revision 3 (2026-12-24, ZSB-28): BT-9 allows one open step per run, says what a repeated and an unadmitted
+report do, and that a runner reports every answered request. These hold before a real executor is connected.
+
 Scope: an assistant in the Agents area ("Website tasks") that does a chore on a website with
 no API, for one tenant, in a browser profile of its own. An owner sees each step. This
 revision turns on read-only tasks only, and the first one is downloading a supplier's invoices
@@ -126,13 +129,26 @@ appears in no prompt, event, log line, artifact name or row.
 stop_reason, requested_by, started_at, finished_at, steps, cost_micros`) and
 `browser_run_events (tenant_id, run_id, seq, origin, path, action, screenshot_ref,
 created_at)`, forced RLS, catalog two-tenant test. `seq` counts from 1 with no gaps. Events
-store origin and path, never the query string or fragment. Per run: `maxSteps` (1..100,
-default 25), `deadlineMs` (default 600000) and `maxCostMicros`; per tenant per day: runs
-(default 5) and cost. Model usage is recorded per step as `agents.md` G-15 records it.
+store origin and path, never the query string or fragment. A path is cut at 500 characters, and an
+address that is no http(s) URL, or whose origin is longer than 200 characters, is left out, so an odd
+address never costs a step its report.
+Per run: `maxSteps` (1..100, default 25), `deadlineMs` (default 600000) and `maxCostMicros`; per tenant
+per day: runs (default 5) and cost. Model usage is recorded per step as `agents.md` G-15 records it.
 Reaching a cap stops the run with `step_cap`, `deadline` or `cost_cap`. The model cost of a step
 is held to these rules:
 - One admission (the runner's stop callback, BT-12) covers one step with at most one model request. A
   retry of the request is a new admission.
+- A run has one open step at most. While a step is admitted and not reported, a second admission is refused
+  (`Conflict` `step_open`) and reserves nothing. A runner that lost the answer to an admission lets its lease
+  end; the step then keeps its reservation.
+- An admission answers with the step's number (`step`), which is the `seq` its event will get, and the report sends
+  it back. So a report settles only the step it belongs to, however late a copy of it arrives.
+- A report that is not of the open step is one of two things. When it is the same as the event with its number, it was
+  sent again: it gets that `seq` and adds nothing. Any other is the report of a step that nobody admitted: it is
+  recorded as `stop` with its whole bill, the bill is reported as an error, an open step keeps its reservation, and
+  the run ends `runner_error` (or `killed`, `disabled` or `deadline` when that holds too).
+- A runner reports the usage of every request that the model answered, also when the step then fails (a missing
+  form, a refused sign-in, a network error): it sends a `stop` event with that usage before it ends the run.
 - The config sets the largest request a step may send (`stepMaxRequestBytes`, the complete body, schema
   text included) and the longest answer it may ask for (`stepMaxOutputTokens`). The admission answers with
   both as `stepLimits`, so a runner always holds the limits its step was reserved for. It does not send a larger
@@ -152,9 +168,10 @@ is held to these rules:
   one that never reports (a lost lease, a closed or stalled run), keep the reservation as their cost. A bill
   above the reservation is recorded in full and reported as an error with its tenant and run.
 - A report that comes after the run closed, or after its lease ended and before another claim, is refused as
-  before. If it bills more than the run's last step kept, the difference is still recorded as one more
-  event, so that the company's total has it. That happens once: a settled bill takes no second one. It
-  must come within the stall grace after the lease ended; a later report is only refused.
+  before. If it bills more than its own step kept as a reservation, the difference is still recorded as one
+  more event, so that the company's total has it. That happens once per run, and a settled bill takes no second
+  one. It must come within the stall grace after the lease ended. A later report, and a late one of a step that
+  nobody admitted, is only refused.
 
 Before the job starts,
 the API's claim handler, in a service-role transaction like the delivery worker's

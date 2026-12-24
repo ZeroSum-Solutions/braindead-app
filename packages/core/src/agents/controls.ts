@@ -9,13 +9,12 @@ import type { Transaction } from "@zs/db";
 import { advisoryLock } from "../automation/worker-loop.js";
 import { offsetAt } from "../booking/time-zone.js";
 import { consentBlock, usableEmail } from "../delivery/policy.js";
-import { derivedId } from "../edge/ids.js";
 import { atWarningLine, companyFigures, costSpent, effectiveCostCap } from "./cost.js";
 import { DAY_MS, HOUR_MS, countSince, iso, qOne, qRows } from "./shared.js";
+import { readTenantStopped } from "./stop.js";
 export { buildPrompt } from "./candidates.js";
+export { agentActorId } from "./principals.js";
 
-export const agentActorId = (tid: string, kind: AgentKind = "inquiry_followup") =>
-  derivedId(tid, kind === "inquiry_followup" ? "followup-agent" : `${kind}-agent`, "actor");
 export interface SettingsRow {
   agent_kind: AgentKind; config: AgentKindSettings["config"]; max_cost_micros_per_day: number; enabled: boolean;
   max_drafts_per_day: number; max_drafts_per_contact: number; contact_window_hours: number; wait_hours: number;
@@ -26,6 +25,8 @@ export interface AgentControls {
   readonly settings: FollowUpSettings; readonly revision: number; readonly updatedAt: Date | null;
   readonly killed: { readonly at: Date; readonly by: string; readonly note: string | null } | null;
   readonly config: AgentKindSettings["config"]; readonly maxCostMicrosPerDay: number;
+  /** G-28: the whole tenant is stopped, whatever this kind's own switch says. */
+  readonly stopped?: boolean;
 }
 export const SETTINGS_COLUMNS = `agent_kind, config, max_cost_micros_per_day, enabled, max_drafts_per_day,
   max_drafts_per_contact, contact_window_hours, wait_hours, lookback_days, quiet_start_minute, quiet_end_minute,
@@ -40,10 +41,15 @@ export const controlsFromRow = (r: SettingsRow | undefined, kind: AgentKind = "i
     revision: r.revision, updatedAt: r.updated_at, config: r.config, maxCostMicrosPerDay: r.max_cost_micros_per_day,
     killed: r.killed_at && r.killed_by ? { at: r.killed_at, by: r.killed_by, note: r.kill_note } : null,
   };
-export const loadControls = async (tx: Transaction, tid: string, lock: boolean, kind: AgentKind = "inquiry_followup") =>
-  controlsFromRow(await qOne<SettingsRow>(tx,
+/** Lock order: global switch -> tenant stop (shared) -> settings row. */
+export const loadControls = async (
+  tx: Transaction, tid: string, lock: boolean, kind: AgentKind = "inquiry_followup",
+): Promise<AgentControls> => {
+  const stopped = await readTenantStopped(tx, tid, lock);
+  return { ...controlsFromRow(await qOne<SettingsRow>(tx,
     `SELECT ${SETTINGS_COLUMNS} FROM agent_settings WHERE tenant_id=$1 AND agent_kind=$2${lock ? " FOR UPDATE" : ""}`,
-    [tid, kind]), kind);
+    [tid, kind]), kind), stopped };
+};
 // G-3: shared lock on drafts, exclusive on flip; missing row fails closed as killed.
 const GLOBAL_LOCK = "agent-global-switch";
 export const readGlobalKilled = async (tx: Transaction, lock: boolean) => {
@@ -64,7 +70,7 @@ export function inQuietHours(s: FollowUpSettings, now: Date): boolean {
     ? min >= s.quietStartMinute && min < s.quietEndMinute : min >= s.quietStartMinute || min < s.quietEndMinute;
 }
 export const gate = (c: AgentControls, g: boolean, now: Date): FollowUpSwitchReason | null =>
-  g ? "global_killed" : !c.settings.enabled ? "disabled" : c.killed ? "tenant_killed" : inQuietHours(c.settings, now) ? "quiet_hours" : null;
+  g ? "global_killed" : !c.settings.enabled ? "disabled" : c.killed || c.stopped ? "tenant_killed" : inQuietHours(c.settings, now) ? "quiet_hours" : null;
 export const draftsToday = (tx: Transaction, tid: string, now: Date) =>
   countSince(tx, "SELECT count(*)::text AS n FROM agent_followups WHERE tenant_id=$1 AND outcome='drafted' AND created_at > $2",
     [tid, new Date(now.getTime() - DAY_MS)]);

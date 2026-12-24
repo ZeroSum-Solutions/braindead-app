@@ -1,10 +1,10 @@
-// Durable agent tasks (agents.md G-23..G-27). Lock order: global switch -> task row -> approval. The clock is read after the locks.
+// Durable agent tasks (agents.md G-23..G-27). Lock order: global switch -> tenant stop -> task row -> approval. The clock is read after the locks.
 import {
   Conflict, SEAT_CATALOG, TASK_CANCEL_ACTION, TASK_CATALOG, TASK_CLAIM_ACTION, TASK_COMPLETE_ACTION, TASK_EXPIRE_ACTION,
   TASK_FAIL_ACTION, TASK_QUEUE_ACTION, TASK_SETTLE_ACTION, TASK_WAIT_ACTION, TenantDenied, ValidationFailed, agentTaskTypeSchema,
   cancelTaskCommandSchema, claimTaskCommandSchema, completeTaskCommandSchema, expireTaskCommandSchema, failTaskCommandSchema,
   queueTaskCommandSchema, settleTaskCommandSchema, taskRetryDelay, waitTaskCommandSchema,
-  type ActionCommand, type AgentTask, type AgentTaskStatus, type AgentTaskType, type Seat, type TaskFailure,
+  type ActionBinding, type ActionCommand, type AgentTask, type AgentTaskStatus, type AgentTaskType, type Seat, type TaskFailure,
 } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
@@ -14,11 +14,11 @@ import { leaseLost } from "../automation/worker-loop.js";
 import { parseOrFail } from "../crm/rows.js";
 import { derivedId } from "../edge/ids.js";
 import { requireMember } from "../members/access.js";
-import { agentActorId, readGlobalKilled } from "./controls.js";
+import { readGlobalKilled } from "./controls.js";
+import { agentActorId, seatActorId } from "./principals.js";
 import { iso, qOne, qRows, resolveNew } from "./shared.js";
+import { readTenantStopped, requireAgentsRunning } from "./stop.js";
 
-/** G-23: one principal per seat; it is no member and holds no permission. */
-export const seatActorId = (tid: string, seat: Seat) => derivedId(tid, `${seat}-seat`, "actor");
 interface TaskRow {
   id: string; seat: Seat; task_type: AgentTaskType; input: Record<string, string>; status: AgentTaskStatus; requested_by: string;
   on_behalf_of: string | null; attempts: number; next_attempt_at: Date; lease_token: string | null; lease_expires_at: Date | null;
@@ -42,11 +42,15 @@ export const loadTask = async (tx: Transaction, tid: string, id: string): Promis
 
 interface Step<P> { readonly tx: Transaction; readonly tid: string; readonly row: TaskRow; readonly p: P; readonly now: Date; readonly clock: () => Date }
 type Parser<P> = { safeParse(v: ActionCommand): { success: true; data: { payload: P } } | { success: false; error: { message: string } } };
+/** An action that names an approval counts as its execution, and a step of a task executes none. */
+const refuseApproval = async (tx: Transaction, { tenantId, approvalReference: { id } }: ActionBinding) => {
+  if (await loadApproval(tx, tenantId, id)) throw new TenantDenied("A task step cannot run an approval");
+};
 const bySeat = (tid: string, row: TaskRow) => seatActorId(tid, row.seat);
 /** Locks the row, proves the caller is the principal this step belongs to, then runs it. */
 const step = <P extends { taskId: string }>(
   schema: Parser<P>, run: (s: Step<P>) => Promise<unknown>,
-  who: (tid: string, row: TaskRow) => string = bySeat, gate?: (tx: Transaction) => Promise<void>,
+  who: (tid: string, row: TaskRow) => string = bySeat, gate?: (tx: Transaction, tid: string) => Promise<void>,
 ): ActionHandler => ({
   async resolveTarget(tx, t) {
     if (t.type !== "agent_task") throw new ValidationFailed("Agent task actions require an agent_task target");
@@ -54,7 +58,8 @@ const step = <P extends { taskId: string }>(
   },
   async handle({ tx, command, binding, clock }) {
     const { payload: p } = parseOrFail(schema, command), tid = binding.tenantId;
-    await gate?.(tx);
+    await refuseApproval(tx, binding);
+    await gate?.(tx, tid);
     const row = await taskRow(tx, tid, p.taskId, true);
     if (!row || who(tid, row) !== binding.actorId) throw new TenantDenied();
     await run({ tx, tid, row, p, now: clock(), clock });
@@ -71,6 +76,18 @@ const move = ({ tx, tid, row, now }: Omit<Step<unknown>, "p" | "clock">, status:
 const requireLease = ({ row, now }: Step<unknown>, token: string) => {
   if (row.status !== "claimed" || row.lease_token !== token || row.lease_expires_at! <= now) throw leaseLost();
 };
+export const taskIdFor = (tid: string, key: string) => derivedId(tid, key, "agent_task");
+export const runTaskKey = (runId: string) => `run:${runId}`;
+/** G-29: work done under a claim goes on only while the claim holds. */
+export async function requireClaim(tx: Transaction, tid: string, taskId: string, leaseToken: string, now: Date) {
+  const row = await taskRow(tx, tid, taskId, false);
+  if (row?.status !== "claimed" || row.lease_token !== leaseToken || row.lease_expires_at! <= now) throw leaseLost();
+}
+/** G-16, G-29: refuses while a worker has the run. The task is locked before the run, as in the tenant stop, so no claim comes in between. */
+export async function requireRunUnheld(tx: Transaction, tid: string, runId: string, clock: () => Date) {
+  const row = await qOne<TaskRow>(tx, `SELECT ${COLS} FROM agent_tasks WHERE tenant_id=$1 AND id=$2 FOR SHARE`, [tid, taskIdFor(tid, runTaskKey(runId))]);
+  if (row?.status === "claimed" && row.lease_expires_at! > clock()) throw new Conflict("A worker has this run", { reason: "lease_active" });
+}
 /** G-26: back to queued, or failed once this type has happened too often. */
 const failed = (s: Step<unknown>, failure: TaskFailure) => {
   const n = (s.row.failure_counts[failure] ?? 0) + 1, delay = taskRetryDelay(failure, n);
@@ -88,6 +105,8 @@ export const agentTaskHandlers: Readonly<Record<string, ActionHandler>> = Object
     async handle({ tx, command, binding, now }) {
       const { payload: p } = parseOrFail(queueTaskCommandSchema, command), tid = binding.tenantId, type = TASK_CATALOG[p.type];
       if (binding.actorId !== seatActorId(tid, type.queuedBy)) throw new TenantDenied();
+      await refuseApproval(tx, binding);
+      await requireAgentsRunning(tx, tid);
       if (p.onBehalfOf) await requireMember(tx, tid, p.onBehalfOf, null);
       const input = parseOrFail(type.input, p.input);
       for (const [key, table] of Object.entries(INPUT_TABLES))
@@ -103,8 +122,9 @@ export const agentTaskHandlers: Readonly<Record<string, ActionHandler>> = Object
       throw new Conflict("The task cannot be claimed now", { reason: "task_not_claimable" });
     await move(s, "claimed", { attempts: s.row.attempts + 1, lease_token: s.p.leaseToken,
       lease_expires_at: new Date(s.now.getTime() + s.p.leaseMs) });
-  }, bySeat, async (tx) => {
+  }, bySeat, async (tx, tid) => {
     if (await readGlobalKilled(tx, true)) throw new Conflict("The agents are stopped", { reason: "global_killed" });
+    await requireAgentsRunning(tx, tid);
   }),
   [TASK_EXPIRE_ACTION]: step(expireTaskCommandSchema, async (s) => {
     if (s.row.status !== "claimed" || s.row.attempts !== s.p.attempt) throw leaseLost();
@@ -113,7 +133,7 @@ export const agentTaskHandlers: Readonly<Record<string, ActionHandler>> = Object
   }),
   [TASK_COMPLETE_ACTION]: step(completeTaskCommandSchema, async (s) => {
     requireLease(s, s.p.leaseToken);
-    await move(s, "done", { result: JSON.stringify(s.p.result) });
+    await move(s, "done", { result: JSON.stringify(parseOrFail(TASK_CATALOG[s.row.task_type].result, s.p.result)) });
   }),
   [TASK_FAIL_ACTION]: step(failTaskCommandSchema, async (s) => {
     requireLease(s, s.p.leaseToken);
@@ -126,7 +146,8 @@ export const agentTaskHandlers: Readonly<Record<string, ActionHandler>> = Object
     const own = [seatActorId(s.tid, seat), ...SEAT_CATALOG[seat].agentKinds.map((k) => agentActorId(s.tid, k))];
     if (!approval || !own.includes(approval.requested_by)) throw new TenantDenied();
     await move(s, "waiting_approval", { approval_id: approval.id });
-  }),
+    // The stop's lock first: approving takes it while it holds the approval, which this step locks after its task.
+  }, bySeat, async (tx, tid) => { await readTenantStopped(tx, tid, true); }),
   // The approval record decides, never the caller. Locked first, then read: a send that is committing holds it shared.
   [TASK_SETTLE_ACTION]: step(settleTaskCommandSchema, async (s) => {
     if (s.row.status !== "waiting_approval") throw new Conflict("The task waits for no approval", { reason: "task_not_waiting" });

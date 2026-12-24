@@ -49,6 +49,7 @@ export * from "./document-intake/index.js";
 export * from "./calendar/index.js";
 export * from "./automation/index.js";
 export * from "./connections/index.js";
+export * from "./export/index.js";
 export {
   captureReservation, creditWallet, debitWallet, DEFAULT_JOB_REGISTRY, findStaleHolds, repayOwed, getWallet,
   heldReservation, heldReservationForJob, jobRowLock, releaseReservation, reserveForJob, reserveFunds, STALE_HOLD_MS,
@@ -64,7 +65,9 @@ export {
   type ModelPrice, type ModelPrices, type NoPersonalDataSource, type PersonalDataSource, type RunTimers,
   type StalledRun, type TextModel, type TextModelRequest, type TextModelResult,
 } from "./agents/index.js";
-export { agentTaskHandlers, loadTask, openTaskSteps, seatActorId, type TaskStep } from "./agents/index.js";
+export {
+  AGENT_STOP_PERMISSIONS, agentStopHandlers, agentStopStatus, agentTaskHandlers, loadTask, openTaskSteps, seatActorId, type TaskStep,
+} from "./agents/index.js";
 export { createSeatSession, seatAuthorizeFor, type SeatSession, type TaskClaim } from "./edge/seat-session.js";
 export {
   agentAuthorize, agentAuthorizeFor, createFollowUpAgent, type FollowUpAgent, type FollowUpAgentConfig,

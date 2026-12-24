@@ -29,7 +29,7 @@ async function openStalled() {
     return real(c);
   };
   await expect(runFollowUps({ db: w.database.db, clock: w.clk.clock, model: fm(), config: { maxCandidatesPerRun: 3 },
-    dispatch: flaky, report: () => undefined }, w.a, { key, requestedBy: null })).rejects.toThrow("connection lost");
+    dispatch: flaky, report: () => undefined }, w.a, { runId: followUpRunId(w.a, key), requestedBy: null })).rejects.toThrow("connection lost");
   return { runId: followUpRunId(w.a, key), real };
 }
 
@@ -95,7 +95,7 @@ describe("usage, cost caps and stalled runs (G-15..G-17)", () => {
     expect(() => createFollowUpAgent(w.deps(), { model: ds, maxCandidatesPerRun: 1, modelPrices: p })).toThrow(/personal_data/);
     expect(() => assertKindModel("inquiry_followup", { lane: "personal_data", model: "fake-follow-up" }, FAKE_MODEL_PRICES)).not.toThrow();
     await expect(runFollowUps({ db: w.database.db, clock: w.clk.clock, model: unpriced, config: { maxCandidatesPerRun: 1 },
-      modelPrices: {}, dispatch: () => Promise.reject(new Error("unreachable")) }, w.a, { key: "k", requestedBy: null }))
+      modelPrices: {}, dispatch: () => Promise.reject(new Error("unreachable")) }, w.a, { runId: uid(), requestedBy: null }))
       .rejects.toBeInstanceOf(ValidationFailed);
   });
 
@@ -125,11 +125,11 @@ describe("usage, cost caps and stalled runs (G-15..G-17)", () => {
       subjectId: uid(), lane: "personal_data", model: FAKE_MODEL_ID,
     }, worst, w.clk.clock.now)), { status: "run_closed" });
     await w.dueInquiries(1);
-    const key = `schedule:${uid()}`, midId = followUpRunId(w.a, key);
+    const midId = uid();
     const mid = await runFollowUps({
       db: w.database.db, clock: w.clk.clock, config: { maxCandidatesPerRun: 3 }, dispatch: w.agDisp(), report: () => undefined,
       model: fm(async () => { await ag.stallRun(w.a, midId); return { subject: "Hi", body: "Ok." }; }),
-    }, w.a, { key, requestedBy: null });
+    }, w.a, { runId: midId, requestedBy: null });
     expect(mid).toMatchObject({ status: "stopped", stopReason: "stalled", considered: 0, drafted: 0 });
     const [mc] = await calls(midId);
     expect([mc!.outcome, Number((await runTot(midId)).cost_micros),

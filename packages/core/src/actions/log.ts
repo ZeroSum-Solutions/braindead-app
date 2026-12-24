@@ -2,7 +2,7 @@
 import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import { agentActorId } from "../agents/controls.js";
-import { seatActorId } from "../agents/tasks.js";
+import { seatActorId } from "../agents/principals.js";
 import { standing } from "../approvals/records.js";
 import { qAll, qFirst } from "../common.js";
 import { derivedId } from "../edge/ids.js";
@@ -87,6 +87,16 @@ export async function listActionLog(
   const services = await serviceActors(tx, tenantId);
   return page(rows.map((r) => actionLogEntry(r, services, now)), query,
     (i) => encodeCursor("actions.recent", [rows[i]!.sort_value, rows[i]!.id]));
+}
+/** data-export.md EX-2, EX-6: the same redacted entries in ID order, up to an instant; the export names actors itself. */
+export async function actionLogAfter(
+  tx: Transaction, tenantId: string, page: { readonly after: string | null; readonly until: Date; readonly limit: number },
+  services: ReadonlyMap<string, ServiceActor>, now: Date,
+): Promise<{ actorId: string; entry: C.ActionLogEntry }[]> {
+  const rows = await qAll<ActionLogRow>(tx,
+    `${SELECT} WHERE x.tenant_id=$1 AND ($2::uuid IS NULL OR x.id>$2) AND x.created_at<=$3 ORDER BY x.id LIMIT $4`,
+    [tenantId, page.after, page.until, page.limit]);
+  return rows.map((r) => ({ actorId: r.actor_id, entry: actionLogEntry(r, services, now) }));
 }
 export async function getActionReceipt(tx: Transaction, tenantId: string, actionId: string, now: Date) {
   const row = await qFirst<ActionLogRow>(tx, `${SELECT} WHERE x.tenant_id=$1 AND x.id=$2`, [tenantId, actionId]);

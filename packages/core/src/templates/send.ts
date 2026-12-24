@@ -9,7 +9,8 @@ import {
 import type { Transaction } from "@zs/db";
 import type { ActionHandler } from "../actions/dispatch.js";
 import { agentActorId, contactConsentSql, gate, loadControls, readGlobalKilled, type AgentControls } from "../agents/controls.js";
-import { closeRunIfOpen, insertAgentRun } from "../agents/handlers.js";
+import { insertAgentRun } from "../agents/handlers.js";
+import { closeRunIfOpen } from "../agents/records.js";
 import { loadRun, loadRunWithDecisions } from "../agents/records.js";
 import {
   DAY_MS, HOUR_MS, countSince, isUnique, qOne, qRows, recordSkip, requireOpenRun, resolveNewDecision, resolveRun,
@@ -174,7 +175,7 @@ const kindAction = <P extends { agentKind: TemplatedKind }>(
 });
 const startKindRunHandler = kindAction((tx, t) => resolveRun(tx, t, loadRun, "The run ID is already in use"),
   startKindRunCommandSchema, async ({ tx, binding, now }, p) => {
-    const controls = await loadControls(tx, binding.tenantId, false, p.agentKind);
+    const controls = await loadControls(tx, binding.tenantId, true, p.agentKind); // Under the stop's lock (G-28).
     const stop = gate(controls, await readGlobalKilled(tx, false), now)
       ?? ((await queuedToday(tx, binding.tenantId, p.agentKind, now)) >= templatedSettings(controls, p.agentKind).maxSendsPerDay
         ? "daily_cap" : null);

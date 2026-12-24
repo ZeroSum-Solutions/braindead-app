@@ -7,7 +7,7 @@ import {
 } from "@zs/contracts";
 import { agentActorId as coreAgentActorId } from "@zs/core";
 import { ConnectionsView } from "../src/components/account/connections-view";
-import { AgentsView, runCounts } from "../src/components/agents/agents-view";
+import { AgentsView, runCounts, runToast } from "../src/components/agents/agents-view";
 import { actorName, AGENT_AUTHOR } from "../src/components/inbox/inbox-view";
 import { agentActorId } from "../src/lib/agent-actor";
 import {
@@ -188,6 +188,7 @@ describe("agents & connections screens, copy, forms, and actor ID", () => {
       bs(fu({ canDraft: false, blockedBy: "cost_cap", costSpentMicros: 1_000_000 })),
       runCounts({ considered: 0, drafted: 0, skipped: 0 }), runCounts({ considered: 3, drafted: 1, skipped: 2 }),
       runCounts({ considered: 2, drafted: 2, skipped: 0 }),
+      runToast({ status: "running", stopReason: null, considered: 0, drafted: 0, skipped: 0 }),
       an({ userId: AGENT_ID, email: "mara@haldenrowe.example" }, AGENT_ID), an({ userId: AGENT_ID, email: null }, AGENT_ID),
       an({ userId: other, email: null }, AGENT_ID), an({ userId: AGENT_ID, email: null }, null), an(null, AGENT_ID),
       an({ userId: TEMPLATE_USER, email: "viewer@example.test" }, AGENT_ID, TEMPLATE_USER),
@@ -221,6 +222,7 @@ describe("agents & connections screens, copy, forms, and actor ID", () => {
       { text: "Writing service cost in the last 24 hours: $0.80 of $1.00. That is 80% of the limit or more.", warning: true },
       "The writing service cost $1.00 in the last 24 hours, its daily limit of $1.00. It drafts again as that cost drops.",
       "Nothing to follow up.", "Drafted 1 follow-up, skipped 2.", "Drafted 2 follow-ups, skipped 0.",
+      "This run is not finished yet. It goes on by itself, and its drafts will wait in the Inbox.",
       "mara@haldenrowe.example", AGENT_AUTHOR, "a former team member", "a former team member", "a former team member",
       "you", "you", "mara@haldenrowe.example", AGENT_AUTHOR, "a former team member",
       { ok: true, settings }, ["contactWindowHours", "lookbackDays", "maxDraftsPerContact", "maxDraftsPerDay",

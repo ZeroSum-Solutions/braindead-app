@@ -14,10 +14,10 @@ export const readStatus = (q: { status: QueryStatus; fetchStatus: "fetching" | "
 
 export const needsLine = (state: NeedsState, count: number): string | null =>
   state === "checking" ? null : state === "unknown" ? "Couldn't check everything."
-    : count === 0 ? "Nothing needs you right now." : `${["", "One thing needs", "Two things need", "Three things need"][count]} you today.`;
+    : count === 0 ? "Nothing needs you right now." : `${["", "One thing needs", "Two things need", "Three things need", "Four things need"][count]} you today.`;
 
 interface NeedsInput<A, B> {
-  waiting: number; statuses: QueryStatus[]; checklist: A[] | undefined;
+  waiting: number; approvals: number; statuses: QueryStatus[]; checklist: A[] | undefined;
   threads: { name: string; needsReply: boolean; needsReview: boolean }[] | undefined;
   bookings: B[] | undefined; now: string | number; zone: string;
 }
@@ -27,7 +27,7 @@ export function needsModel<A extends { status: string }, B extends { startsAt: s
   const actions = input.checklist?.filter((item) => item.status === "action") ?? [];
   const people = input.threads?.filter((t) => t.needsReply || t.needsReview).map((t) => t.name) ?? [];
   const nextToday = next ? zonedDateKey(next.startsAt, zone) === zonedDateKey(input.now, zone) : false;
-  const count = (input.waiting > 0 ? 1 : 0) + (actions.length > 0 ? 1 : 0) + (nextToday ? 1 : 0);
+  const count = (input.waiting > 0 ? 1 : 0) + (input.approvals > 0 ? 1 : 0) + (actions.length > 0 ? 1 : 0) + (nextToday ? 1 : 0);
   return { next, zone, actions, people, state: needsState(input.statuses), count };
 }
 export function nextTitle(startsAt: string, now: string | number, zone: string): string {

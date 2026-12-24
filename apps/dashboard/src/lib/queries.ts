@@ -34,6 +34,8 @@ export const keys = {
   dealsAll: ["crm", "deals"] as const, deals: (query: DealListQuery = {}) => ["crm", "deals", query] as const,
   resultsAll: ["home", "results"] as const, results: (query: HomeResultsQuery) => ["home", "results", query] as const,
   actions: ["actions", "list"] as const, action: (id: string) => ["actions", "detail", id] as const,
+  approvals: ["approvals", "list"] as const, approvalCount: ["approvals", "count"] as const,
+  approvalDesk: ["approvals", "desk"] as const,
   inboxAll: ["inbox"] as const, threads: ["inbox", "threads"] as const, thread: (id: string) => ["inbox", "thread", id] as const,
   agentsAll: ["agents"] as const, agentActor: ["agents", "actor"] as const,
   followUp: ["agents", "followup", "status"] as const, followUpRuns: ["agents", "followup", "runs"] as const,
@@ -181,6 +183,9 @@ export const useActionLog = (allowed: boolean) => useCursorQuery<ActionLogEntry>
   (k) => k.actions, (a, c, s) => a.listActions(c ? { cursor: c } : {}, { signal: s }), { enabled: allowed, ...NO_CACHE });
 export const useActionReceipt = (id: string, allowed: boolean) =>
   useApiQuery((k) => k.action(id), (a, s) => a.getAction(id, { signal: s }), { enabled: allowed, ...NO_CACHE });
+export const useApprovals = () =>
+  useCursorQuery((k) => k.approvals, (a, c, s) => a.listApprovals(c ? { cursor: c } : {}, { signal: s }), { staleTime: 0 });
+export const useApprovalCount = gateQ("approvalCount", (a, s) => a.countApprovals({ signal: s }), FRESH_MIN);
 export const useThreads = () => useCursorQuery((k) => k.threads, (a, c, s) => a.listThreads(c ? { cursor: c } : {}, { signal: s }));
 export function useInboxCount(): number {
   const threads = useThreads();

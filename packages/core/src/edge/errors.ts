@@ -41,10 +41,12 @@ const CONFLICT_REASONS = new Set([
   "booking_link_unconfigured", "booking_over", "link_expired", "too_late", "same_time", "not_changeable", "booking_not_started",
   "booking_cancelled", "name_in_use", "stage_limit", "last_stage", "stage_archived", "stage_set_changed", "stage_has_deals",
   "template_already_applied", "setup_facts_differ", "write_tasks_disabled", "disabled", "global_killed", "tenant_killed", "target_disabled", "daily_cap",
-  "artifact_cap", "variant_expired", "variant_changed", "variant_not_staged", "variant_not_running", "image_not_approved",
+  "artifact_cap", "step_open", "variant_expired", "variant_changed", "variant_not_staged", "variant_not_running", "image_not_approved",
   "upload_missing", ...ENRICHMENT_ERROR_CODES, ...OUTREACH_ERROR_CODES, "consent_required", "lease_lost", "intake_not_in_review",
   "intake_changed", "intake_target_changed", "plan_exists", "checkout_open", "checkout_closed", "no_customer", "founding_full",
   "billing_provider", "plan_read_only", "plan_limit", "plan_price_hold", "company_budget",
+  "store_not_connected", "store_needs_reconnect", "order_access_denied", "order_reply_address",
+  "agents_stopped", "not_stopped", "not_held", "hold_changed", "outcome_unknown", "export_limit", "export_expired",
 ]);
 const PLAN_LIMIT_RESOURCES = new Set([
   "seats", "bookableResources", "managedConnections", "automationTokens", "sitePublishesPerDay", "modelAgents", "emailsPerMonth",

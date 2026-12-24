@@ -4,7 +4,7 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ROLE_PERMISSIONS, roleCan, type ReplyRecord, type ThreadDetail } from "@zs/contracts";
 import {
-  composerSubmit, DraftActions, focusAfterStep, InboxView, QUEUED_MESSAGE, RedraftAction, REPLY_STATUS, stepNotice,
+  ADD_ORDER_ADDRESS, composerSubmit, DraftActions, focusAfterStep, InboxView, LOOK_UP_AGAIN, QUEUED_MESSAGE, RedraftAction, REPLY_STATUS, stepNotice,
 } from "../src/components/inbox/inbox-view";
 import { ApiError, defaultMessage } from "../src/lib/api/errors";
 import { APPROVE_REPLIES } from "../src/lib/session";
@@ -96,6 +96,30 @@ describe("InboxView panes, draft actions, and composer", () => {
       ['disabled=""', 'href="/customers/x"']);
     expect([REPLY_STATUS.approved.label, /queued for delivery/.test(QUEUED_MESSAGE), /\bsent\b/i.test(QUEUED_MESSAGE)])
       .toEqual(["Approved and queued", true, false]);
+  });
+});
+
+describe("a reply stopped because the customer's address changed", () => {
+  const stopped = async (more: { addressLocked?: true }) => {
+    const app = await demoApp(), { thread } = await open("Noor Haddad", app);
+    const entries = thread.entries.map((e) => e.type !== "reply" ? e
+      : { ...e, ...more, reply: { ...e.reply, status: "failed" as const, deliveryReason: "destination_changed" as const } });
+    app.queryClient.setQueryData(app.keys.thread(thread.id), { ...thread, entries });
+    return stripComments(app.render(h(InboxView, { selectedId: thread.id }))).replaceAll("&#x27;", "'");
+  };
+  const NOT_SENT = "Not sent: the customer's address changed after approval.", AGAIN = "Draft again for the new address";
+  it("can be drafted again, unless it is an order reply: then the order must be looked up again (connections.md C-33)", async () => {
+    const plain = await stopped({}), order = await stopped({ addressLocked: true });
+    expectHas(plain, [NOT_SENT, AGAIN]); expectLacks(plain, [LOOK_UP_AGAIN]);
+    expectHas(order, [NOT_SENT, LOOK_UP_AGAIN]); expectLacks(order, [AGAIN]);
+  });
+  it("asks for the order's own address, not for any address, when the customer of an order reply has none", async () => {
+    const app = await demoApp(), { thread, html } = await open("Dashiell Moreau", app), ANY = "Add an email address to the customer record to approve it.";
+    const entries = thread.entries.map((e) => e.type === "reply" ? { ...e, addressLocked: true as const } : e);
+    app.queryClient.setQueryData(app.keys.thread(thread.id), { ...thread, entries });
+    const locked = app.render(h(InboxView, { selectedId: thread.id }));
+    expectHas(html, [ANY]); expectLacks(html, [ADD_ORDER_ADDRESS]);
+    expectHas(locked, [ADD_ORDER_ADDRESS, "Open customer record"]); expectLacks(locked, [ANY]);
   });
 });
 

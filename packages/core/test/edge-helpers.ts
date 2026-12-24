@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, vi } from "vitest";
-import { ActionError, type ActionCommand, type AgentKind, type FollowUpSettings, type MemberRole } from "@zs/contracts";
+import { ActionError, type ActionCommand, type AgentKind, type BrowserEventInput, type FollowUpSettings, type MemberRole } from "@zs/contracts";
 import { asService, type Transaction } from "@zs/db";
 import { createTestDatabase, createTwoTenantFixture, type TestDatabase } from "@zs/db/testing";
 import type { ModelBillOverrun } from "../src/agents/cost.js";
@@ -213,10 +213,16 @@ export async function openBrowserEnv(start = "2026-10-20T12:00:00.000Z", limits 
     }); sites.push(site);
     const store = createMemoryArtifactStore(), secretRef = `browser/${tenantId}/supplier`;
     const secrets = opts.credentials === false ? {} : { [secretRef]: { username, password } };
-    const runnerWith = (cfg: BrowserConfig) => createBrowserRunnerService({
+    const steps = new Map<string, number>(); // As a runner's hooks do: a report is of the step its lease was admitted last.
+    const runnerWith = (cfg: BrowserConfig) => { const svc = createBrowserRunnerService({
       service: base.service, clock: base.clk.clock, generateId: uid, newToken: () => `${uid()}${uid()}`,
       config: cfg, credentials: createStaticCredentialResolver(secrets), artifacts: store,
       onOverrun: (e) => { overruns.push(e); } });
+      return { ...svc, control: async (lease: { runId: string; token: string }) => {
+        const answer = await svc.control(lease); if (answer.stop === null) steps.set(lease.token, answer.step); return answer;
+      }, appendEvent: (lease: { runId: string; token: string }, input: Omit<BrowserEventInput, "step"> & { step?: number }) =>
+        svc.appendEvent(lease, { step: steps.get(lease.token) ?? 0, ...input }) };
+    };
     const runner = runnerWith(config);
     const sessionFor = (actor: string, cfg: BrowserConfig = config) =>
       createBrowserSession(base.deps(), { tenantId, actorId: actor }, { config: cfg, artifacts: store });

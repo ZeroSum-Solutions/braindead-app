@@ -18,10 +18,11 @@ import {
   agentKindStatus, checkCandidate, draftsToday, followUpStatus, gate, loadControls, loadInquiry, readGlobalKilled,
 } from "./controls.js";
 import { companyFigures, costSpent, effectiveCostCap } from "./cost.js";
-import { loadDecision, loadRun } from "./records.js";
+import { closeRunIfOpen, loadDecision, loadRun } from "./records.js";
 import {
   qOne, recordSkip, requireOpenRun, resolveNewDecision, resolveRun, resolveSettings, staleRevision, toggleKill,
 } from "./shared.js";
+import { requireRunUnheld } from "./tasks.js";
 
 const UPDATE_SETTINGS = "agent.settings.update", KILL = "agent.kill", RESUME = "agent.resume";
 const UPDATE_KIND_SETTINGS = "agent.kind.settings.update", KILL_KIND = "agent.kind.kill", RESUME_KIND = "agent.kind.resume";
@@ -94,30 +95,6 @@ export async function insertAgentRun(
   return { result: (await loadRun(tx, tid, input.runId))! };
 }
 
-export async function closeRun(
-  tx: Transaction, tid: string, runId: string, kind: AgentKind, now: Date, stopReason: FollowUpStopReason | null,
-): Promise<void> {
-  const table = kind === "inquiry_followup" ? "agent_followups" : "agent_decisions";
-  const cond = kind === "inquiry_followup" ? "outcome='drafted'" : "outcome<>'skipped'";
-  await tx.query(
-    `UPDATE agent_runs r SET finished_at=$3, status=$4, stop_reason=$5, considered=c.considered, drafted=c.drafted, skipped=c.skipped,
-       model=u.model, input_tokens=u.input_tokens, output_tokens=u.output_tokens, cost_micros=u.cost_micros
-       FROM (SELECT count(*)::int AS considered, (count(*) FILTER (WHERE ${cond}))::int AS drafted,
-         (count(*) FILTER (WHERE outcome='skipped'))::int AS skipped FROM ${table} WHERE tenant_id=$1 AND run_id=$2) c,
-         (SELECT min(model) AS model, coalesce(sum(input_tokens), 0)::int AS input_tokens,
-           coalesce(sum(output_tokens), 0)::int AS output_tokens, coalesce(sum(cost_micros), 0)::bigint AS cost_micros
-           FROM agent_model_calls WHERE tenant_id=$1 AND run_id=$2) u
-      WHERE r.tenant_id=$1 AND r.id=$2`, [tid, runId, now, stopReason ? "stopped" : "completed", stopReason]);
-}
-export async function closeRunIfOpen(
-  tx: Transaction, tid: string, runId: string, expectedKind: AgentKind, stopReason: FollowUpStopReason | null, now: Date,
-) {
-  const run = (await loadRun(tx, tid, runId, true))!;
-  if (run.agent !== expectedKind) throw new TenantDenied();
-  if (run.status === "running") await closeRun(tx, tid, runId, run.agent, now, stopReason);
-  return { result: (await loadRun(tx, tid, runId))! };
-}
-
 async function requireOpenRunAndInquiry(tx: Transaction, tid: string, p: { runId: string; intakeItemId: string; contactId: string }) {
   const inquiry = await loadInquiry(tx, tid, p.intakeItemId, p.contactId);
   if (!inquiry) throw new TenantDenied();
@@ -184,7 +161,8 @@ export const agentHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
     resolveTarget: (tx, t) => resolveRun(tx, t, loadRun, "The run ID is already in use"),
     async handle({ tx, command, binding, now }) {
       const { payload: p } = parseOrFail(startFollowUpRunCommandSchema, command), tid = binding.tenantId;
-      const c = await loadControls(tx, tid, false), company = await companyFigures(tx, tid, now);
+      // Under the stop's lock (G-28): a run starts wholly before a stop or not at all.
+      const c = await loadControls(tx, tid, true), company = await companyFigures(tx, tid, now);
       const stop: FollowUpStopReason | null = gate(c, await readGlobalKilled(tx, false), now)
         ?? ((await draftsToday(tx, tid, now)) >= c.settings.maxDraftsPerDay ? "daily_cap"
           : (await costSpent(tx, tid, "inquiry_followup", now)) >=
@@ -202,8 +180,9 @@ export const agentHandlers: Readonly<Record<string, ActionHandler>> = Object.fre
   },
   [STALL_RUN_ACTION]: {
     resolveTarget: resolveExistingRun,
-    handle: ({ tx, command, binding, now }) => {
+    async handle({ tx, command, binding, now, clock }) {
       const { payload: p } = parseOrFail(stallRunCommandSchema, command);
+      if (p.agentKind === "inquiry_followup") await requireRunUnheld(tx, binding.tenantId, p.runId, clock);
       return closeRunIfOpen(tx, binding.tenantId, p.runId, p.agentKind, "stalled", now);
     },
   },

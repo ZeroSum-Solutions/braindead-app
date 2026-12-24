@@ -90,7 +90,7 @@
     "id": "B08",
     "title": "Enforce allowances for a tenant with no paid plan",
     "why": "A tenant that never subscribed gets null plan limits, which means comped access (packages/core/src/billing/plan-gate.ts, planLimits; plans.md Known limits). The free marker limits site publishing only. Public sign-up would hand unlimited use to anyone.",
-    "done_when": "A revision of plans.md defines the allowances of a self-signed-up tenant (seats, resources, connections, tokens, emails, agent model budget) and the plan gate enforces each on the one action path. Operator-created and granted tenants keep their current behaviour. Tests walk sign-up, permitted agent use, hitting each limit, upgrade, payment failure and cancellation. The model-assisted agent and email allowance rows that PL-1 states but does not enforce are enforced or removed from the plan page.",
+    "done_when": "A revision of plans.md defines the allowances of a self-signed-up tenant (seats, resources, connections, tokens, emails, agent model budget) and the plan gate enforces each on the one action path. Operator-created and granted tenants keep their current behaviour. Tests walk sign-up, permitted agent use, hitting each limit, upgrade, payment failure and cancellation. The model-assisted agent and email allowance rows that PL-1 states but does not enforce are enforced or removed from the plan page. Revised by ZSB-69: the free allowances hold no AI drafting; a Solo trial, plan or tester grant holds it, and the tenant returns to the free allowances when that ends (plans.md PL-28).",
     "stage": "Stage 0: Base",
     "blast": "high",
     "depends_on": [
@@ -103,7 +103,7 @@
     "id": "B09",
     "title": "Public sign-up on preview: a new person creates a tenant and becomes its owner",
     "why": "Sign-ups are off and an operator script creates each tenant (apps/api/README.md, hosted notes; industry-templates.md scope). Nobody outside can start.",
-    "done_when": "On preview, a new email address signs up from a phone-size browser, receives a sign-in link, and lands on /setup as owner of a new tenant with a profile row and the self-sign-up allowances of B08. Sign-up is rate limited per address and per client address in the shared Postgres limiter. A two-tenant denial test under the runtime role covers the new write path. A Playwright live test covers sign-up through the general setup of B07. The operator script still works. Production stays closed until B16.",
+    "done_when": "On preview, a new email address signs up from a phone-size browser, receives a sign-in link, and lands on /setup as owner of a new tenant with a profile row and the self-sign-up allowances of B08: no card, and no AI drafting until the owner starts a trial or redeems a tester code (plans.md PL-28). Sign-up is rate limited per address and per client address in the shared Postgres limiter. A two-tenant denial test under the runtime role covers the new write path. A Playwright live test covers sign-up through the general setup of B07. The operator script still works. Production stays closed until B16.",
     "stage": "Stage 0: Base",
     "blast": "high",
     "depends_on": [
@@ -183,7 +183,7 @@
     "id": "B15",
     "title": "Release checks for the agent path",
     "why": "The Stage 0 gate asks for zero critical failures before production. No suite proves it today.",
-    "done_when": "One named test suite runs in CI and covers: a stale or expired approval, a destination changed after approval, a duplicate send or duplicate task, a stopped queue, a provider answer that is unknown after a timeout, consent withdrawn after approval, a cross-tenant attempt, and an interrupted owner session that resumes. Each case has at least one test that fails when the guard is removed. The suite's result is written to a release record file the promotion ticket reads.",
+    "done_when": "One named test suite runs in CI and covers: a stale or expired approval, a destination changed after approval, a duplicate send or duplicate task, a stopped queue, a provider answer that is unknown after a timeout, consent withdrawn after approval, a cross-tenant attempt, an interrupted owner session that resumes, and an AI draft refused on Free and refused again after a trial or a tester grant has ended (plans.md PL-28). Each case has at least one test that fails when the guard is removed. The suite's result is written to a release record file the promotion ticket reads.",
     "stage": "Stage 0: Base",
     "blast": "medium",
     "depends_on": [
@@ -198,7 +198,7 @@
     "id": "B16",
     "title": "Promote the model lane and public sign-up to production, and record the Stage 0 gate",
     "why": "Production opens only on evidence, not after one good preview run.",
-    "done_when": "The release checks of B15 show zero critical failures on the commit to be promoted. A person who did not build the product signs up on preview from a phone, completes the general setup and approves one agent-drafted reply from the queue; it is delivered once to the bound address. Cost per agent run is recorded. Then the production workers project gets the model key, production sign-up opens, a backup and a receipt are kept, and docs/gates/stage-0.md records each gate line with its proof.",
+    "done_when": "The release checks of B15 show zero critical failures on the commit to be promoted. A person who did not build the product signs up on preview from a phone, completes the general setup, starts a Solo trial or redeems a tester code (plans.md PL-28), switches the follow-up agent on and approves one agent-drafted reply from the queue; it is delivered once to the bound address. Cost per agent run is recorded. Then the production workers project gets the model key, production sign-up opens, a backup and a receipt are kept, and docs/gates/stage-0.md records each gate line with its proof.",
     "stage": "Stage 0: Base",
     "blast": "high",
     "depends_on": [
@@ -208,7 +208,8 @@
       "B10",
       "B13",
       "B14",
-      "B15"
+      "B15",
+      "B26"
     ],
     "existing_ticket": "ZSB-33",
     "status": "open"
@@ -216,7 +217,7 @@
   {
     "id": "B26",
     "title": "Agree the first-agent entitlement so the Stage 0 gate can pass",
-    "why": "The Stage 0 gate asks a fresh sign-up to approve an agent-drafted reply. Free and Solo have modelAgents false and the plan gate refuses a model agent for them, so the gate cannot pass as written (docs/vision.md section 5).",
+    "why": "The Stage 0 gate asks a fresh sign-up to approve an agent-drafted reply. Until 2026-12-24 Free and Solo both had modelAgents false, so the plan gate refused that draft (docs/vision.md section 5). Solo now has it (plans.md PL-28); tester codes (PL-29), who pays to send an approved email when the wallet is empty (plans.md Known limits, revision 13), the plan page's wording and the preview test are open.",
     "done_when": "plans.md, B08, B09, B15 and B16 agree on which fresh sign-up may draft a reply, how many drafts it gets, who pays and when access ends. A preview test proves the allowed path and a refused path.",
     "stage": "Stage 0: Base",
     "blast": "medium",

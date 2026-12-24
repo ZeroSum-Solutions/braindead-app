@@ -30,6 +30,9 @@ export const draftReplyCommandSchema = replyCmd("inbox.reply.draft", draftReplyI
 export const replyRefInputSchema = obj({ replyId: idSchema });
 export const resumeReplyInputSchema = obj({ replyId: idSchema, approvalId: idSchema });
 export const resumeReplyCommandSchema = replyCmd("inbox.reply.resume", resumeReplyInputSchema);
+/** A-16: withdraws a send bound to an address the customer left, and asks again for the current one. */
+export const rebindReplyInputSchema = obj({ replyId: idSchema, approvalId: idSchema, nextApprovalId: idSchema });
+export const rebindReplyCommandSchema = replyCmd("inbox.reply.rebind", rebindReplyInputSchema);
 /** A-16: binds approved destination; absent only on pre-A-16 proposals (refused destination_changed). */
 export const sendReplyInputSchema = obj({ replyId: idSchema, destination: z.lazy(() => sendDestinationSchema).nullable().optional() });
 export const sendReplyCommandSchema = replyCmd("inbox.reply.send", sendReplyInputSchema);
@@ -65,7 +68,10 @@ export const requestEntrySchema = obj({
   status: intakeStatusSchema, name: z.string(), notes: z.string().nullable(),
   booking: obj({ id: idSchema, resourceId: idSchema, startsAt: bookingInstantSchema, endsAt: bookingInstantSchema }).nullable(),
 });
-export const replyEntrySchema = obj({ type: z.literal("reply"), at: crmInstantSchema, reply: replyRecordSchema });
+/** `addressLocked` (connections.md C-33): this reply can go only to the address its order was placed from. Left out for every other reply. */
+export const replyEntrySchema = obj({
+  type: z.literal("reply"), at: crmInstantSchema, reply: replyRecordSchema, addressLocked: z.literal(true).optional(),
+});
 export const emailEntrySchema = obj({
   type: z.literal("email"), id: idSchema, at: crmInstantSchema, fromAddress: z.string(),
   fromName: z.string().nullable(), subject: z.string().nullable(), contentPending: z.boolean(),

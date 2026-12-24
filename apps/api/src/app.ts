@@ -8,8 +8,8 @@ import {
 } from "@zs/contracts";
 import {
   apiErrorBody, AuthUnavailable, authenticate, ConnectionsRefused, createBookingLinkProvider, createBrowserSession,
-  createConnectionsSession, createDocumentIntakeSession, createEnrichmentSession, createFollowUpAgent, createOutreachSession,
-  createShopifyClaimsSession, createTemplateSession, createTemplatedAgents, createTranscriptionSession, DatabaseUnavailable,
+  createConnectionsSession, createDocumentIntakeSession, createEnrichmentSession, createExportSession, createFollowUpAgent,
+  createOutreachSession, createShopifyClaimsSession, createTemplateSession, createTemplatedAgents, createTranscriptionSession, DatabaseUnavailable,
   mapError, SiteStoreUnavailable, type AutomationEdgeConfig, type DocumentIntakeConfig, type EnrichmentConfigInput,
   type FollowUpAgentConfig, type ImageDependencies, type OutreachAccessInput, type Session, type SessionCheck,
   type SiteCompiler, type StripeClient, type StripePlansClient, type TemplatedAgentsConfig, type TranscriptionConfig,
@@ -19,8 +19,8 @@ import { Unauthenticated, type TokenVerifier } from "./auth.js";
 import { responseHeaders } from "./response-headers.js";
 import { CORE_V1_ROUTES, MEDIA_UPLOAD_PATH, SITE_BLOB_PATH, mediaRoutes, siteRoutes } from "./routes/core.js";
 import {
-  AUTOMATION_SITES_PREFIX, activepiecesRoutes, agentKindRoutes, automationSiteRoutes, connectionsRoutes,
-  enrichmentRoutes, followUpRoutes, outreachRoutes, shopifyClaimsRoutes,
+  AUTOMATION_SITES_PREFIX, activepiecesRoutes, agentKindRoutes, agentStopRoutes, automationSiteRoutes, connectionsRoutes,
+  enrichmentRoutes, exportRoutes, followUpRoutes, outreachRoutes, shopifyClaimsRoutes,
 } from "./routes/features.js";
 import {
   browserRoutes, browserRunnerRoutes, intakeMemberRoutes, intakeWorkerAuth, intakeWorkerRoutes,
@@ -127,6 +127,7 @@ export function createApp(deps: AppDependencies) {
     ...(conn ? { connections: {
       connector: conn.connector, stateSecrets: conn.stateSecrets, limiter: conn.limiter ?? limiter(),
       ...(conn.reportQuota ? { report: conn.reportQuota } : {}), ...(conn.shopify ? { shopify: conn.shopify } : {}),
+      orderReplies: conn.orderReplies,
     } } : {}),
     ...(sites ? { sites } : {}), ...(images ? { images } : {}), ...(outreach ? { outreach } : {}),
   };
@@ -192,6 +193,7 @@ export function createApp(deps: AppDependencies) {
   if (conn?.shopify) app.route("/v1/shopify/claims", shopifyClaimsRoutes((c) => createShopifyClaimsSession(requestEdge(c), c.var.session.principal)));
   if (activepieces) app.route("/v1/integrations/activepieces", activepiecesRoutes(activepieces, requestEdge));
   app.route("/v1/agents/followup", followUpRoutes(followUp && ((c) => createFollowUpAgent(requestEdge(c), followUp))));
+  app.route("/v1/agents/stop", agentStopRoutes());
   const bookingLink = bookingCfg ? createBookingLinkProvider(bookingCfg) : null;
   const templated = { ...(deps.templated ?? { maxCandidatesPerRun: 20 }), ...(bookingLink ? { bookingLink } : {}) };
   app.route("/v1/agents", agentKindRoutes({
@@ -201,6 +203,7 @@ export function createApp(deps: AppDependencies) {
   if (browser) app.route("/v1/browser", browserRoutes(browser, (c) =>
     createBrowserSession(requestEdge(c), c.var.session.principal, { config: browser.config, artifacts: browser.artifacts })));
   app.route("/v1", enrichmentRoutes((c) => createEnrichmentSession(requestEdge(c), c.var.session.principal, enrichment)));
+  app.route("/v1/exports", exportRoutes((c) => createExportSession(requestEdge(c), c.var.session.principal)));
   if (transcription) app.route("/v1/transcriptions", transcriptionRoutes(transcriptionFor));
   if (intake) app.route("/v1/document-intake", intakeMemberRoutes(intakeFor));
 

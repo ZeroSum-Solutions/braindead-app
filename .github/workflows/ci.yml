@@ -64,8 +64,8 @@ jobs:
           python-version: "3.12.13"
       - run: python -I -B -m unittest discover -s tests -t . -v
 
-  # The Plane link script runs only on pull_request_target with secrets; this runs it against a
-  # fake Plane (no network, no secrets), so a change to which keys move a work item is tested.
+  # The Plane link script runs with secrets only after a merge, on main; this runs it against a fake
+  # GitHub and a fake Plane (no network, no secrets), so a change to it is tested before the merge.
   plane-link-script:
     name: plane-link script (fake Plane)
     runs-on: ubuntu-latest

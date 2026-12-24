@@ -4,7 +4,7 @@ import {
   ApiError, contactNotFound, defaultMessage, errorFromBody, isApiError, proposalNotFound, runNotFound, threadNotFound,
 } from "./errors";
 import {
-  ACTION_PAGE_SIZE, CONTACT_PAGE_SIZE, RUN_PAGE_SIZE, THREAD_PAGE_SIZE, toUpsertContactRequest,
+  ACTION_PAGE_SIZE, APPROVAL_PAGE_SIZE, CONTACT_PAGE_SIZE, RUN_PAGE_SIZE, THREAD_PAGE_SIZE, toUpsertContactRequest,
   type BusinessProfileView, type ListResult, type ReadOptions, type WriteOptions, type ZsApi,
 } from "./types";
 
@@ -302,6 +302,9 @@ export function createHttpClient(config: HttpClientConfig): HttpApi {
       actRes(`${MEDIA}/variants`, { sourceAssetId, preset, params: params ?? {} }, C.imageVariantOutputSchema, o),
     requestVariantApproval: ({ variantId, sha256 }, o) => act(varUrl(variantId, "/approval"), { sha256 }, variantApprovalSchema, o),
     rejectImageVariant: ({ variantId, sha256 }, o) => actRes(varUrl(variantId, "/reject"), { sha256 }, C.imageVariantOutputSchema, o),
+    listApprovals: (q = {}, o) => pageOf(APP, C.approvalPageSchema, q, APPROVAL_PAGE_SIZE, o, { status: "pending" }),
+    countApprovals: g(`${APP}/summary`, C.approvalSummarySchema),
+    rejectApproval: (id, o) => actRes(`${APP}/${enc(id)}/reject`, {}, C.approvalOutputSchema, o),
     approveApproval: (id, o) => act(`${APP}/${enc(id)}/approve`, {}, C.approveApprovalResponseSchema, o),
     getFollowUpStatus: g(FOLLOW_UP, C.followUpStatusSchema),
     updateFollowUpSettings: (i, o) => actRes(`${FOLLOW_UP}/settings`, pick(i, FOLLOW_UP_KEYS), C.followUpStatusOutputSchema, o, "PUT"),

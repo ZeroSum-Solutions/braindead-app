@@ -1,7 +1,7 @@
 // Approval rows and shared checks (approvals.md A-3, A-7, A-10, A-15, A-16). The A-11 reads are in reads.ts.
 import * as C from "@zs/contracts";
 import type { Transaction } from "@zs/db";
-import { asObj, qFirst } from "../common.js";
+import { asObj, qFirst, readLocked } from "../common.js";
 import { deliveryContentDigest } from "../delivery/policy.js";
 import { sendDigest } from "../templates/render.js";
 
@@ -34,7 +34,7 @@ function sendView(r: ApprovalRow): C.ApprovalSend | null {
   };
 }
 /** As an action stores it: without the names that only the A-11 reads add (A-17). */
-export const approvalRecord = (r: ApprovalRow, now: Date): Omit<C.ApprovalRecord, "contact" | "requester"> => ({
+export const approvalRecord = (r: ApprovalRow, now: Date): C.ApprovalRecord => ({
   id: r.id, tenantId: r.tenant_id, actionType: r.action_type,
   target: { tenantId: r.tenant_id, type: r.target_type, id: r.target_id }, payload: r.payload, summary: r.summary,
   status: r.status, standing: standing(r, now), requestedBy: r.requested_by, requestedAt: r.requested_at.toISOString(),
@@ -42,9 +42,17 @@ export const approvalRecord = (r: ApprovalRow, now: Date): Omit<C.ApprovalRecord
   revokedBy: r.revoked_by, revokedAt: iso(r.revoked_at), revokeNote: r.revoke_note,
   executedActionId: r.executed_action_id, send: sendView(r),
 });
-export const loadApproval = async (tx: Transaction, tId: string, id: string, lock?: "update" | "share") =>
-  (await qFirst<ApprovalRow>(tx, `SELECT ${APPROVAL_COLUMNS} FROM ${APPROVAL_FROM}
-    WHERE a.tenant_id=$1 AND a.id=$2${lock ? ` FOR ${lock.toUpperCase()} OF a` : ""}`, [tId, id])) ?? null;
+export const loadApproval = async (tx: Transaction, tId: string, id: string, lock?: "update" | "share") => {
+  const read = () => qFirst<ApprovalRow>(tx, `SELECT ${APPROVAL_COLUMNS} FROM ${APPROVAL_FROM}
+    WHERE a.tenant_id=$1 AND a.id=$2${lock ? ` FOR ${lock.toUpperCase()} OF a` : ""}`, [tId, id]);
+  return (await (lock ? readLocked(read) : read())) ?? null;
+};
+export const insertApproval = (tx: Transaction, tId: string, requestedBy: string, now: Date, r: {
+  approvalId: string; summary: string; expiresInMinutes: number;
+  action: { actionType: string; target: { type: string; id: string }; payload: C.JsonValue };
+}) => tx.query(`INSERT INTO approvals (tenant_id,id,action_type,target_type,target_id,payload,summary,requested_by,requested_at,expires_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [tId, r.approvalId, r.action.actionType, r.action.target.type, r.action.target.id,
+    JSON.stringify(r.action.payload), r.summary, requestedBy, now, new Date(now.getTime() + r.expiresInMinutes * 60_000)]);
 export const approvedBinding = (r: ApprovalRow): C.ActionBinding | null =>
   r.status !== "approved" || r.decided_by === null ? null : {
     tenantId: r.tenant_id, actorId: r.decided_by, actionType: r.action_type,
