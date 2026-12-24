@@ -34,9 +34,10 @@ export * from "./sites/index.js";
 export * from "./images/index.js";
 export { findMembership, listMembers, lockMembership, memberHandlers, requireMember, type MemberAccess } from "./members/index.js";
 export {
-  APPROVAL_POLICIES, approvalForAction, approvalHandlers, approvalPolicy, checkApproval, listApprovals,
+  APPROVAL_POLICIES, approvalForAction, approvalHandlers, approvalPolicy, checkApproval,
   resolveStoredApproval, type ApprovalCheck, type ApprovalPolicy,
 } from "./approvals/index.js";
+export { listApprovals } from "./approvals/reads.js";
 export { isFresh, listSourceRecords, requireFresh, SOURCE_SUBJECTS, sourceHandlers } from "./sources/index.js";
 export * from "./delivery/index.js";
 export * from "./outreach/index.js";

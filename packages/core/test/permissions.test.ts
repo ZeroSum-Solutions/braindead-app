@@ -117,7 +117,7 @@ function operations(s: Session, actorId: string = randomUUID()) {
   const k = () => randomUUID(), o = ownerS;
   const cur = async () => (await o().listDeals({ limit: 100 })).items.find((d) => d.id === t.dealId)!;
   const groups: [Permission | null, Record<string, () => Promise<unknown>>][] = [
-    [null, { me: () => s.me(), listApprovals: () => s.listApprovals({}), getBusiness: () => s.getBusiness(),
+    [null, { me: () => s.me(), listApprovals: () => s.listApprovals({}), countApprovals: () => s.countApprovals(), getBusiness: () => s.getBusiness(),
       getSetup: () => s.getSetup() }],
     ["calendar", {
       createBooking: () => s.createBooking({ resourceId: t.resourceId,

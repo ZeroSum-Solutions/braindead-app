@@ -1,6 +1,6 @@
 # M3b: approval and source records
 
-Status: contract for M3b (2026-10-20), revision 6 (2026-11-22). Revision 2 (review round 1):
+Status: contract for M3b (2026-10-20), revision 7 (2026-12-24). Revision 2 (review round 1):
 A-2, A-6, A-7, A-14, F-5. Revision 3 (audit B1): F-4 limits `observedAt` to UTC years 0001
 through 9999, the range CRM consent (crm.md C-9) and booking instants also apply. Records and
 replays accept any stored UTC ISO instant, and a derived `fresh_until` or a clock outside the
@@ -10,6 +10,8 @@ adds A-15, a standing approval of one message template revision, for the templat
 Revision 6 (2026-11-22, ZSB-41): adds A-16, an approved send binds the normalized destination
 and the rendered subject and body as shown to the approver, and a change of address voids it.
 A-11 reads gain the `send` view. A-1..A-15 are otherwise unchanged.
+Revision 7 (2026-12-24, ZSB-25): `status=pending` in A-11 leaves out expired requests, and
+A-17 adds what the approvals queue shows and counts. The rest is unchanged.
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
 
 Scope: two tenant records the rest of M3 builds on.
@@ -22,9 +24,9 @@ Scope: two tenant records the rest of M3 builds on.
   until when it counts as fresh. Readers that act on a fact (an agent, a delivery, a sync)
   require a fresh record instead of trusting whatever row is there.
 
-Out of scope: approval UI in the dashboard (M3c renders approvals next to inbox drafts),
-multi-step or quorum approvals, automatic expiry jobs, provider syncs (M5), standing approvals
-of anything but a message template revision (A-15).
+Out of scope: how a screen looks (the dashboard's queue is in `apps/dashboard/README.md`; the
+rules it needs are A-11, A-12 and A-17), multi-step or quorum approvals, automatic expiry jobs,
+provider syncs (M5), standing approvals of anything but a message template revision (A-15).
 
 ## Evidence and decisions
 
@@ -148,9 +150,13 @@ A worker delivers an event whose action ran under a stored approval only while i
 is `approved` (not `revoked`, not `expired`).
 
 **A-11. Reads.** `GET /v1/approvals` (newest first, keyset cursor, optional `status`) and
-`GET /v1/approvals/:id`. Members holding `approve` see every approval; other members see
-only the ones they requested (another member's approval answers `NotFound`). Each record
-carries `standing` and `executedActionId` (the action that ran under it, or null).
+`GET /v1/approvals/:id`. `status=pending` means still open to a decision: stored `pending` and
+`now < expires_at` (A-3). The filter runs in the query, before the page is cut, so expired
+requests never use up a page or hide a live one behind the cursor. Any other `status` is the
+stored one, and a list without `status` still holds expired requests, with that `standing`.
+Members holding `approve` see every approval; other members see only the ones they requested
+(another member's approval answers `NotFound`). Each record carries `standing` and
+`executedActionId` (the action that ran under it, or null).
 
 **A-12. Summary is the requester's text.** The approver UI must render the action type,
 target and payload; `summary` is a hint written by the requester and is never the only thing
@@ -249,6 +255,23 @@ message to one address, not to whatever address the contact has when the worker 
   `destination: null` and keep the earlier rule: they go to the contact's current address.
   Deliveries ingested before revision 6 have no bound address and keep that rule too.
 
+**A-17. The approvals queue (revision 7).** One list shows an owner every pending approval of
+every action type, whatever client renders it, so what a card needs comes from the API:
+- `GET /v1/approvals/summary` answers `{pending: n}`: the number of rows the caller's own
+  `status=pending` list holds at that instant, under the same visibility (A-11) and expiry.
+- `requester` says who asked: `{kind: "person", memberId, role, email}` for a member (all three
+  null once they left the team), `{kind: "agent", agent}` for an agent kind, or `{kind:
+  "system", name}` for a service principal, with the names the action log uses.
+- `contact` is `{id, displayName}` of the customer the approval concerns: the recipient of an
+  `inbox.reply.send`, or the target of an action on a contact. Null for any other action and
+  when the contact is gone. The name is the current one; the address a send goes to is the
+  bound `send.destination` (A-16), never the contact's current address.
+- Both fields are filled by the A-11 reads only. An action's stored result is kept for good, so
+  there they are null: neither the customer's name nor the requester's email is copied into it.
+- A card of a send shows the contact's name, `send.destination`, the channel, the full subject
+  and body, the requester and the expiry. Any other card shows the action type, the target and
+  the payload (A-12).
+
 ## Source record
 
 **F-1. Table.** `source_records` (migration `20261020100100_source_records.sql`): `tenant_id`,
@@ -306,6 +329,11 @@ recently observed first, each with `fresh`. Same permission as F-2.
   concurrent approve-run and revoke, binding immutability under the runtime role, partial
   revocation and decision columns refused, the clock read after the row lock, a failed run
   retried with a fresh key, reserved run keys refused.
+- A-11, A-17: `packages/core/test/approvals-queue.test.ts` under the runtime role: a first page
+  that would be full of expired requests, the next cursor, the instant of expiry between two
+  pages, the count, staff and tenant B, the recipient's name beside a bound address that has
+  since changed, each kind of requester, another tenant's contact never named, and no name in a
+  stored result.
 - `packages/core/test/sources.test.ts`: observe, monotonic replays, freshness edges, subject
   ownership, permission per subject, `requireFresh`, lock order that differs from clock order.
 - API and MCP tests cover the routes and tools.
@@ -361,3 +389,14 @@ owner approves revision 2; a reminder from revision 1 still in the outbox is not
 - Booking and voice notices are not owner-approved sends and stay unbound (`destination` null).
 - A templated send blocked `destination_changed` leaves its run decision `queued`, so a later run
   does not queue a replacement for the same booking. Recovery is ZSB-65.
+
+## Known limits (A-17)
+
+- An approved action whose run failed (A-6) is `approved`, not `pending`, so the queue and the
+  count no longer hold it. Its decider retries it with `approve` (A-6).
+- When a draft reply is discarded by a member who may not withdraw its approval (A-8), that
+  approval stays pending until it is decided or expires. Approving it answers `not_draft` and
+  sends nothing.
+- The new fields default to null in `approvalRecordSchema`, so a client built with revision 7
+  also reads an older API. An older dashboard refuses the new fields: deploy the dashboard
+  before the API, or both together.
