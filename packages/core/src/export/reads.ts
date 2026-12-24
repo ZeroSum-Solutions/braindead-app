@@ -23,9 +23,10 @@ async function loadPeople(tx: Transaction, tenantId: string) {
   const members = await qAll<{ id: string; user_id: string | null; email: string }>(tx,
     "SELECT id,user_id,email FROM tenant_members WHERE tenant_id=$1", [tenantId]);
   const byUser = new Map(members.map((m) => [m.user_id, m.email])), byMember = new Map(members.map((m) => [m.id, m.email]));
+  const label = (s: { kind: string; name: string }) => `${s.kind}:${s.name}`;
   // `inboundEmailActorId`: GET /v1/actions has no name for it yet, and a bare ID would read as a former member.
-  const names = new Map([[derivedId(tenantId, "inbound-email", "actor"), "system:inbound_email"]]);
-  for (const [id, s] of services) names.set(id, `${s.kind}:${s.kind === "agent" ? s.agent : s.name}`);
+  const names = new Map([[derivedId(tenantId, "inbound-email", "actor"), label({ kind: "system", name: "inbound_email" })]]);
+  for (const [id, s] of services) names.set(id, label({ kind: s.kind, name: s.kind === "agent" ? s.agent : s.name }));
   return {
     services, user: (id: string | null) => id === null ? null : byUser.get(id) ?? names.get(id) ?? id,
     member: (id: string | null) => id === null ? null : byMember.get(id) ?? id,
