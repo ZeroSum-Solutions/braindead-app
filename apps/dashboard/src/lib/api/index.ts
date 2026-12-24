@@ -10,7 +10,7 @@ import type { ZsApi } from "./types";
 export * from "./errors";
 export type * from "./types";
 export {
-  ACTION_PAGE_SIZE, bookingCustomerName, byContactName, CONTACT_IDS_PER_CALL, CONTACT_PAGE_SIZE,
+  ACTION_PAGE_SIZE, APPROVAL_PAGE_SIZE, bookingCustomerName, byContactName, CONTACT_IDS_PER_CALL, CONTACT_PAGE_SIZE,
   matchesSearch, normalizePhone, RUN_PAGE_SIZE, THREAD_PAGE_SIZE,
 } from "./types";
 
@@ -27,6 +27,8 @@ export function createApi(config: { mode?: string | undefined } = readEnvConfig(
     return {
       api: {
         ...demo, ...sites.api, ...media.api,
+        // An image's approval lives with the images; every other one waits in the queue.
+        approveApproval: (id, o) => (media.holdsApproval(id) ? media.api : demo).approveApproval(id, o),
         ...createDemoTranscripts(opts), ...createDemoActions(opts), ...createDemoDocumentIntake(opts),
       },
       mode: "demo",

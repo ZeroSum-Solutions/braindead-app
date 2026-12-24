@@ -30,8 +30,8 @@ Scope: two tenant records the rest of M3 builds on.
   until when it counts as fresh. Readers that act on a fact (an agent, a delivery, a sync)
   require a fresh record instead of trusting whatever row is there.
 
-Out of scope: how a screen looks (the dashboard's queue screen is a later change; the rules
-it needs are A-11, A-12 and A-17), multi-step or quorum approvals, automatic expiry jobs,
+Out of scope: how a screen looks (the dashboard's queue screen is in `apps/dashboard/README.md`;
+the rules it needs are A-11, A-12, A-16 and A-17), multi-step or quorum approvals, automatic expiry jobs,
 provider syncs (M5), standing approvals of anything but a message template revision (A-15).
 
 ## Evidence and decisions

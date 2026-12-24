@@ -111,7 +111,7 @@ waits for a named gate. "Park" means stop adding to it until a stage calls for i
 |---|---|---|
 | Action path, idempotency, outbox (`README.md`) | Foundation | It is the trust layer. Every agent acts through it |
 | Tenancy, RLS, members (`AGENTS.md` hard rules) | Foundation | Built and tested. Missing only the public door |
-| `approvals.md` | Foundation | Approvals bind the action, the wording and, since B03 (ZSB-41), the address. There is no single queue screen yet |
+| `approvals.md` | Foundation | Approvals bind the action, the wording and, since B03 (ZSB-41), the address. `/approvals` lists every pending one (B04, ZSB-25) |
 | `agents.md` | Foundation | Good controls. Seats and durable tasks are G-23 to G-27; no hosted entry point queues or works a task yet |
 | `inbox-home.md` | Foundation | Inbox is where triage lands; Home becomes Today |
 | `business-profile.md` | Foundation, needs a revision | Holds name, description and services. Hours, tone, policies and provenance are missing |

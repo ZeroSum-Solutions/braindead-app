@@ -271,6 +271,23 @@ The pipeline board shows each deal's value, lead source and won date, and "Detai
 currency (USD by default) and lead source with the deal's revision; a stale one reloads the
 deal as a stage move does.
 
+Approvals (`/approvals`; `docs/requirements/approvals.md` A-11, A-12, A-16, A-17) lists what still
+waits for a decision, newest first, 20 at a time ("Show older"), from
+`/v1/approvals?status=pending`. A send card shows the customer's name and the address the send is
+bound to, the channel, the whole subject and message, who asked and when it expires. Any other
+card shows the action type, the record and every field of the payload that will run. The server
+decides what is pending, who sees it and what an approval runs; the screen only words it
+(`src/components/approvals/approvals-model.ts`). Members with `approve` (owners) get "Approve" and
+"Reject"; staff see their own requests with no buttons. Each decision sends one key per approval
+and choice, so "Try again" after a lost answer repeats it safely. A decision that failed keeps its
+card and says why until it is tried again or dismissed; when the customer's address changed
+(409 `destination_changed`), nothing was sent and the new address waits as a card of its own.
+An action that was approved and then refused has left the pending list, so its card stays through a
+trip to Customers or Plan, until the page is reloaded or the person signs out. Offline, a decision
+fails at once and is never sent later. The list reloads on every visit, after each decision and when
+the connection comes back, never on a timer. Home shows owners a row with the count from
+`/v1/approvals/summary` that links here, and counts it under "needs you today".
+
 Agents (`docs/requirements/agents.md` G-11) reads the inquiry follow-up agent from
 `/v1/agents/followup`: on or off, stopped (by you or a team member, when, and the note), the
 operator's stop for every business, and why it cannot draft right now (`blockedBy`), all in
