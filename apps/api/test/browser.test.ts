@@ -60,7 +60,7 @@ const httpHooks = (c: BrowserClaim): BrowserHooks => {
     beforeStep: async () => {
       const admission = browserAdmissionSchema.parse(await check("/control", 200));
       if (admission.stop === null) step = admission.step;
-      expect((await runnerCall(`/runs/${c.runId}/control`, { lease: c.leaseToken })).status).toBe(409); // One open step at a time.
+      expectErr(await runnerCall(`/runs/${c.runId}/control`, { lease: c.leaseToken }), 409, "Conflict", { reason: "step_open" });
       return admission;
     },
     recordStep: (body) => check("/events", 201, { body: { ...body, step } }),
