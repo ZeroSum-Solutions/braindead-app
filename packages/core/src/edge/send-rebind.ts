@@ -8,19 +8,20 @@ import { derivedId } from "./ids.js";
 import type { ReplyFlowHost } from "./reply-flow.js";
 
 export function createSendRebind({ tenantId, run, runApproved, read }: Pick<ReplyFlowHost, "tenantId" | "run" | "runApproved" | "read">) {
-  // Names the approval too, so a key the caller also used elsewhere cannot answer for this one. `inbox:` is reserved.
-  const stepKey = (approvalId: string, k: string) => `inbox:move:${derivedId(tenantId, k, approvalId, "move")}`;
-  /** One action (A-16): a failure leaves the request as it was, and a retry with the same key replays the answer. */
+  // One key moves one request. `inbox:` is reserved, so no caller can name this key.
+  const stepKey = (k: string) => `inbox:move:${derivedId(tenantId, k, "move")}`;
+  /** One action (A-16): a failure leaves the request as it was, a retry with the same key replays the answer, and the
+   *  same key for another request is an IdempotencyConflict. */
   const rebind = async (approvalId: string, replyId: string, k: string) => {
-    const key = stepKey(approvalId, k), { id: _id, ...rest } = keyedEnvelope(tenantId, key, "inbox_reply", replyId);
+    const key = stepKey(k), { id: _id, ...rest } = keyedEnvelope(tenantId, key, "inbox_reply", replyId);
     const next = parseInput(C.approvalOutputSchema, await run({ actionType: REBIND_REPLY_ACTION, ...rest,
       payload: { replyId, approvalId, nextApprovalId: keyedEnvelope(tenantId, key, "approval").id } }), "result").result;
     return destinationChanged(next.send?.destination ?? null, { approvalId: next.id });
   };
   return {
-    /** The reply, when a call with this key already moved this request: `rebind` then gives the same answer again. */
-    moved: async (tx: Transaction, approvalId: string, k: string) => (await qFirst<{ id: string }>(tx,
-      "SELECT target->>'id' AS id FROM actions WHERE tenant_id=$1 AND idempotency_key=$2", [tenantId, stepKey(approvalId, k)]))?.id ?? null,
+    /** The reply whose request a call with this key already moved: `rebind` then answers for this approval. */
+    moved: async (tx: Transaction, k: string) => (await qFirst<{ id: string }>(tx,
+      "SELECT target->>'id' AS id FROM actions WHERE tenant_id=$1 AND idempotency_key=$2", [tenantId, stepKey(k)]))?.id ?? null,
     rebind,
     /** A-7. A send refused for its address, or one that another call moved first, answers through `rebind`. */
     async run(approvalId: string, k: string): Promise<C.ActionResult> {

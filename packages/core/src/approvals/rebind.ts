@@ -14,12 +14,12 @@ export const rebindReplyHandler = actionHandler(
     const stale = await loadApproval(tx, t, p.approvalId, "update");
     if (!stale || stale.action_type !== SEND_REPLY_ACTION || stale.target_type !== "inbox_reply" || stale.target_id !== p.replyId)
       throw new C.TenantDenied();
-    if (stale.status !== "pending" && stale.status !== "approved")
-      throw new C.Conflict("The approval was already decided", { reason: "approval_not_pending" });
-    // A sent reply is no longer a draft, so this also refuses to withdraw an approval whose send already ran.
+    // The reply answers first: a discard withdraws its approval too. A sent one also means the approval's send already ran.
     const reply = (await qFirst<{ status: C.ReplyStatus }>(tx,
       "SELECT status FROM inbox_replies WHERE tenant_id=$1 AND id=$2 FOR UPDATE", [t, p.replyId]))!;
     if (reply.status !== "draft") throw new C.Conflict("The reply is no longer a draft", { reason: "not_draft", status: reply.status });
+    if (stale.status !== "pending" && stale.status !== "approved")
+      throw new C.Conflict("The approval was already decided", { reason: "approval_not_pending" });
     await tx.query(`UPDATE approvals SET status='revoked',revoked_by=$3,revoked_at=$4,revoke_note='destination_changed'
       WHERE tenant_id=$1 AND id=$2`, [t, stale.id, actorId, now]);
     await insertApproval(tx, t, stale.requested_by, now, { approvalId: p.nextApprovalId, summary: stale.summary,

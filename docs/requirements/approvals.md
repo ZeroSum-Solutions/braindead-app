@@ -1,6 +1,6 @@
 # M3b: approval and source records
 
-Status: contract for M3b (2026-10-20), revision 8 (2026-12-24). Revision 2 (review round 1):
+Status: contract for M3b (2026-10-20), revision 10 (2026-12-24). Revision 2 (review round 1):
 A-2, A-6, A-7, A-14, F-5. Revision 3 (audit B1): F-4 limits `observedAt` to UTC years 0001
 through 9999, the range CRM consent (crm.md C-9) and booking instants also apply. Records and
 replays accept any stored UTC ISO instant, and a derived `fresh_until` or a clock outside the
@@ -12,7 +12,7 @@ and the rendered subject and body as shown to the approver, and a change of addr
 A-11 reads gain the `send` view. A-1..A-15 are otherwise unchanged.
 Revision 7 (2026-12-24, ZSB-25): `status=pending` in A-11 leaves out expired requests, and
 A-17 adds what the approvals queue shows and counts. The rest is unchanged.
-Revision 8 (2026-12-24, ZSB-25): A-16's re-approve rule also covers an `approve` by approval
+Revision 10 (2026-12-24, ZSB-25): A-16's re-approve rule also covers an `approve` by approval
 ID (A-6), so a send whose address changed comes back to the queue instead of staying approved
 and unsent. A-11 says when a read takes the time.
 Code follows this file; a change to a numbered rule needs a new revision of this file first.
@@ -252,7 +252,7 @@ message to one address, not to whatever address the contact has when the worker 
   pending with the same 409, not approved. A call that withdrew a stale proposal and failed
   before proposing again finishes both steps on a retry with the same key.
   An approval another owner decided stays theirs (409 `approved_by_other`) before any of this.
-- Re-approve by approval ID (revision 8). `POST /v1/approvals/:id/approve` (A-6) approves
+- Re-approve by approval ID (revision 10). `POST /v1/approvals/:id/approve` (A-6) approves
   exactly the approval it names. When its run is refused `destination_changed`, one action,
   `inbox.reply.rebind` `{ replyId, approvalId, nextApprovalId }` (permission `approve`, never
   proposed itself), withdraws that approval (note `destination_changed`) and proposes the send
@@ -262,8 +262,9 @@ message to one address, not to whatever address the contact has when the worker 
   the owner approves the new address after seeing it. The call never approves the new proposal
   itself. A failure before the action commits leaves the approval as it was, and its decider
   finishes with any key. After it, the same key gives the same answer and creates nothing more,
-  and any other key finds the named approval `approval_not_pending`. A reply that is no longer a
-  draft (sent or discarded meanwhile) is refused `not_draft` and nothing is withdrawn or proposed.
+  the same key for another approval is refused (`IdempotencyConflict`), and any other key finds
+  the named approval `approval_not_pending`. A reply that is no longer a draft (sent or discarded
+  meanwhile) is refused `not_draft` and nothing is withdrawn or proposed.
   An approval withdrawn for any other reason keeps A-7's `approval_not_approved`.
   When the customer has no address left, the new proposal is bound to none
   (`destination: null`). Approving that one is refused `no_email` and leaves it approved and
@@ -369,9 +370,10 @@ recently observed first, each with `fresh`. Same permission as F-2.
   send; two-tenant denial on the template tables.
 
 - A-16, by approval ID: `packages/core/test/approvals-changed-address.test.ts` (nothing sent, the
-  stale request withdrawn and one new one queued; the same key replays; a failure halfway changes
-  nothing; a reply discarded or sent meanwhile gets no request; two calls at once make one new
-  request, and the losing key hears `approval_not_pending`; an approved request whose run never
+  stale request withdrawn and one new one queued; the same key replays and is refused for any
+  other request; a failure halfway changes nothing; a reply discarded or sent meanwhile gets no
+  request; two calls at once make one new request, and the losing key hears
+  `approval_not_pending`; an approved request whose run never
   happened; who asked and the time limit are kept; no address left, then a new one; an
   unchanged send, a sent one and a staff caller stay as before).
 - A-16: `packages/core/test/m3-reply-delivery.test.ts` (owner draft: the approval read shows

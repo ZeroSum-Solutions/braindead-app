@@ -112,6 +112,12 @@ describe("approving a send whose address changed (A-16)", () => {
     const discards = during("move", gone.approvalId, () => s(staff).discardReply(gone.replyId, {}, uid()));
     expect((await refused(gone.approvalId, uid(), discards)).details).toMatchObject({ reason: "not_draft", status: "discarded" });
     expect(await props(gone.replyId)).toMatchObject([{ status: "approved" }]);
+    // An owner's discard withdraws the approval as well; the answer is still about the reply.
+    const own = await draft();
+    await move(own.contactId, address());
+    const drops = during("move", own.approvalId, () => s().discardReply(own.replyId, {}, uid()));
+    expect((await refused(own.approvalId, uid(), drops)).details).toMatchObject({ reason: "not_draft", status: "discarded" });
+    expect(await props(own.replyId)).toMatchObject([{ status: "revoked" }]);
 
     // The address comes back and another call of the same owner sends to it before this one can move the request.
     const back = await draft();
@@ -172,12 +178,18 @@ describe("approving a send whose address changed (A-16)", () => {
     await expect(s().approveReply(one.replyId, {}, key)).rejects.toMatchObject({ details: { reason: "destination_changed" } });
     expect((await refused(two.approvalId, key)).details.reason).toBe("destination_changed");
     for (const d of [one, two]) expect((await props(d.replyId)).map((p) => p.status)).toEqual(["revoked", "pending"]);
-    // Nor by one used for another request here.
-    const [three, four] = [await draft(), await draft()], shared = uid();
-    for (const d of [three, four]) {
-      await approveOnly(d.approvalId); await move(d.contactId, address());
-      expect((await refused(d.approvalId, shared)).details.approvalId).toBe((await pending(d.replyId))[0]!.id);
-    }
+  });
+
+  it("refuses the key that moved one request for any other, also when it only retried a failed send", async () => {
+    const [d, other, stuck] = [await draft(), await draft(), await draft()], key = uid();
+    for (const x of [d, stuck]) { await approveOnly(x.approvalId); await move(x.contactId, address()); }
+    const first = await refused(d.approvalId, key);
+    for (const id of [first.details.approvalId!, other.approvalId, stuck.approvalId])
+      expect(await refused(id, key)).toMatchObject({ code: "IdempotencyConflict" });
+    expect(await Promise.all([d, other, stuck].map(async (x) => (await props(x.replyId)).map((p) => p.status))))
+      .toEqual([["revoked", "pending"], ["pending"], ["approved"]]);
+    expect((await refused(d.approvalId, key)).details).toEqual(first.details);
+    expect((await Promise.all([d, other, stuck].map((x) => sent(x.replyId)))).flat()).toEqual([]);
   });
 
   it("only moves the send its approval names", async () => {

@@ -571,7 +571,8 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
       // A-6/P0-2: if already approved by caller and not yet executed, retry execution without re-approving.
       const { moved, decided } = await read("approve", async (tx) => {
         const row = await approvals.loadApproval(tx, tenantId, id);
-        if (row?.status === "revoked") return { moved: await sends.moved(tx, id, rest.idempotencyKey), decided: null };
+        const moved = await sends.moved(tx, rest.idempotencyKey); // After the row, so a move seen there is seen here.
+        if (moved) return { moved, decided: null };
         if (!row || row.status !== "approved" || row.decided_by !== actorId || row.executed_action_id !== null)
           return { moved: null, decided: null };
         return { moved: null, decided: (await qFirst<{ id: string; result: C.JsonValue }>(tx,
@@ -579,7 +580,7 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
             AND target->>'type'='approval' AND target->>'id'=$2 AND actor_id=$3 ORDER BY created_at LIMIT 1`,
           [tenantId, id, actorId])) ?? null };
       });
-      if (moved) throw await sends.rebind(id, moved, rest.idempotencyKey); // A-16: this key moved it already; same answer.
+      if (moved) throw await sends.rebind(id, moved, rest.idempotencyKey); // A-16: the same answer again, or a conflict when it moved another.
       const out = decided ? { actionId: decided.id, result: decided.result }
         : await run({ actionType: "approval.approve", ...rest, payload: toJson({ approvalId: id, ...req }) });
       return { approval: parseInput(C.approvalOutputSchema, out, "result"), execution: await sends.run(id, rest.idempotencyKey) };
