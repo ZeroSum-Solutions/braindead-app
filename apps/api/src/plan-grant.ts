@@ -5,7 +5,7 @@ import { hubPlanSchema, uuidSchema, type HubPlan } from "@zs/contracts";
 import { clearPlanGrant, PLAN_GRANT_BY_MAX, PLAN_GRANT_NOTE_MAX, readPlanGrant, setPlanGrant, type PlanGrantState } from "@zs/core";
 import { asService } from "@zs/db";
 import { describeError, refuser, sameJson } from "./hosted.js";
-import { DryRunRollback, HOSTED_MODE_OPTIONS, readTenantName, runDryRollback, runManagedFlow } from "./script-utils.js";
+import { DryRunRollback, HOSTED_MODE_OPTIONS, parseEndFlag, readTenantName, runDryRollback, runManagedFlow } from "./script-utils.js";
 
 export type PlanGrantRequest =
   | { readonly kind: "set"; readonly plan: HubPlan; readonly until: Date | null; readonly note: string; readonly by: string }
@@ -46,16 +46,7 @@ const BODY_FLAGS = {
   note: { type: "string" }, by: { type: "string" }, clear: { type: "boolean", default: false }, ...HOSTED_MODE_OPTIONS,
 } as const;
 
-/** PL-24: date-only ends at 23:59:59.999Z; rejects rolled-over calendar dates like 2027-02-30. */
-export function parseGrantUntil(value: string): Date {
-  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  const instant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(value);
-  if (!dateOnly && !instant) refuse("--until must be a date (2027-01-31) or an instant with its offset (2027-01-31T17:00:00Z)");
-  const day = value.slice(0, 10), midnight = new Date(`${day}T00:00:00.000Z`);
-  if (Number.isNaN(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== day) refuse("--until is not a real date");
-  const date = new Date(dateOnly ? `${value}T23:59:59.999Z` : value);
-  return Number.isNaN(date.getTime()) ? refuse("--until is not a real date") : date;
-}
+export const parseGrantUntil = (value: string): Date => parseEndFlag("--until", value, refuse);
 
 export function parsePlanGrantFlags(
   argv: readonly string[], options: { readonly hosted: boolean; readonly resolve: (path: string) => string },

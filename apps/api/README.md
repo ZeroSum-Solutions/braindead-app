@@ -149,6 +149,42 @@ workers, then the API. An older worker ignores holds and would send a held messa
 go after the API. Nobody uses the stop until the old API's last request has ended (30 seconds). To roll back, roll back the API only, and first settle the tenants that are stopped or
 have held messages: the older API can neither resume them nor stop their agents (G-28 has the steps).
 
+## Make tester codes
+
+`db:tester-codes` makes a batch of codes, each good for 14 days of Solo with no card, for one email address, once
+(docs/requirements/plans.md PL-29). The owner approves a batch before its codes exist: a dry run prints the addresses, the
+expiry, the most the batch can cost in model calls and a digest of all that, and `--apply` refuses any other batch.
+
+```sh
+# people.txt holds one address on a line. It and the codes file must be outside every git repository: this one is public.
+DATABASE_URL=postgres://postgres@127.0.0.1:55432/zs_dev mise exec -- pnpm --filter @zs/api db:tester-codes \
+  --issue --batch friends-1 --emails ~/tester-codes/people.txt --expires 2027-01-31 --approved-by Dana --by Sam --dry-run
+# After the approval: --approve is the digest that was printed. --codes and --receipt must not exist yet.
+DATABASE_URL=... mise exec -- pnpm --filter @zs/api db:tester-codes \
+  --issue --batch friends-1 --emails ~/tester-codes/people.txt --expires 2027-01-31 --approved-by Dana --by Sam \
+  --apply --approve <digest> --codes ~/tester-codes/friends-1.csv --receipt ~/tester-codes/friends-1-receipt.json
+DATABASE_URL=... mise exec -- pnpm --filter @zs/api db:tester-codes --list --batch friends-1
+DATABASE_URL=... mise exec -- pnpm --filter @zs/api db:tester-codes --revoke --id <code id> --by Sam \
+  --apply --receipt ~/tester-codes/revoke-receipt.json
+```
+
+A batch has 1 to 50 addresses, expires within 90 days, and its name works once. An address holds one open code; one whose
+code expired gets a new one. The codes go to the `--codes` file (mode 600) and nowhere else: the database keeps their hash,
+the terminal and the receipt only counts and row ids. Send the codes, then delete the file and the list of addresses.
+
+In a receipt `committed` decides, not `result`: a run whose last answer was lost can say `"result": "failed"` and
+`"committed": true`, and then the codes exist and the file is the only copy. When it says `"unknown"`, or the receipt is
+empty because the script was stopped, look at `--list` before you use or delete the file.
+
+`--revoke` takes `--batch <name>` or one or more `--id`, touches unused codes only, and erases their addresses. The address
+of an unused code is erased 30 days after it expired, by the billing worker and by every `--apply` of this script. No cron
+runs on preview, so there run the script again, revoke the batch, or call `/cron/billing` by hand.
+
+Hosted, `db:hosted-tester-codes` takes the same arguments with the guards of `db:hosted-plan-grant` (`ZS_TARGET_REF`,
+`SERVICE_DATABASE_URL`, and `--backup <file>` with `--apply`). The digest covers the target, so a local dry run approves
+nothing hosted. The migration `20261224150000_tester_codes.sql` must be applied first, and the dashboard and the API that
+know tester codes deployed before the first code is sent.
+
 ## Environment
 
 | Variable | Meaning |

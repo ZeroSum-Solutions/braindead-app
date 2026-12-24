@@ -5,7 +5,7 @@ import { defined, serviceOf } from "../delivery/worker-kit.js";
 
 export interface BillingRunSummary {
   readonly passes: number; readonly claimed: number; readonly outcomes: Record<string, number>;
-  readonly budgetSpent: boolean; readonly shopify?: ShopifySyncSummary | null;
+  readonly budgetSpent: boolean; readonly shopify?: ShopifySyncSummary | null; readonly testerEmailsErased?: number;
 }
 interface ShopifyPass { runOnce(options: { readonly deadline?: Date }): Promise<ShopifySyncSummary> }
 
@@ -22,6 +22,8 @@ export const createBillingWorkerFromPool = (deps: {
 export function createBillingRunner(input: {
   readonly worker: BillingWorker; readonly clock: { now(): Date };
   readonly budgetMs: number; readonly claimLimit: number; readonly shopify?: ShopifyPass;
+  /** PL-29: erases the address of a tester code 30 days after it expired unused. Answers how many. */
+  readonly eraseTesterEmails?: () => Promise<number>;
 }) {
   const { worker, clock, budgetMs, claimLimit } = input;
   return {
@@ -36,9 +38,11 @@ export function createBillingRunner(input: {
         for (const [k, n] of Object.entries(pass.outcomes)) outcomes[k] = (outcomes[k] ?? 0) + n;
         if (pass.claimed < claimLimit) break;
       }
-      if (!input.shopify) return { passes, claimed, outcomes, budgetSpent };
-      const shopify = budgetSpent || clock.now().getTime() >= deadline.getTime() ? null : await input.shopify.runOnce({ deadline });
-      return { passes, claimed, outcomes, budgetSpent, shopify };
+      const shopify = !input.shopify ? undefined
+        : budgetSpent || clock.now().getTime() >= deadline.getTime() ? null : await input.shopify.runOnce({ deadline });
+      // Last, so that a failed sweep holds up nothing that bills; it still fails the run.
+      const erased = input.eraseTesterEmails ? { testerEmailsErased: await input.eraseTesterEmails() } : {};
+      return { passes, claimed, outcomes, budgetSpent, ...(shopify === undefined ? {} : { shopify }), ...erased };
     },
   };
 }

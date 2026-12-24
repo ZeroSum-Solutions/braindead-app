@@ -1,5 +1,8 @@
 // Builds the billing runner and its service pool (PL-18).
-import { createShopifyPlanSync, createShopifySubscriptionReader, createStripeSubscriptionReader } from "@zs/core";
+import {
+  createShopifyPlanSync, createShopifySubscriptionReader, createStripeSubscriptionReader, eraseExpiredTesterEmails,
+} from "@zs/core";
+import { asService } from "@zs/db";
 import type { Pool } from "pg";
 import { serviceOf, withSinglePool } from "../delivery/worker-kit.js";
 import type { BillingRunnerEnv } from "./config.js";
@@ -26,6 +29,7 @@ export const startBillingRunner = (
     return {
       runner: createBillingRunner({
         worker, clock: deps.clock, budgetMs: env.budgetMs, claimLimit: env.claimLimit, ...(shopify ? { shopify } : {}),
+        eraseTesterEmails: () => asService(pool, (tx) => eraseExpiredTesterEmails(tx, deps.clock.now())),
       }),
     };
   });

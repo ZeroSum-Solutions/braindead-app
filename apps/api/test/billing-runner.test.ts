@@ -65,6 +65,16 @@ describe("GET /cron/billing & createBillingRunner", () => {
       worker: stub([{ claimed: 2, takesMs: 6_000 }]).worker, clock, budgetMs: 5_000, claimLimit: 2, shopify: { runOnce },
     }).run()).toMatchObject({ budgetSpent: true, shopify: null });
     expect(runOnce).not.toHaveBeenCalled();
+    // PL-29: the sweep of old addresses runs on every pass, a spent budget included, and a failed one fails the run.
+    now = START;
+    const swept = createBillingRunner({ worker: stub([{ claimed: 2, takesMs: 6_000 }]).worker, clock, budgetMs: 5_000, claimLimit: 2,
+      shopify: { runOnce }, eraseTesterEmails: async () => 3 });
+    expect(await swept.run()).toMatchObject({ budgetSpent: true, testerEmailsErased: 3, shopify: null });
+    now = START;
+    const paid = vi.fn(async () => ({ checked: 0, outcomes: {}, stopped: false }));
+    await expect(createBillingRunner({ worker: stub([{ claimed: 0 }]).worker, clock, budgetMs: 5_000, claimLimit: 2, shopify: { runOnce: paid },
+      eraseTesterEmails: async () => { throw new Error("sweep failed"); } }).run()).rejects.toThrow("sweep failed");
+    expect(paid).toHaveBeenCalledOnce();
     const boom = { config: {}, runOnce: async () => { throw new Error("pool closed"); } } as unknown as BillingWorker;
     await expect(createBillingRunner({ worker: boom, clock, budgetMs: 20_000, claimLimit: 2 }).run()).rejects.toThrow("pool closed");
   });

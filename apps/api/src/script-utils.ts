@@ -52,6 +52,16 @@ export const HOSTED_MODE_OPTIONS = {
   "dry-run": { type: "boolean", default: false }, apply: { type: "boolean", default: false },
   backup: { type: "string" }, receipt: { type: "string" },
 } as const;
+/** PL-24: date-only ends at 23:59:59.999Z; rejects rolled-over calendar dates like 2027-02-30. */
+export function parseEndFlag(flag: string, value: string, refuse: (reason: string) => never): Date {
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  const instant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/.test(value);
+  if (!dateOnly && !instant) refuse(`${flag} must be a date (2027-01-31) or an instant with its offset (2027-01-31T17:00:00Z)`);
+  const day = value.slice(0, 10), midnight = new Date(`${day}T00:00:00.000Z`);
+  if (Number.isNaN(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== day) refuse(`${flag} is not a real date`);
+  const date = new Date(dateOnly ? `${value}T23:59:59.999Z` : value);
+  return Number.isNaN(date.getTime()) ? refuse(`${flag} is not a real date`) : date;
+}
 export type ApplyMode = { mode: "dry-run" } | { mode: "apply"; receiptPath: string; backupPath: string };
 export interface BaseHostedDeps {
   readonly service: Pool; readonly checkBackup: (path: string) => Promise<object>;

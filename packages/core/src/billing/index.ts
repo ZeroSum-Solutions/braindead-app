@@ -27,6 +27,10 @@ export {
   clearPlanGrant, markSelfSignup, PLAN_GRANT_BY_MAX, PLAN_GRANT_NOTE_MAX, readPlanGrant, setPlanGrant,
   type PlanGrantChange, type PlanGrantState,
 } from "./plan-grant.js";
+export {
+  eraseExpiredTesterEmails, issueTesterCodes, listTesterCodes, revokeTesterCodes, TESTER_BATCH_MAX, TESTER_CODE_MAX_DAYS,
+  TESTER_EMAIL_KEPT_DAYS, type TesterCodeRow, type TesterCodeState,
+} from "./tester-batch.js";
 export { testerCodeHandlers, testerCodeHash } from "./tester-codes.js";
 export { createPlanEvents, derivePlanRecord, PLAN_PRICE_ALERT_JOB, type PlanOutcome } from "./plan-events.js";
 export {
