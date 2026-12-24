@@ -1,6 +1,6 @@
 # Hub plans: paid subscriptions through Stripe Billing and Shopify App Pricing
 
-Status: draft contract, revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
+Status: draft contract, revision 11 (2026-12-24: PL-26 `no_budget` also covers the company model budget, agents.md G-22). Revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
 (2026-11-11: PL-21..PL-24, a plan an operator grants to one tenant, which wins over
 the provider subscription). Revision 4 (2026-11-10: PL-8 also lets a customer cancel their own booking, `booking.self_cancel`,
 booking-self-service.md BS-12). Revision 3 (2026-11-07: PL-15..PL-20, Shopify merchants pay through
@@ -67,7 +67,7 @@ billing, and requiring a plan of a tenant that never had one (Known limits).
   it holds (only a new one is refused). Model-assisted agents are
   off as on Solo, and the 5-cent cap applies to each agent kind on its own: the template suggestions (the only model
   calls left, for the reminder and the review-request kinds) are bounded at about 10 cents a day, about $3 a month per
-  tenant. 100 emails bound abuse of our sending domain while covering a small practice's booking mail. The numbers
+  tenant, and at 5 cents a day together once the company budget holds (agents.md G-22, revision 11). 100 emails bound abuse of our sending domain while covering a small practice's booking mail. The numbers
   are `FREE_PLAN_LIMITS` in `packages/contracts` and change with a later revision.
 
 ## Numbered rules
@@ -671,8 +671,8 @@ list of what is live:
   4. `disabled`: the tenant's setting is off, which is the default; for text back, `voice_numbers.textback_enabled`.
   5. `stopped`: the tenant's kill switch.
   6. `quiet_hours`: the tenant's quiet hours hold now (G-5).
-  7. `no_budget`: the follow-up's daily model budget is zero or used up (G-15). A templated kind makes no model call
-     and never reads the budget.
+  7. `no_budget`: the follow-up's daily model budget (G-15) or, since revision 11, the company's (G-22) is zero or
+     used up. A templated kind makes no model call and never reads either.
   8. `not_approved`: a message kind has no current revision under a usable standing approval (G-19, A-15), so a
      scheduled run would stop at `template_not_approved`.
   9. `missing_setup`: a message kind is approved but a run could not send it: an SMS wording with no sending number
@@ -800,7 +800,8 @@ by the PL-1 row of the plan in force; a comped tenant has no limits and passes t
   suggestions too. A reservation takes the plan lock in shared mode before the kind's settings lock, so a plan change
   cannot commit between its cap read and its insert, and it reads the clock after its locks, so a wait cannot decide at
   an instant that has passed. Each offer on the plan page (PL-26) decides `no_budget` again: the kind's spend against the
-  lower of that plan's cap and the kind's own cap.
+  lower of that plan's cap and the kind's own cap, and the company's spend against that plan's company budget
+  (agents.md G-22, revision 11).
 - **Emails.** The allowance counts `message.send_requested` outbox events with `channel: "email"` that the tenant
   queued in the 30 days before the clock (a rolling window like PL-25's, from the injected clock, never a SQL
   interval; `outbox_tenant_type_created` serves the count, so no new table or counter can drift). After the handler,
@@ -829,4 +830,5 @@ by the PL-1 row of the plan in force; a comped tenant has no limits and passes t
 - A templated run that stops on the email allowance finishes as `completed` without a stop reason: `agent_runs` has no
   `plan_limit` stop reason yet (follow-up ticket).
 - The public sign-up (B09) does not exist yet; it must call `markSelfSignup` when it ships.
-- The company budget (B11) will start from these allowances; it is not part of this rule.
+- The agent daily model cap clamps each agent kind. What all kinds of a company may spend together is the company
+  budget, whose amounts start from these allowances (agents.md G-22, revision 11).
