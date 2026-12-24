@@ -1,13 +1,15 @@
 // data-export.md EX-1..EX-10: what an export holds, who can take one, and what leaves no trace.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
-  EXPORT_COLUMNS, EXPORT_DAILY_LIMIT, EXPORT_FILES, EXPORT_START_ACTION, type ExportCell, type ExportFile, type ExportPage,
+  EXPORT_COLUMNS, EXPORT_DAILY_LIMIT, EXPORT_FILES, EXPORT_START_ACTION, MESSAGE_SEND_REQUESTED, ORDER_REPLY_DRAFT_ACTION,
+  type ExportCell, type ExportFile, type ExportPage,
 } from "@zs/contracts";
 import {
-  ACTION_PERMISSIONS, agentActorId, approvalPolicy, approvedDispatch, createExportSession, directDispatch, inboundEmailActorId,
+  ACTION_PERMISSIONS, agentActorId, approvalPolicy, approvedDispatch, createExportSession, directDispatch, inboundEmailActorId, seatActorId,
 } from "../src/index.js";
 import { cannotBeApproved } from "../src/approvals/index.js";
 import { readExportPage } from "../src/export/reads.js";
+import { eraseOrderReplies } from "../src/shopify/order-erasure.js";
 import { DAY, HOUR, expectErr, holdLock, mkCmd, openTwoTenant, spyConsole, uid, waitForLock } from "./edge-helpers.js";
 
 const START = Date.parse("2026-12-01T09:00:00.000Z"), MINUTE = 60_000;
@@ -47,11 +49,11 @@ const freshTenant = async (name = "Fresh") => {
   return { tenantId, owner: (await env.addMember(tenantId, "owner")).userId };
 };
 const insAction = async (
-  t: string, actor: string, type: string, min: number, o: { payload?: unknown; result?: unknown; approval?: string } = {},
+  t: string, actor: string, type: string, min: number, o: { payload?: unknown; result?: unknown; approval?: string; target?: string } = {},
 ) => {
   const id = uid();
   await env.exec("INSERT INTO actions (tenant_id,id,actor_id,action_type,target,payload,approval_reference,idempotency_key,result,created_at)"
-    + " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [t, id, actor, type, JSON.stringify({ tenantId: t, type: "contact", id: uid() }),
+    + " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [t, id, actor, type, JSON.stringify({ tenantId: t, type: "contact", id: o.target ?? uid() }),
     JSON.stringify(o.payload ?? {}), o.approval ? JSON.stringify({ tenantId: t, id: o.approval }) : null, `${SECRET.key}:${id}`,
     JSON.stringify(o.result ?? {}), at(min)]);
   return id;
@@ -145,8 +147,9 @@ async function seed(t: string, owner: { userId: string; memberId: string }, staf
   const agent = await insAction(t, agentActorId(t), "calendar.google.connect", -30,
     { payload: { refreshTokenSealed: SECRET.payload }, result: { status: "active", token: SECRET.result } });
   const service = await insAction(t, inboundEmailActorId(t), "inbound.email.receive", -25);
+  const seat = await insAction(t, seatActorId(t, "assistant"), "agent.task.complete", -22, { result: { status: "done" } });
   const gone = uid(), former = await insAction(t, gone, "contact.upsert", -20, { result: { preview: SECRET.result } });
-  return { ...id, handle: address.handle, mail, phone, agent, service, gone, former, send, member: `owner-${owner.memberId.slice(0, 8)}@example.com` };
+  return { ...id, handle: address.handle, mail, phone, agent, seat, service, gone, former, send, member: `owner-${owner.memberId.slice(0, 8)}@example.com` };
 }
 
 beforeAll(async () => {
@@ -246,8 +249,8 @@ describe("what an export holds (EX-1..EX-3, EX-7)", () => {
     expect(byId(files.actions, exportId)).toEqual({ id: exportId, createdAt: iso(0), actionType: EXPORT_START_ACTION, actor: A.member,
       targetType: "tenant", targetId: env.a, approvalId: null, approvalStatus: null, outcome: "done" });
     expect(byId(files.actions, A.send)).toMatchObject({ approvalId: A.sent, approvalStatus: "approved" });
-    expect([A.agent, A.service, A.former].map((id) => byId(files.actions, id))).toMatchObject(
-      [{ actor: "agent:inquiry_followup", outcome: "active" }, { actor: "system:inbound_email" }, { actor: A.gone }]);
+    expect([A.agent, A.seat, A.service, A.former].map((id) => byId(files.actions, id))).toMatchObject(
+      [{ actor: "agent:inquiry_followup", outcome: "active" }, { actor: "seat:assistant" }, { actor: "system:inbound_email" }, { actor: A.gone }]);
   });
 
   it("holds no secret, token or signed link that the same tables carry", async () => {
@@ -300,6 +303,42 @@ describe("what an export holds (EX-1..EX-3, EX-7)", () => {
     } finally { env.clk.now = START; }
     await expectErr(s.readFile(actionId, "contacts", { after: "nope" }), "ValidationFailed");
     await expectErr(s.readFile(actionId, "payloads", {}), "ValidationFailed");
+  });
+});
+
+describe("records that change after they were written (EX-7)", () => {
+  it("holds an erased order reply without its words, and a send the owner stopped as not sent", async () => {
+    const { tenantId: t, owner } = await freshTenant(), agent = agentActorId(t), order = { id: "987654321", number: "#ZS1042" };
+    const [contact, erased, ask, held, sent, connection] = [uid(), uid(), uid(), uid(), uid(), uid()];
+    await env.exec("INSERT INTO crm_contacts (tenant_id,id,display_name,normalized_email,created_at,updated_at)"
+      + " VALUES ($1,$2,'Mira','mira@example.test',$3,$3)", [t, contact, at(-100)]);
+    await env.exec("INSERT INTO inbox_replies (tenant_id,id,contact_id,subject,body,drafted_by,created_at,status,approved_by,approved_at)"
+      + " VALUES ($1,$2,$3,'About your order',$4,$5,$6,'draft',NULL,NULL),($1,$7,$3,'Hello','Still there?',$8,$6,'approved',$5,$6)",
+    [t, erased, contact, `Your order ${order.number} has shipped.`, owner, at(-90), held, agent]);
+    const approval = (id: string, reply: string, summary: string, status: string, by: string | null) => env.exec("INSERT INTO approvals (tenant_id,id,action_type,"
+      + "target_type,target_id,payload,summary,requested_by,requested_at,expires_at,status,decided_by,decided_at)"
+      + " VALUES ($1,$2,'inbox.reply.send','inbox_reply',$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+    [t, id, reply, JSON.stringify({ replyId: reply, destination: "mira@example.test" }), summary, owner, at(-90), at(9000),
+      status, by, by && at(-80)]);
+    await approval(ask, erased, `Send ${order.number}`, "pending", null);
+    await approval(sent, held, "Send it", "approved", owner);
+    await insAction(t, owner, ORDER_REPLY_DRAFT_ACTION, -90, { target: erased, payload: { replyId: erased, contactId: contact, orderNumber: order.number },
+      result: { replyId: erased, approvalId: ask, matched: true, connectionId: connection, orderId: order.id } });
+    const send = await insAction(t, owner, "inbox.reply.send", -80, { target: held, approval: sent });
+    await env.exec("INSERT INTO outbox (tenant_id,id,action_id,event_type,payload,created_at) VALUES ($1,$2,$3,$4,$5,$6)", [t, uid(), send,
+      MESSAGE_SEND_REQUESTED, JSON.stringify({ messageId: held, contactId: contact, channel: "email", subject: "Hello", body: "Still there?" }), at(-80)]);
+
+    const s = xs(owner, t), id = (await s.start(uid())).actionId;
+    expect(JSON.stringify(await readAll(s, id))).toContain(order.number);
+    await env.service((tx) => eraseOrderReplies(tx, { connections: [{ tenant_id: t, id: connection }], customer: null }, at(0)));
+    expect((await env.session(owner, t).stopAgents({}, uid())).result).toMatchObject({ heldSends: 1 });
+
+    // The same export, read again: it never kept a copy of the words.
+    const files = await readAll(s, id), text = JSON.stringify(files);
+    for (const word of [order.number, order.id, "has shipped", connection]) expect(text, word).not.toContain(word);
+    expect(byId(files.replies, erased)).toMatchObject({ body: "[erased]", status: "discarded", contactName: "Mira" });
+    expect(byId(files.approvals, ask)).toMatchObject({ status: "revoked", revokedBy: "system:shopify_order_erasure", revokedAt: iso(0) });
+    expect(byId(files.replies, held)).toMatchObject({ status: "approved", draftedBy: "agent:inquiry_followup", settledAt: null, failureReason: null });
   });
 });
 

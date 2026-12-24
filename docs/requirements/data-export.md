@@ -47,8 +47,8 @@ null; an instant is ISO 8601 in UTC with milliseconds; money is in minor units b
 | `approvals` | every approval | `id`, `actionType`, `targetType`, `targetId`, `summary`, `status`, `requestedBy`, `requestedAt`, `expiresAt`, `decidedBy`, `decidedAt`, `decisionNote`, `revokedBy`, `revokedAt`, `revokeNote`, `sendTo`, `executedActionId` |
 | `actions` | every action | `id`, `createdAt`, `actionType`, `actor`, `targetType`, `targetId`, `approvalId`, `approvalStatus`, `outcome` |
 
-- A person is shown by their membership email, an agent as `agent:<kind>` and a service as
-  `system:<name>`. Someone who is no longer a member is shown by their ID.
+- A person is shown by their membership email, an agent as `agent:<kind>`, a seat (`agents.md` G-23) as
+  `seat:<name>` and a service as `system:<name>`. Someone who is no longer a member is shown by their ID.
 - `email` is null for a contact stored with a placeholder address. `emailStopped` and `smsStopped`
   hold the reason messages to that address are stopped, or null. A phone-call consent names its
   source as `twilio-voice` without the call's ID.
