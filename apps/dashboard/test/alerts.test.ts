@@ -11,7 +11,7 @@ import { SessionGate } from "../src/components/shell/session-gate";
 import { alertsHere, subscribeHere, unsubscribeHere, type DeviceAlerts } from "../src/lib/alerts";
 import { ApiError } from "../src/lib/api";
 import { safeNextUrl, signInHref } from "../src/lib/safe-next";
-import { SessionContext } from "../src/lib/session";
+import { requestSignOut, SessionContext } from "../src/lib/session";
 import { act, approvalRow, expectCalls, expectFail, expectHas, expectLacks, FB, httpClient, json, makeDemo, mkKeys, NF, plainText, uid } from "./fixture-kit";
 import { failQuery, keys, renderScreen } from "./helpers/render";
 
@@ -69,6 +69,17 @@ describe("this browser", () => {
     await unsubscribeHere();
     vi.stubGlobal("navigator", { serviceWorker: { ready: new Promise(() => undefined) } });
     await expect(subscribeHere(OTHER, 5)).rejects.toThrow(/service worker/);
+  });
+});
+
+describe("signing out", () => {
+  const answer = (status: number) => (async () => new Response(null, { status })) as typeof fetch;
+  it("drops the subscription only once the server ended the session", async () => {
+    const b = browser({ bound: bytes(1) }), held = b.sub;
+    for (const refused of [answer(401), answer(503), (async () => { throw new TypeError("Failed to fetch"); }) as typeof fetch]) {
+      expect([await requestSignOut(refused), b.sub]).toEqual([false, held]);
+    }
+    expect([await requestSignOut(async () => { expect(b.sub).toBe(held); return new Response(null, { status: 204 }); }), b.sub]).toEqual([true, null]);
   });
 });
 

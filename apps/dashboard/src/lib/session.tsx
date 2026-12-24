@@ -56,10 +56,15 @@ export function demoSession(demo: Pick<DemoControls, "currentActor"> | null): Se
 }
 declare global { interface Window { __zsQueryClient?: QueryClient } }
 
-/** True only on 2xx: server clears httpOnly cookies and revokes the Supabase session. */
+/**
+ * True only on 2xx: server clears httpOnly cookies and revokes the Supabase session. Only then are alerts turned off here
+ * (A-20): after a refusal the browser's subscription can belong to somebody who is still signed in.
+ */
 export async function requestSignOut(fetchImpl: typeof fetch = fetch): Promise<boolean> {
   try {
-    return (await fetchImpl("/api/sign-out", { method: "POST", credentials: "same-origin", cache: "no-store" })).ok;
+    const { ok } = await fetchImpl("/api/sign-out", { method: "POST", credentials: "same-origin", cache: "no-store" });
+    if (ok) await unsubscribeHere();
+    return ok;
   } catch { return false; }
 }
 const isEnded = (s: Session) => s.status === "signed_out" || s.status === "signing_out";
@@ -115,13 +120,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => { live = false; };
   }, [mode, attempt]);
   const signOut = useCallback((reason: "expired" | "signed_out") => {
-    // A-20: signing out turns alerts off here. A session that only ended keeps them: the next alert leads back through sign-in.
-    const quiet = reason === "signed_out" ? unsubscribeHere() : null;
+    // A session that only ended keeps its alerts: the next one leads back through sign-in. The demo has no server to ask first.
+    if (mode === "demo" && reason === "signed_out") void unsubscribeHere();
     // Never override an in-flight manual sign-out waiting for server confirmation.
     if (mode === "demo" || reason === "expired") { setSession((c) => (isEnded(c) ? c : { status: "signed_out", reason })); return; }
     if (signingOut.current) return;
     signingOut.current = true; setSession({ status: "signing_out", failed: false });
-    void Promise.all([requestSignOut(), quiet]).then(([ended]) => {
+    void requestSignOut().then((ended) => {
       signingOut.current = false;
       setSession(ended ? { status: "signed_out", reason: "signed_out" } : { status: "signing_out", failed: true });
     });

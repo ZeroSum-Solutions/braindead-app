@@ -26,6 +26,8 @@ async function fakeBrowser(page: Page, answer: NotificationPermission) {
 }
 const asked = (page: Page) => page.evaluate(() => (window as unknown as { __asked: number }).__asked);
 const offer = (page: Page) => page.evaluate((key) => window.__zsDemo!.offerAlerts(key), KEY);
+/** Home writes too: it records that the briefing was shown. */
+const alertWrites = async (page: Page) => (await writes(page)).map((w) => w.operation).filter((o) => o.startsWith("alert."));
 const homeLine = (page: Page) => tid(page, "home-alerts");
 async function homeWithOffer(page: Page) {
   await openPage(page, "/customers", "Customers");
@@ -57,7 +59,7 @@ test("an owner turns alerts on and off, and is asked only after the tap", async 
   await openAccountItem(page, "Settings");
   await clickBtn(page, "Turn off alerts");
   await expectStatus(page, "Alerts are off on this device.");
-  expect((await writes(page)).map((w) => w.operation)).toEqual(["alert.device.add", "alert.device.remove"]);
+  expect(await alertWrites(page)).toEqual(["alert.device.add", "alert.device.remove"]);
   await navTo(page, "Home", "This week");
   await expect(homeLine(page)).toBeVisible();
 });
@@ -91,7 +93,7 @@ test("a refusal leaves the app working, and Home says that alerts are off", asyn
   await expectIdle(page); expect(await seriousAxe(page)).toEqual([]);
   await navTo(page, "Home", "This week");
   await expect(homeLine(page)).toHaveText("Alerts are off on this device. See why");
-  expect(await writes(page)).toEqual([]);
+  expect(await alertWrites(page)).toEqual([]);
   await clickLnk(page, /\d+ approvals? waiting/);
   await clickBtn(tid(page, "approval-card").first(), /^Reject/);
   await expectStatus(page, /^Rejected\./);
