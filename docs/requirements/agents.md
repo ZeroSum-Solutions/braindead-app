@@ -303,7 +303,8 @@ included; `complete` and `requestBytes` build it with the same code, so they can
 `FollowUpModel.draft(prompt, signal)` wraps the port and keeps G-9's inputs and limits. The runner passes a signal that aborts at
 `FOLLOWUP_MODEL_TIMEOUT_MS` by the injected timer, and on G-3 kills: the adapter stops its HTTP
 request, and the decision is `model_error`, recorded within the timeout. `output` must pass
-`schema`, or the decision is `model_invalid`. The fakes take the signal, honour an abort, and
+`schema`, or the decision is `model_invalid`. An answer with a readable `usage` but no usable text
+returns `output` null with that usage, so the call settles at its bill. The fakes take the signal, honour an abort, and
 report fixed token counts, so tests see usage without a network.
 
 **G-18. Real model adapters per lane.** Two lanes, each with its own adapter behind G-17:

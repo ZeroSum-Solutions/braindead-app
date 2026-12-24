@@ -50,6 +50,7 @@ test("shows the agent's state, that drafts wait for approval, and its recent run
 });
 
 test("shows what all agents spent together, and stops at the company's daily limit", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-10-21T19:00:00.000Z")); // Outside quiet hours, which would be named first.
   await openAgents(page);
   const others = async (micros: number) => {
     await page.evaluate((v) => window.__zsDemo!.setOtherAgentSpend(v), micros); await revisit(page);

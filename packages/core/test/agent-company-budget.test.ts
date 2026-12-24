@@ -3,8 +3,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { BROWSER_STOP_REASONS, companyDailyBudgetMicros, followUpStopReasonSchema, type AgentKind, type HubPlan } from "@zs/contracts";
 import type { Transaction } from "@zs/db";
 import {
-  FAKE_MODEL_ID, FAKE_MODEL_PRICES, createFakeFollowUpModel as fm, createFakeTextModel, createFollowUpAgent, createHangingFollowUpModel,
-  createTemplatedAgents, mapError, setPlanGrant, worstCase, type FollowUpModel, type TextModelResult,
+  FAKE_MODEL_ID, FAKE_MODEL_PRICES, VENDOR_MODEL_PRICES, createCerebrasModel, createFakeFollowUpModel as fm, createFakeTextModel,
+  createFollowUpAgent, createFollowUpModel, createHangingFollowUpModel, createTemplatedAgents, mapError, priceUsage, setPlanGrant, worstCase, type FollowUpModel, type TextModelResult,
 } from "../src/index.js";
 import { ModelBillOverrun, companySpent, reserveModelCall } from "../src/agents/cost.js";
 import { DAY, HOUR, eq, expectErr, holdLock, match, openFollowUpWorld, rejection, uid, waitForLock } from "./edge-helpers.js";
@@ -221,6 +221,20 @@ describe("runs, suggestions and status at the ceiling (G-22)", () => {
     expect(errors).toEqual([expect.objectContaining({ billedMicros: bill, model: FAKE_MODEL_ID })]);
     expect(errors[0]).toBeInstanceOf(ModelBillOverrun);
     expect(await reserve(w.a, REV, 1)).toEqual({ status: "company_budget", spent: base + need + bill, capMicros: BUDGET });
+  });
+
+  it("settles at the bill when the answer's text is unusable", async () => {
+    await w.dueInquiries(1);
+    const errors: unknown[] = [], base = await total(), usage = { prompt_tokens: 1_000, completion_tokens: 2_000_000 };
+    const model = createFollowUpModel(createCerebrasModel({ apiKey: "k",
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({ id: "req-1", choices: [], usage }) }) }));
+    const billedMicros = priceUsage(VENDOR_MODEL_PRICES, model.model, { inputTokens: 1_000, outputTokens: 2_000_000 });
+    const run = await createFollowUpAgent(w.deps(), { model, modelPrices: VENDOR_MODEL_PRICES, maxCandidatesPerRun: 1,
+      report: (e) => { errors.push(e.error); } }).runScheduled(w.a, uid());
+    expect(run).toMatchObject({ status: "completed", drafted: 0, skipped: 1 });
+    await eq(w.one("SELECT outcome, cost_micros::int AS cost, provider_request_id AS id FROM agent_model_calls WHERE run_id=$1", [run.id]),
+      { outcome: "invalid", cost: billedMicros, id: "req-1" });
+    expect([await total(), errors]).toEqual([base + billedMicros, [expect.objectContaining({ billedMicros })]]);
   });
 
   it("counts a bill above the worst case even when the run was closed meanwhile", async () => {
