@@ -915,8 +915,8 @@ of this product approves each batch before its codes exist.
   or used code and another person's code all get the same answer.
 - **One database function does the write**, and it trusts nothing the caller says about the code. It checks for itself that
   the caller is an owner of the tenant, that the owner's verified email is exactly the bound one, that the code is open
-  and not expired, that this tenant never redeemed one, and that the tenant is Free (below). It fixes the plan and the 14
-  days itself, takes no end date, and refuses a clock far from the database's own.
+  and not expired, that this tenant never redeemed one, and that the tenant is Free (below). It sets the plan
+  and the 14 days itself and takes neither a plan nor an end date.
 - **Who can redeem.** Only a tenant whose standing is Free and that has no Checkout open (PL-4). A comped, paying, trialing
   or granted tenant is refused and the code stays unused.
 - **A plan bought during the grant wins.** Unlike an operator's grant (PL-21), a tester grant counts only while the tenant
@@ -933,8 +933,8 @@ of this product approves each batch before its codes exist.
   that output. `--apply` takes the approved digest, refuses a batch that differs, and records who approved and who ran it.
   The codes go to a file only the operator can read, never to the terminal or the receipt, and the operator deletes it once
   they are sent. The receipt holds counts and row IDs, no address. The script also lists and revokes unused codes.
-- **Personal data.** The bound email is erased 30 days after the code is redeemed, revoked or expired. The hash, the batch,
-  the tenant and the times stay, so a used code stays used.
+- **Personal data.** The bound email is erased when the code is redeemed or revoked, and 30 days after an unused code
+  expires. The hash, the batch, the tenant and the times stay, so a used code stays used.
 - **Tests it must bring.** The runtime role can neither read nor write the table; tenant B cannot use tenant A's code; two
   redemptions of one code at once, one loses; a replay answers the first result; each refusal leaves the code unused; a
   stored approval cannot run the action; a Pro trial started during the grant has Pro's limits; Free is refused a draft,
