@@ -848,7 +848,8 @@ Why: the Stage 0 gate (direction.md) asks a person who signs up to approve an ag
 had `modelAgents` off, so the plan gate refused the draft. The owner decided D-2 on 2026-11-24 (vision.md section 6,
 `docs/adr/0005-email-signup-no-card.md`): a sign-up needs a verified email and no card; Free has no AI drafting; Solo has
 it, in its 14-day trial with a card too; a tester gets 14 days of Solo with a code and no card. These two rules write that
-down once. The backlog items B08, B09, B15, B16 and B26 point here.
+down once. Where they go further than D-2 they say so: those points are product calls made by the builder of ZSB-69, for
+the owner to change. The backlog items B08, B09, B15, B16 and B26 point here.
 
 **PL-28. Who may get an AI draft, how many, who pays and when it ends.** An **AI draft** is a message that a model writes
 to one customer and that waits for the owner's approval (today only `agent.followup.draft`, agents.md G-6). The plan
