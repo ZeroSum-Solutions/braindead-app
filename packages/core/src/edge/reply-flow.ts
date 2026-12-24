@@ -71,12 +71,13 @@ export function createReplyMethods(host: ReplyFlowHost) {
         const copyOpen = copy ? await openSendApproval(tx, tenantId, copyId, now) : null;
         const current = reply ? await currentEmail(tx, tenantId, reply.contactId) : null;
         const lock = await orderReplyLock(tx, tenantId, id);
-        const rebound = (await qFirst<{ target_id: string }>(tx,
-          SQL_REBOUND, [tenantId, stepKey(k, "repropose"), stepKey(k, "rebind"), SEND_REPLY_ACTION]))?.target_id ?? null;
         const open = await openSendApproval(tx, tenantId, id, now);
         const previous = open ? null : (await qFirst<{ destination: string | null }>(tx,
           SQL_PREV, [tenantId, SEND_REPLY_ACTION, id])) ?? null;
-        // Last: a request of this key that the two reads above saw, also one committed just now, always shows here too.
+        // Last: a request that this key made or moved, and that the two reads above saw, always shows here too, also when it
+        // was committed just now.
+        const rebound = (await qFirst<{ target_id: string }>(tx,
+          SQL_REBOUND, [tenantId, stepKey(k, "repropose"), stepKey(k, "rebind"), SEND_REPLY_ACTION]))?.target_id ?? null;
         const asked = await qFirst<{ target_id: string; destination: string | null }>(tx,
           SQL_ASKED, [tenantId, stepKey(k, "propose"), SEND_REPLY_ACTION, k]);
         return { reply, open, bound, current, lock, rebound, asked, previous, copy, copyOpen };

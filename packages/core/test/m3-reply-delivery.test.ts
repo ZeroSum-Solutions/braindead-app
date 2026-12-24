@@ -262,6 +262,26 @@ describe("Inbox reply through the delivery worker", () => {
     expect((await reply(c.id)).status).toBe("draft");
   });
 
+  it.each([
+    ["an open request for the old address", true, [/AND expires_at > \$4/, /action_type='approval\.revoke'/, /pg_advisory_xact_lock/]],
+    ["only a previous one", false,
+      [/AND expires_at > \$4/, /target_id=\$3\s+ORDER BY requested_at DESC/, /action_type='approval\.revoke'/, /pg_advisory_xact_lock/]],
+  ] as const)("sees the request that a call with the same key moved to the new address, with %s (A-16)", async (_l, asked, gates) => {
+    for (const at of gates) {
+      const c = await open(), to = `move-${c.email}`, k = randomUUID(), gate = makeGate(env, at);
+      const id = asked ? (await draftFor(c.contactId, "Open.")).result.id : c.id;
+      env.advance(1_000);
+      await setE(c.contactId, to);
+      const second = apErr(id, {}, k, gate.db);
+      await gate.reached;
+      const first = await apErr(id, {}, k);
+      gate.open();
+      expect(first, String(at)).toMatchObject({ code: "Conflict", details: { reason: "destination_changed", destination: to } });
+      expect((await second)?.details, String(at)).toEqual(first!.details);
+      expect([await asks(id), (await reply(id)).status], String(at)).toEqual([[{ status: "pending" }, { status: "revoked" }], "draft"]);
+    }
+  });
+
   it("holds no key to an answer that no longer fits (A-16)", async () => {
     // The address is removed just before the call asks for the send, so the request names none.
     for (const [again, phone] of [["pending", "+15555550144"], ["rejected", "+15555550145"]] as const) {
