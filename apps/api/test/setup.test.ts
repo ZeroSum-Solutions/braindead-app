@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyTemplateResponseSchema, createDealOutputSchema, createOrFindContactOutputSchema, INDUSTRY_TEMPLATE_IDS,
   INDUSTRY_TEMPLATES, moveDealStageOutputSchema, publicBookingReplySchema, publicPageSchema, renderTemplate,
-  setBookingPagePublishedResponseSchema, setupReadSchema, templateStateSchema, updateBookingPageResponseSchema,
+  setBookingPagePublishedResponseSchema, setupReadSchema, templateStateSchema, updateBookingPageResponseSchema, weeklyFromHours,
   type IndustryTemplate, type IndustryTemplateId,
 } from "@zs/contracts";
 import { signBookingKey } from "@zs/core";
@@ -23,8 +23,12 @@ const getH = useHarness({
 const [ZONE, OFF, nextIp] = ["America/Los_Angeles", 7, ipSeq()];
 const get = (p: string, token?: string) => call(getH().app, "GET", p, token ? { token } : {});
 const post = (p: string, token: string, body: unknown) => call(getH().app, "POST", p, { token, key: randomUUID(), body });
-const apply = (m: MemberSetup, templateId: string, timeZone = ZONE) =>
-  call(getH().app, "POST", "/v1/setup/apply", { token: m.token, body: { templateId, timeZone } });
+const DAY = { open: "10:30", close: "18:00" };
+const FACTS = { expectedRevision: 1, displayName: "Halden & Rowe general", description: "We tune pianos.", services: ["Tuning"],
+  hours: { mon: DAY, tue: DAY, wed: null, thu: DAY, fri: DAY, sat: { open: "12:00", close: "24:00" }, sun: null } };
+const apply = (m: MemberSetup, templateId: string, timeZone = ZONE, facts: object = {}) =>
+  call(getH().app, "POST", "/v1/setup/apply", { token: m.token, body: { templateId, timeZone,
+    ...(templateId === "general" ? { facts: { ...FACTS, ...facts } } : {}) } });
 const setPub = (m: MemberSetup, id: string, published: boolean, key = randomUUID()) =>
   call(getH().app, "POST", `/v1/setup/booking-pages/${id}/published`, { token: m.token, key, body: { published } });
 const updPage = (m: MemberSetup, id: string, body: unknown, key: string | null = randomUUID()) =>
@@ -37,11 +41,11 @@ const visitor = (resourceId: string, startsAt: string) => ({ resourceId, startsA
   email: `mira.${randomUUID().slice(0, 8)}@haldenrowe.example`, phone: null, notes: null,
   consent: { email: false, sms: false }, disclosureVersion: "v1", channel: "widget", website: "" });
 
-async function checkHours(tpl: IndustryTemplate, path: string, resourceId: string) {
+async function checkHours(tpl: IndustryTemplate, path: string, resourceId: string, weekly = tpl.resource.weekly) {
   const res = await get(`${path}/slots?resourceId=${resourceId}&from=${localIso(24, 0)}&to=${localIso(27, 0)}`);
   expect(res.status).toBe(200);
   const slots = res.body.slots as { startsAt: string; endsAt: string }[];
-  const win = (wd: number) => tpl.resource.weekly.find((d) => d.weekday === wd)?.windows ?? [];
+  const win = (wd: number) => weekly.find((d) => d.weekday === wd)?.windows ?? [];
   for (const s of slots) {
     const start = localMin(s.startsAt);
     expect([win(localDay(s.startsAt)).some((w) => start >= w.startMinute && start + tpl.resource.slotLengthMinutes <= w.endMinute),
@@ -50,13 +54,16 @@ async function checkHours(tpl: IndustryTemplate, path: string, resourceId: strin
   const [mon, sat, satSlots] = [win(1)[0]!, win(6)[0], slots.filter((s) => localDay(s.startsAt) === 6)];
   expect([slots.map((s) => s.startsAt).includes(localIso(26, mon.startMinute)), sat ? satSlots[0]?.startsAt : satSlots,
     slots.filter((s) => localDay(s.startsAt) === 0)]).toEqual([true, sat ? localIso(24, sat.startMinute) : [], []]);
+  // 24 October is a Saturday: its last appointment ends when the day closes, also at midnight.
+  if (sat) expect(satSlots.at(-1)?.endsAt).toBe(localIso(24, sat.endMinute));
   return mon.startMinute;
 }
 
 describe("industry templates & setup endpoints", () => {
-  const SAT: Record<IndustryTemplateId, string | null> = { jewelry: "10:00", crafts: "10:00", agency: null, fitness: "08:00" };
+  const SAT: Record<IndustryTemplateId, string | null> = { jewelry: "10:00", crafts: "10:00", agency: null, fitness: "08:00", general: "12:00" };
   it.each(INDUSTRY_TEMPLATE_IDS)("%s: apply, go live, book twice, win a deal, render messages", async (templateId) => {
     const [h, tpl] = [getH(), INDUSTRY_TEMPLATES[templateId]];
+    const weekly = templateId === "general" ? weeklyFromHours(FACTS.hours) : tpl.resource.weekly;
     const { tenantId, owner } = await freshTenant(h, `Halden & Rowe ${templateId}`);
     const applied = await apply(owner, templateId);
     const res = applyTemplateResponseSchema.parse(applied.body).result;
@@ -68,7 +75,7 @@ describe("industry templates & setup endpoints", () => {
       disclosure: { version: "v1", text: tpl.bookingPage.disclosureText },
       resources: [{ id: res.resourceId, name: tpl.resource.name, timeZone: ZONE, slotLengthMinutes: tpl.resource.slotLengthMinutes }],
     });
-    const [open, sat] = [await checkHours(tpl, path, res.resourceId), tpl.resource.weekly.find((d) => d.weekday === 6)?.windows[0]];
+    const [open, sat] = [await checkHours(tpl, path, res.resourceId, weekly), weekly.find((d) => d.weekday === 6)?.windows[0]];
     expect(sat ? `${String(sat.startMinute / 60).padStart(2, "0")}:00` : null).toBe(SAT[templateId]);
     for (const startsAt of [localIso(26, open), localIso(26, open + tpl.resource.slotLengthMinutes + tpl.resource.bufferAfterMinutes)]) {
       const booked = await call(h.app, "POST", `${path}/requests`,
@@ -114,8 +121,11 @@ describe("industry templates & setup endpoints", () => {
     expect([(await apply(staff, "agency")).status, (await apply(owner, "bakery")).status]).toEqual([403, 404]);
     expectErr(await apply(owner, "agency", "Mars/Olympus_Mons"), 422, "ValidationFailed", "invalid_time_zone");
     const preRead = setupReadSchema.parse((await get("/v1/setup", staff.token)).body);
-    expect([await countRows(h, "actions", "tenant_id=$1", [tenantId]), preRead.applied, preRead.templates.map((t) => t.id)])
-      .toEqual([0, null, [...INDUSTRY_TEMPLATE_IDS]]);
+    const listed = async (query: string) =>
+      setupReadSchema.parse((await get(`/v1/setup${query}`, staff.token)).body).templates.map((t) => t.id);
+    const four = INDUSTRY_TEMPLATE_IDS.filter((id) => id !== "general");
+    expect([await countRows(h, "actions", "tenant_id=$1", [tenantId]), preRead.applied, preRead.templates.map((t) => t.id),
+      await listed("?general=0"), await listed("?general=1")]).toEqual([0, null, four, four, [...INDUSTRY_TEMPLATE_IDS]]);
     const [first, again, owner2] = [await apply(owner, "agency"), await apply(owner, "agency"),
       await signedInMember(h.database, h.fixture, tenantId, "owner")];
     expect([first.status, again.status, applyTemplateResponseSchema.parse(again.body), (await apply(owner2, "agency")).body,
@@ -178,5 +188,27 @@ describe("industry templates & setup endpoints", () => {
       (await updPage(owner, id, { changes: { description: "Fine." } }, null)).status,
       (await call(h.app, "PUT", `/v1/booking/pages/${id}`, { body: { changes: { description: "x" } }, key: randomUUID() })).status,
       (await get("/v1/booking/pages", owner.token)).body]).toEqual([403, 400, 400, 401, before]);
+  });
+
+  it("applies general with its facts over HTTP and refuses other facts (IT-12)", async () => {
+    const h = getH(), { tenantId, owner } = await freshTenant(h, "Rowe Studio");
+    const staff = await signedInMember(h.database, h.fixture, tenantId, "staff");
+    const raw = (m: MemberSetup, body: object) => call(h.app, "POST", "/v1/setup/apply", { token: m.token, body });
+    const issues = async (body: object) =>
+      (expectErr(await raw(owner, body), 400, "ValidationFailed").details as { issues: { path: string }[] }).issues.map((i) => i.path);
+    const base = { templateId: "general", timeZone: ZONE }, short = { ...FACTS.hours, mon: { open: "09:00", close: "09:20" } };
+    expect([await issues(base), await issues({ ...base, templateId: "agency", facts: FACTS }),
+      await issues({ ...base, facts: { ...FACTS, services: [] } }), await issues({ ...base, facts: { ...FACTS, hours: short } })])
+      .toEqual([["facts"], ["facts"], ["facts.services"], ["facts.hours.mon"]]);
+    expect([(await raw(staff, base)).status, (await raw(owner, { ...base, templateId: "bakery", facts: FACTS })).status]).toEqual([403, 404]);
+    const stale = expectErr(await apply(owner, "general", ZONE, { expectedRevision: 4 }), 409, "Conflict", "stale_revision");
+    expect([(stale.details as { currentRevision: number }).currentRevision, await countRows(h, "actions", "tenant_id=$1", [tenantId])])
+      .toEqual([1, 0]);
+    const first = await apply(owner, "general"), again = await apply(owner, "general", ZONE, { expectedRevision: 2 });
+    expect([first.status, again.status, again.body]).toEqual([201, 200, { ...first.body, replayed: true }]);
+    for (const res of [await apply(owner, "general", ZONE, { services: ["Repairs"] }), await apply(owner, "general", "UTC")])
+      expectErr(res, 409, "Conflict", "setup_facts_differ");
+    expect((await get("/v1/business", owner.token)).body).toMatchObject({ displayName: FACTS.displayName, services: ["Tuning"],
+      description: FACTS.description, hours: FACTS.hours, timeZone: ZONE, revision: 2 });
   });
 });
