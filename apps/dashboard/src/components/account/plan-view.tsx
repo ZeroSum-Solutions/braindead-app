@@ -163,7 +163,7 @@ export function PlanView() {
 
   const header = (
     <PageHeader title="Plan"
-      description="One monthly price, clear limits, and you can leave any time. Usage comes from your prepaid wallet." />
+      description="One monthly price, clear limits, and you can leave any time. Texts and other usage come from your prepaid wallet." />
   );
   if (plan.isPending) return <>{header}<LoadingRows rows={4} /></>;
   if (plan.isError) return <>{header}<ErrorNote error={plan.error} retry={() => plan.refetch()} /></>;

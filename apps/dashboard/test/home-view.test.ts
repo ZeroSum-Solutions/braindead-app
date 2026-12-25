@@ -94,7 +94,7 @@ describe("home model", () => {
       ["Next: today at 11:00 AM", "Next: tomorrow at 10:30 AM", "Next: Thu, Oct 29 at 11:00 AM"],
       "1,000%", "33%", "accent", "neutral", "neutral", "$38.68", "$0.00", "€5.00"]);
     expect(WALLET_CAPTION)
-      .toBe("Prepaid, so no surprise bills: a message the balance can't cover waits for a top-up, and fails if none comes in time.");
+      .toBe("Prepaid, so no surprise bills. Emails your plan includes are free; any other message the balance can't cover waits for a top-up, and fails if none comes in time.");
     expect(WALLET_CAPTION).not.toMatch(/\$|€|\d/);
   });
 });

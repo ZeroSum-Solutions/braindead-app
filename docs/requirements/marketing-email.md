@@ -1,6 +1,6 @@
 # Marketing email
 
-Status: draft contract, not built (2026-10-22). Code follows this file once its first slice
+Status: draft contract, not built (2026-10-22), revision 2 (2026-12-24: M-7, the plan's monthly emails). Code follows this file once its first slice
 lands; a change to a numbered rule needs a new revision of this file first. This is a deferred
 contract: no slice starts until all of these hold:
 - each tenant that sends marketing has its own verified sending domain (M-2), which needs the
@@ -132,9 +132,11 @@ The same slice changes three things in the delivery worker for rows with a `camp
 Tests cover each: a changed address sends nothing, a delivered body has exactly one
 unsubscribe URL, and a body edited after approval blocks `approval_missing`.
 
-**M-7. Wallet.** The estimated cost is recipient count × the email price (D-5). The send
-action fails `insufficient_funds` when the wallet's available amount is below it at run time,
-and commits nothing. This check reserves nothing: each delivery still reserves its own price
+**M-7. Wallet.** The estimated cost is the email price (D-5) × the recipients that go over the plan's monthly emails
+(`delivery.md` D-5, revision 9). A campaign is one outbox event (M-6), and today the email count of `plans.md` PL-27 and
+`planCoversEmail` count events. So the slice that builds M-6 makes both count every recipient, with a test. The send
+action fails `insufficient_funds` when the wallet's available amount is below the estimate at run time,
+and commits nothing. This check reserves nothing: each delivery that goes over reserves its own price
 under D-5 and D-11 (kind `message_delivery`), so a wallet that runs dry mid-campaign stops the
 rest as D-5 says.
 

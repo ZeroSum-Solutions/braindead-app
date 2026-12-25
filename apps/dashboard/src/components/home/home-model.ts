@@ -85,7 +85,7 @@ export const appointmentsPhrase = (day: StripDay): string =>
     : `, ${day.count}${day.known === "atLeast" ? "+" : ""} appointment${day.count === 1 && day.known === "exact" ? "" : "s"}`;
 
 export const WALLET_CAPTION =
-  "Prepaid, so no surprise bills: a message the balance can't cover waits for a top-up, and fails if none comes in time.";
+  "Prepaid, so no surprise bills. Emails your plan includes are free; any other message the balance can't cover waits for a top-up, and fails if none comes in time.";
 export function walletAmount(amountMinor: number, currency: string): string {
   const code = currency.toUpperCase();
   const digits = currencyDigits(code);

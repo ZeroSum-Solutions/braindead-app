@@ -1,6 +1,6 @@
 # Hub plans: paid subscriptions through Stripe Billing and Shopify App Pricing
 
-Status: draft contract, revision 18 (2026-12-24, ZSB-69: PL-29, a tester code is redeemed on the action path). Revision 17 (2026-12-24, ZSB-38: PL-8 lets a read-only tenant turn alerts off, `alert.device.remove`, approvals.md A-18). Revision 16 (2026-12-24, ZSB-27: PL-27 names the public sign-up of sign-up.md as the second place that marks a tenant; no limit changes). Revision 15 (2026-12-24: PL-8 lets a read-only tenant start an owner export, `tenant.export`, data-export.md EX-9). Revision 14 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant stop its agents and discard a held send, agents.md G-28). Revision 13 (2026-12-24, ZSB-69: Solo holds AI drafting; PL-28, who may get an AI draft after a sign-up, how many, who pays and when it ends; PL-29, tester codes, which PL-21 and PL-23 now name; PL-3 and PL-18 name PL-27's exception, and PL-22 names PL-29's). Revision 12 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant close its open agent tasks, agents.md G-25). Revision 11 (2026-12-24: PL-26 `no_budget` also covers the company model budget, agents.md G-22). Revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
+Status: draft contract, revision 19 (2026-12-24, ZSB-69: PL-27 and PL-28, the plan's monthly emails take nothing from the wallet, delivery.md D-5). Revision 18 (2026-12-24, ZSB-69: PL-29, a tester code is redeemed on the action path). Revision 17 (2026-12-24, ZSB-38: PL-8 lets a read-only tenant turn alerts off, `alert.device.remove`, approvals.md A-18). Revision 16 (2026-12-24, ZSB-27: PL-27 names the public sign-up of sign-up.md as the second place that marks a tenant; no limit changes). Revision 15 (2026-12-24: PL-8 lets a read-only tenant start an owner export, `tenant.export`, data-export.md EX-9). Revision 14 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant stop its agents and discard a held send, agents.md G-28). Revision 13 (2026-12-24, ZSB-69: Solo holds AI drafting; PL-28, who may get an AI draft after a sign-up, how many, who pays and when it ends; PL-29, tester codes, which PL-21 and PL-23 now name; PL-3 and PL-18 name PL-27's exception, and PL-22 names PL-29's). Revision 12 (2026-12-24, ZSB-29: PL-8 lets a read-only tenant close its open agent tasks, agents.md G-25). Revision 11 (2026-12-24: PL-26 `no_budget` also covers the company model budget, agents.md G-22). Revision 10 (2026-11-22: PL-8 lets a read-only tenant still receive inbound email, `inbound.email.receive`, inbound-email.md IE-32). Revision 9 (2026-11-22: PL-27, the allowances of a self-signed-up tenant, and the plan gate enforces resources, model-assisted agents, the agent model cap and the email allowance for every tenant with limits). Revision 8 (2026-11-20: PL-10 `resolved_at` and `recovered_at` order a late failure after a resolution; PL-13 the worker key-mode check always runs). Revision 7 (2026-11-20: PL-26, the plan page names an agent feature as included only while the runtime would act on it: switches, runner heartbeats, approval, quiet hours and budget)). Revision 6 (2026-11-12: PL-25, the free-tier marker and the daily site publish limit). Revision 5
 (2026-11-11: PL-21..PL-24, a plan an operator grants to one tenant, which wins over
 the provider subscription). Revision 4 (2026-11-10: PL-8 also lets a customer cancel their own booking, `booking.self_cancel`,
 booking-self-service.md BS-12). Revision 3 (2026-11-07: PL-15..PL-20, Shopify merchants pay through
@@ -17,8 +17,8 @@ Scope: an owner picks a Hub plan (Solo, Studio or Pro, monthly or yearly), with 
 connections as an add-on, and pays through Stripe Checkout in subscription mode. Stripe's signed
 events move the tenant's plan record: the plan, its limits, the trial, a failed payment, the
 grace period and the drop to read-only. The owner manages the card, invoices and cancelling in
-Stripe's Customer Portal. Usage (texts, voice, lookups) stays on the prepaid wallet
-(`stripe.md` S-1..S-8, `delivery.md` D-4); a plan never moves wallet money.
+Stripe's Customer Portal. Usage (texts, voice, lookups, and emails over the plan's monthly number) stays on the prepaid
+wallet (`stripe.md` S-1..S-8, `delivery.md` D-4, D-5); a plan never moves wallet money.
 
 Out of scope for this revision: the seat, texting-number, extra-email and guided set-up add-ons
 (their prices exist in PRICING.md section 5; each needs a rule here before it is sold), changing
@@ -335,8 +335,8 @@ it needs no Admin API token, which Composio holds and which we would otherwise r
 through its proxy; plan changes without support (1.2.3) are Shopify's page; and the Partner API
 token is ours. No Stripe charge of any kind is made for such a tenant: no plan Checkout or Portal
 (PL-14) and no wallet top-up (`wallet.topup.create` and the top-up session answer 409
-`billing_provider`, stripe.md S-1). Its paid usage (texts, voice, lookups) is off until a rule
-adds a Shopify usage meter; a wallet balance it already holds is still spent.
+`billing_provider`, stripe.md S-1). Its paid usage (texts, voice, lookups, and emails over the
+plan's number) is off until a rule adds a Shopify usage meter; a wallet balance it already holds is still spent.
 
 **PL-16. The Shopify catalog.** Set in the Partner Dashboard, from PL-1:
 - Three public plans, Solo, Studio and Pro, each with the monthly and yearly list price of PL-1
@@ -649,7 +649,8 @@ the free one is the hosting decision's. They are tunable by a later revision. Th
 - When a grant ends on a tenant with no provider subscription (status `none`) the tenant is comped again, with no limits:
   an ended grant never restricts a tenant. Revision 9: a free tenant (PL-27) returns to the free allowances instead.
 - A new grant replaces the old one; only receipts keep the earlier terms. There is no grant history table.
-- Only plan limits and read-only come from the grant; the wallet (S-1) and usage prices are unaffected.
+- Only plan limits and read-only come from the grant; the wallet (S-1) and usage prices are unaffected. The monthly emails
+  among those limits take nothing from the wallet (delivery.md D-5).
 
 ## Known limits (revision 6)
 
@@ -826,8 +827,9 @@ model budget (agents.md G-22) holds for a comped tenant too.
   own, not the plan lock: a plan event holds the plan lock across a Stripe read, and a send must not wait on the
   network. The dispatcher takes these locks before it reads the clock. Booking notices (`booking.confirmation_send`,
   which also carries a customer's cancel or move notice, and `booking.cancel`) are counted but never refused and take
-  no lock: a customer's booking mail must not fail because the business used its mail. A templated run
-  that meets the limit stops its batch (`plan_limit` ends the run's loop, as a conflict that will not clear). Texts
+  no lock: a customer's booking mail must not be refused because the business used its mail. A templated run
+  that meets the limit stops its batch (`plan_limit` ends the run's loop, as a conflict that will not clear). An email
+  inside the allowance takes nothing from the wallet; a notice over it is charged there (delivery.md D-5). Texts
   are not emails: they stay on the wallet (S-1).
 - Rows a tenant already has above a limit (after a downgrade or a lapse to free) stay; only new ones are refused.
 - `free_tier` and a provider plan together: the paid plan wins while it is live (unchanged from revision 6), and the
@@ -882,9 +884,9 @@ standing of PL-27 decides, at each run and again at each draft:
 
   The count binds first. The one hosted run on record cost 294 micros, so ten such drafts cost less than one cent.
 - **Who pays.** Zero Sum pays the model provider, in a trial and a grant as in a paid plan. The plan includes it: a model
-  call never touches the wallet (S-1). Sending the approved reply is separate: it is a priced message, so the tenant's
-  prepaid wallet pays for it (delivery.md D-5), and an email counts in the plan's emails (PL-1) as well. This rule
-  does not change that (Known limits below).
+  call never touches the wallet (S-1). Sending the approved reply by email uses one of the plan's monthly emails (PL-1),
+  which Zero Sum pays for too (the owner, 2026-12-24; delivery.md D-5). So a fresh sign-up can send its first approved
+  reply with an empty wallet. A reply by text is a priced message: the tenant's prepaid wallet pays for it.
 - **When it ends**, for a tenant that signed itself up. A grant and the 7 grace days end at the instant itself; a trial or a
   subscription ends when the hub has read the provider's event for it (PL-10), normally seconds later:
   - a trial cancelled before it converts keeps its drafts until the trial's end, then the tenant is on Free;
@@ -968,15 +970,11 @@ The rest of this rule is the builder's, for the owner to change; the two calls t
   stored approval cannot run the action; a Pro trial started during the grant has Pro's limits; Free is refused a draft,
   allowed after redemption, refused after 14 days.
 
-## Known limits (revision 18)
+## Known limits (revision 19)
 
-- **An approved reply does not leave an empty wallet.** The delivery worker takes `DELIVERY_PRICE_EMAIL` from the prepaid
-  wallet for every email (delivery.md D-5) and never looks at the plan's allowance. A fresh sign-up has an empty wallet, so
-  its approved reply waits and then fails with `insufficient_funds`, unless the owner tops up with a card; a merchant
-  billed by Shopify cannot top up at all (PL-15). So a fresh sign-up cannot pass the Stage 0 gate without a top-up.
-  **Open, for the owner:** no decision says whether a plan's monthly emails are free of the wallet. D-2 and ADR 0005 do
-  not mention it. This file lists wallet usage as "texts, voice, lookups" and sells a number of emails with each plan;
-  delivery.md D-5, booking.md and marketing-email.md M-7 charge every email. Nothing changes until the owner decides.
+- **A booking notice over the monthly number needs money in the wallet** (delivery.md D-5). With an empty wallet it waits,
+  then fails with `insufficient_funds`. A merchant billed by Shopify cannot top up (PL-15), so there it always fails unless
+  the wallet already held money.
 - No tester code can be made yet: the operator script is not built. Until then an operator can give a tester the same 14
   days with the PL-24 script.
 - The plan page does not yet say all of PL-28's disclosures: how to cancel before Checkout; the amount and how to cancel

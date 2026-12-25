@@ -1328,7 +1328,7 @@ Runs the delivery worker, so an approved Inbox reply is sent (resend.md R-9). Of
 | `DELIVERY_WORKER` | Kill switch. `on` runs; anything else, or unset, runs nothing. |
 | `CRON_SECRET` | 32+ characters. Vercel Cron sends it as `Authorization: Bearer …`. Unset, the route is 404. |
 | `DELIVERY_DATABASE_URL` | A login that may `SET ROLE service_role` (postgres on hosted Supabase), never the runtime login. Non-loopback hosts need `DATABASE_CA_CERT` and no query string. |
-| `DELIVERY_PRICE_EMAIL`, `DELIVERY_PRICE_SMS_SEGMENT`, `DELIVERY_CURRENCY` | What one email and one SMS segment take from the wallet, in minor units (`usd` by default). |
+| `DELIVERY_PRICE_EMAIL`, `DELIVERY_PRICE_SMS_SEGMENT`, `DELIVERY_CURRENCY` | What one email and one SMS segment take from the wallet, in minor units (`usd` by default). An email inside the plan's monthly number takes nothing (delivery.md D-5). |
 | `UNSUBSCRIBE_TOKEN_SECRET`, `DELIVERY_UNSUBSCRIBE_BASE_URL` | Signs the List-Unsubscribe links; the same secret as the API. The URL is the https address of `/public/v1/unsubscribe`. |
 | `RESEND_API_KEY`, `RESEND_FROM`, `RESEND_REPLY_TO`, `RESEND_BASE_URL` | The Resend sender (R-6). `RESEND_FROM` must be on a domain verified in Resend. |
 | `SMS_PROVIDER` | `twilio` sends SMS through Twilio (twilio.md T-9); unset or `none` refuses SMS as `sms_provider_not_configured`. |

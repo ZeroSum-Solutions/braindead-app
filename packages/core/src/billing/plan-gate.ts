@@ -35,6 +35,9 @@ export const activeGrant = (row: PlanGrantColumns | null | undefined, now: Date)
   row && row.granted_plan !== null && (row.granted_until === null || row.granted_until.getTime() > now.getTime())
     ? row.granted_plan : null;
 
+/** On trial, active or in the grace period: the provider's plan is in force. */
+const entitledStatus = (row: PlanStandingRow) => (ENTITLED_PLAN_STATUSES as readonly string[]).includes(row.status);
+
 /** Priority: active grant > lapsed free_tier (never read-only) > entitled/non-free plan > free > comped. */
 export function planStanding(row: PlanStandingRow | null | undefined, now: Date): PlanStanding {
   const granted = activeGrant(row, now);
@@ -42,7 +45,7 @@ export function planStanding(row: PlanStandingRow | null | undefined, now: Date)
   if (!row) return { source: "comped", plan: null, limits: null, readOnly: false };
   const lapsed = row.read_only_after !== null && row.read_only_after.getTime() <= now.getTime();
   if (lapsed && row.free_tier) return { source: "free", plan: null, limits: { ...FREE_PLAN_LIMITS }, readOnly: false };
-  if (row.plan !== null && (!row.free_tier || (ENTITLED_PLAN_STATUSES as readonly string[]).includes(row.status))) {
+  if (row.plan !== null && (!row.free_tier || entitledStatus(row))) {
     const base = PLAN_CATALOG[row.plan].limits;
     return { source: "plan", plan: row.plan, readOnly: lapsed,
       limits: { ...base, managedConnections: base.managedConnections + row.extra_connections } };
@@ -160,4 +163,16 @@ export async function emailAllowanceGate(
   if (!limits) return;
   const used = await emailsQueued(tx, tid, now);
   if (used >= limits.emailsPerMonth) throw limitRefusal("emailsPerMonth", limits.emailsPerMonth, used);
+}
+/** delivery.md D-5: whether the plan in force pays for this queued email, by its own place in the 30-day count above. */
+export async function planCoversEmail(tx: Transaction, tid: string, outboxId: string, now: Date): Promise<boolean> {
+  const row = await readPlanRow(tx, tid), s = planStanding(row, now);
+  if (!row || !s.limits || s.readOnly) return false;
+  if (s.source === "plan" && !entitledStatus(row)) return false;
+  const place = await one<{ before: number }>(tx, `SELECT (SELECT count(*)::int FROM outbox o WHERE o.tenant_id=own.tenant_id
+      AND o.event_type=$3 AND o.payload->>'channel'='email' AND o.created_at > own.created_at - make_interval(secs => $4)
+      AND (o.created_at, o.seq) < (own.created_at, own.seq)) AS before
+    FROM outbox own WHERE own.tenant_id=$1 AND own.id=$2`,
+  [tid, outboxId, MESSAGE_SEND_REQUESTED, EMAIL_ALLOWANCE_WINDOW_DAYS * DAY_MS / 1000]);
+  return place !== undefined && place.before < s.limits.emailsPerMonth;
 }
