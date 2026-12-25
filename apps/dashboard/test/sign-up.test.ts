@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetSignInLimiterReports } from "../src/lib/server/rate-limit";
 import { sessionForRequest } from "../src/lib/server/session";
-import { confirmSignIn, requestSignInLink, requestSignUpLink } from "../src/lib/server/sign-in";
-import { finishSignUp, signUpFromEnv, type SignUp } from "../src/lib/server/sign-up";
+import { confirmSignIn, requestSignInLink, requestSignUpLink, signOut } from "../src/lib/server/sign-in";
+import { finishSignUp, hasWorkspace, signUpFromEnv, type SignUp } from "../src/lib/server/sign-up";
 import { AUTH_COOKIE } from "../src/lib/server/supabase";
 import { ANON_KEY, forwardedClaims, Jar, linkRequest, ORIGIN, sameOrigin, signInThroughLink } from "./helpers/live";
 import { LIMITER_SECRET, sharedLimiterStore } from "./helpers/shared-limiter";
@@ -20,7 +20,8 @@ const session = (h: SignUpHarness, jar: Jar, signUp: SignUp | null = SIGN_UP) =>
   sessionForRequest(new Request(`${ORIGIN}/api/session`, { headers: { Cookie: jar.header() } }), h.setup, signUp);
 const finish = (h: SignUpHarness, jar: Jar, headers = {}, signUp: SignUp | null = SIGN_UP) =>
   finishSignUp(new Request(`${ORIGIN}/api/sign-up/finish`,
-    { method: "POST", headers: { Cookie: jar.header(), ...sameOrigin(headers) } }), h.setup, signUp);
+    { method: "POST", headers: { Cookie: jar.header(), ...sameOrigin(headers),
+      "X-ZS-Sign-Up-User": h.users.find((u) => u.email === NEW)!.id } }), h.setup, signUp);
 const body = async (res: Response) => [res.status, await res.json()] as [number, unknown];
 const otps = (h: SignUpHarness) => h.gotrue.calls.filter((c) => c.path === "/auth/v1/otp").length;
 /** Replaces what one path of Supabase Auth answers; every other call goes on as before. */
@@ -140,7 +141,7 @@ describe("after the link", () => {
     const { h, jar, opened, before, user } = await confirmed();
     expect([opened.status, opened.headers.get("location"), before, user.appMetadata]).toEqual([303, "/customers", [START], {}]);
     const asked = await session(h, jar);
-    expect([await body(asked), jar.apply(asked).values.size > 0, h.paths()]).toEqual([[403, { error: "no_workspace" }], true, []]);
+    expect([await body(asked), jar.apply(asked).values.size > 0, h.paths()]).toEqual([[403, { error: "no_workspace", userId: user.id }], true, []]);
     // Next.js answers HEAD with GET unless the route has its own, and the token works once.
     const direct = vi.spyOn(globalThis, "fetch"), route = await import("../src/app/auth/confirm/route");
     expect([route.HEAD().status, direct.mock.calls.length]).toEqual([204, 0]);
@@ -173,12 +174,50 @@ describe("after the link", () => {
 });
 
 describe("finishing later", () => {
-  it("keeps the session when the workspace could not be made, and finishes on the next try", async () => {
+  it.each(["created", "email_in_use"] as const)("rejects a stale retry before %s can affect another user", async (outcome) => {
     const { h, jar } = await confirmed();
+    h.answer = { complete: status(503) };
+    expect((await finish(h, jar)).status).toBe(502);
+    h.answer = {}; h.outcome = outcome;
+    const email = "other@example.com";
+    await ask(h, email);
+    const other = new Jar().apply(await open(h, email)), sessions = h.store.sessions.size;
+    h.apiCalls.length = 0;
+    const refused = await finish(h, other);
+    expect([refused.status, refused.headers.has("set-cookie"), h.paths(), h.store.sessions.size]).toEqual([412, false, [], sessions]);
+    expect(h.users.find((u) => u.email === email)!.appMetadata).toEqual({});
+  });
+
+  it("only signs out the original user when choosing a different email", async () => {
+    const { h, jar, user } = await confirmed();
+    const change = (cookies: Jar) => signOut(new Request(`${ORIGIN}/api/sign-out`, {
+      method: "POST", headers: { Cookie: cookies.header(), ...sameOrigin({ "X-ZS-Opened-For": `/${user.id}` }) },
+    }), h.setup);
+    const other = await signInThroughLink(h);
+    const refused = await change(other);
+    expect([refused.status, refused.headers.has("set-cookie"), h.store.sessions.size]).toEqual([401, false, 2]);
+    expect([(await change(jar)).status, h.store.sessions.size, (await session(h, other)).status]).toEqual([204, 1, 200]);
+  });
+
+  it("requires the original user even when the cookie already has a workspace", async () => {
+    const { h, jar } = await confirmed();
+    const unbound = new Request(`${ORIGIN}/api/sign-up/finish`, { method: "POST", headers: { Cookie: jar.header(), ...sameOrigin() } });
+    expect((await finishSignUp(unbound, h.setup, SIGN_UP)).status).toBe(412);
+    expect((await finish(h, await signInThroughLink(h))).status).toBe(412);
+    expect(h.paths()).toEqual([]);
+  });
+
+  it("only counts a valid tenant id as a workspace", () => {
+    const check = (tenant_id: unknown) => hasWorkspace(`x.${Buffer.from(JSON.stringify({ app_metadata: { tenant_id } })).toString("base64url")}.x`);
+    expect([randomUUID(), "bad", " ", "", null, 42].map(check)).toEqual([true, false, false, false, false, false]);
+  });
+
+  it("keeps the session when the workspace could not be made, and finishes on the next try", async () => {
+    const { h, jar, user } = await confirmed();
     for (const complete of [status(503), status(429), () => Response.json({ outcome: "?" }), unreachable]) {
       h.answer = { complete };
       expect([429, 502]).toContain((await finish(h, jar)).status);
-      expect(await body(await session(h, jar))).toEqual([403, { error: "no_workspace" }]);
+      expect(await body(await session(h, jar))).toEqual([403, { error: "no_workspace", userId: user.id }]);
     }
     h.answer = {};
     const done = await finish(h, jar);
@@ -260,7 +299,7 @@ describe("the switch", () => {
 });
 
 it("the routes obey the switch", async () => {
-  const { jar } = await confirmed(), calls: string[] = [];
+  const { jar, user } = await confirmed(), calls: string[] = [];
   const [start, end, who] = await Promise.all([import("../src/app/api/sign-up/route"), import("../src/app/api/sign-up/finish/route"),
     import("../src/app/api/session/route")]);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -274,8 +313,14 @@ it("the routes obey the switch", async () => {
     for (const [name, value] of Object.entries({ ...live, ...vars })) vi.stubEnv(name, value);
     calls.length = 0;
     const cookie = { headers: { Cookie: jar.header(), ...sameOrigin() } };
+    const postFinish = (id: string) => end.POST(new Request(`${ORIGIN}/api/sign-up/finish`, {
+      method: "POST", headers: { ...cookie.headers, "X-ZS-Sign-Up-User": id },
+    }));
+    if (codes[2] === 403) {
+      expect([(await postFinish(randomUUID())).status, calls]).toEqual([412, []]);
+    }
     const answers = [await start.POST(linkRequest(NEW, undefined, {}, `${ORIGIN}/api/sign-up`)),
-      await end.POST(new Request(`${ORIGIN}/api/sign-up/finish`, { method: "POST", ...cookie })), await who.GET(new Request(`${ORIGIN}/api/session`, cookie))];
+      await postFinish(user.id), await who.GET(new Request(`${ORIGIN}/api/session`, cookie))];
     expect([answers.map((a) => a.status), calls], JSON.stringify(vars)).toEqual([codes, paths]);
   }
 });

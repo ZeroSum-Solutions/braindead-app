@@ -89,30 +89,45 @@ describe("asking for the link", () => {
 
 describe("a person whose link worked and who has no business yet", () => {
   it("sees it being started, and nobody else does", () => {
-    const html = gate({ status: "signed_out", reason: "no_workspace" });
+    const html = gate({ status: "signed_out", reason: "no_workspace", userId: "u" });
     for (const text of ["Starting your business", 'role="status"', "Your email address is confirmed."]) expect(html).toContain(text);
     expect(html).not.toContain("the page");
     for (const reason of ["no_access", "expired", "signed_out"] as const) expect(gate({ status: "signed_out", reason })).not.toContain("Starting your business");
     expect(gate({ status: "signed_in", tenantId: "t", userId: "u", role: "owner" })).toContain("the page");
   });
 
+  it.each(["/sign-in", "/sign-up"])("starts the business on %s and stops on a switch", (path) => {
+    state.path = path;
+    state.session = { status: "signed_out", reason: "no_workspace", userId: "u" };
+    const shell = () => show(h(AppShell, null, "email form"));
+    expect(shell()).toContain("Starting your business");
+    expect(shell()).not.toContain("email form");
+    state.session = { status: "switched" };
+    expect(shell()).toContain("This tab has stopped");
+  });
+
   it("is told apart from a person who is not a member", async () => {
-    const read = (status: number, error: string) => fetchSession(async () => Response.json({ error }, { status }));
-    expect([await read(403, "no_workspace"), await read(403, "no_access"), await read(403, "forbidden"), await read(401, "expired")]).toEqual(
-      (["no_workspace", "no_access", "no_access", "expired"] as const).map((reason) => ({ status: "signed_out", reason })));
+    const read = (status: number, error: string) => fetchSession(async () => Response.json({ error, userId: "u" }, { status }));
+    expect(await read(403, "no_workspace")).toEqual({ status: "signed_out", reason: "no_workspace", userId: "u" });
+    expect(await fetchSession(async () => Response.json({ error: "no_workspace" }, { status: 403 }))).toEqual({ status: "unavailable" });
+    expect([await read(403, "no_access"), await read(403, "forbidden"), await read(401, "expired")]).toEqual(
+      ["no_access", "no_access", "expired"].map((reason) => ({ status: "signed_out", reason })));
   });
 
   it("goes on to setup, back to the page, or says what went wrong", async () => {
     const run = async (answer: () => Response) => {
       const to = { replace: vi.fn(), reload: vi.fn() }, send = vi.fn(async () => answer());
-      const problem = await finishSignUp(to, send);
-      expect(send).toHaveBeenCalledExactlyOnceWith("/api/sign-up/finish", expect.objectContaining({ method: "POST", credentials: "same-origin", cache: "no-store" }));
+      const problem = await finishSignUp("u", to, send);
+      expect(send).toHaveBeenCalledExactlyOnceWith("/api/sign-up/finish", expect.objectContaining({
+        method: "POST", credentials: "same-origin", cache: "no-store", headers: { "X-ZS-Sign-Up-User": "u" },
+      }));
       return [problem, to.replace.mock.calls.flat(), to.reload.mock.calls.length];
     };
     const status = (code: number, headers = {}) => () => Response.json({}, { status: code, headers });
     expect(await run(() => Response.json({ setUp: true }))).toEqual([null, ["/setup"], 0]);
     expect(await run(() => Response.json({ setUp: false }))).toEqual([null, [], 1]);
     expect(await run(status(409))).toEqual([null, ["/sign-up?error=email_in_use"], 0]);
+    expect(await run(status(412))).toEqual([null, [], 0]);
     for (const code of [401, 404]) expect(await run(status(code))).toEqual([null, [], 1]);
     for (const [wait, words] of [["30", "1 minute"], ["600", "10 minutes"], ["5400", "90 minutes"], ["7200", "about 2 hours"], [undefined, "60 minutes"]] as const) {
       expect(await run(status(429, wait ? { "Retry-After": wait } : {}))).toEqual([`Too many tries for now. Nothing is lost: try again in ${words}.`, [], 0]);

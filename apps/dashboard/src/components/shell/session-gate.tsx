@@ -7,7 +7,8 @@ import { LINK_CLS } from "@/components/account/shared";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { ErrorNote, LoadingRows } from "@/components/ui/states";
 import { useApiRuntime } from "@/lib/api/react";
-import { useSession, type SignedOutReason } from "@/lib/session";
+import { noteReason, OTHER_SIGN_IN, SIGN_UP_USER_HEADER } from "@/lib/opened-for";
+import { requestSignOut, useSession, type SignedOutReason } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 const COPY: Record<Exclude<SignedOutReason, "no_workspace">, { title: string; body: string; action: string }> = {
@@ -46,7 +47,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   }
   if (session.status === "signing_out") return <SigningOut failed={session.failed} />;
   if (session.status === "switched") return <SwitchedTab {...session} />;
-  if (session.reason === "no_workspace") return <StartBusiness />;
+  if (session.reason === "no_workspace") return <StartBusiness userId={session.userId} />;
   const copy = COPY[session.reason];
   const href = mode === "live" ? `/sign-in${pathname && pathname !== "/" ? `?next=${encodeURIComponent(pathname)}` : ""}` : "/";
   return (
@@ -72,10 +73,14 @@ const waitWords = (seconds: number) => seconds <= 5400 ? `${Math.max(1, Math.cei
   : `about ${Math.ceil(seconds / 3600)} hours`;
 /** Asks the server to finish signing up; a string is what to tell the person, null means the browser is leaving this page. */
 export async function finishSignUp(
-  to: Pick<Location, "replace" | "reload"> = window.location, fetchImpl: typeof fetch = fetch,
+  userId: string, to: Pick<Location, "replace" | "reload"> = window.location, fetchImpl: typeof fetch = fetch,
 ): Promise<string | null> {
   try {
-    const res = await fetchImpl("/api/sign-up/finish", { method: "POST", credentials: "same-origin", cache: "no-store" });
+    const res = await fetchImpl("/api/sign-up/finish", {
+      method: "POST", credentials: "same-origin", cache: "no-store", headers: { [SIGN_UP_USER_HEADER]: userId },
+    });
+    // Reloading here would start the other person's business in this tab.
+    if (res.status === 412) { noteReason(OTHER_SIGN_IN); return null; }
     // This page is replaced, so that going back never shows it again.
     if (res.ok) {
       if (((await res.json()) as { setUp?: unknown }).setUp === false) to.reload(); else to.replace("/setup");
@@ -91,13 +96,19 @@ export async function finishSignUp(
 }
 
 /** The link worked and there is no business yet (SU-11): ask for it at once, and offer another try when that fails. */
-function StartBusiness() {
+function StartBusiness({ userId }: { userId: string }) {
   const [[problem, setProblem], [pending, setPending], asked] = [useState<string | null>(null), useState(true), useRef(false)];
+  const changeEmail = async () => {
+    setPending(true);
+    if (await requestSignOut()) { window.location.replace("/sign-up"); return; }
+    setProblem("Sign-out did not finish. Try again.");
+    setPending(false);
+  };
   const run = useCallback(async () => {
     setPending(true);
-    const failed = await finishSignUp();
+    const failed = await finishSignUp(userId);
     if (failed) { setProblem(failed); setPending(false); }
-  }, []);
+  }, [userId]);
   useEffect(() => { if (!asked.current) { asked.current = true; void run(); } }, [run]);
   if (problem === null) return (
     <GateScreen id="start-title" testId="start-business" title="Starting your business" icon={HourglassMedium}>
@@ -112,7 +123,7 @@ function StartBusiness() {
         aria-disabled={pending} aria-busy={pending} onClick={() => !pending && void run()}>
         {pending ? "Finishing…" : "Finish signing up"}
       </Button>
-      <p className="mt-2"><a href="/sign-up" className={LINK_CLS}>Use a different email</a></p>
+      <p className="mt-2"><button type="button" disabled={pending} className={LINK_CLS} onClick={changeEmail}>Use a different email</button></p>
     </GateScreen>
   );
 }

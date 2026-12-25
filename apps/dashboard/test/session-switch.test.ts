@@ -18,10 +18,10 @@ let browser = 0;
 const stops: (() => void)[] = [];
 afterEach(() => { browser += 1; for (const stop of stops.splice(0)) stop(); });
 /** One tab of this test's browser: `read` is what the server says about the shared cookies. */
-function tab(read: () => Promise<Session>) {
+function tab(read: () => Promise<Session>, mine: Parameters<typeof watchSession>[0] = MINE) {
   const view = new EventTarget(), page = Object.assign(new EventTarget(), { visibilityState: "visible" });
   const changed = vi.fn(), reads = vi.fn(read);
-  const stop = watchSession(MINE, changed, { read: reads, view, page, channel: new BroadcastChannel(`browser-${browser}`) });
+  const stop = watchSession(mine, changed, { read: reads, view, page, channel: new BroadcastChannel(`browser-${browser}`) });
   stops.push(stop);
   return { view, page, changed, reads, stop, focus: () => view.dispatchEvent(new Event("focus")) };
 }
@@ -32,9 +32,21 @@ describe("a tab whose browser signed in as someone else", () => {
       .toEqual([STOPPED, { status: "switched" }, { status: "switched" }]);
     expect(sessionChange(MINE, { status: "signed_out", reason: "expired" })).toEqual({ status: "signed_out", reason: "expired" });
     // Someone who is still signing up in another tab: this tab stops, and does not finish it for them.
-    expect(sessionChange(MINE, { status: "signed_out", reason: "no_workspace" })).toEqual({ status: "switched" });
+    expect(sessionChange(MINE, { status: "signed_out", reason: "no_workspace", userId: "u-2" })).toEqual({ status: "switched" });
     const same: Session[] = [as("t-1", "u-1", { role: "staff" }), { status: "unavailable" }, { status: "loading" }];
     expect(same.map((s) => sessionChange(MINE, s))).toEqual([null, null, null]);
+  });
+
+  it("watches a pending sign-up and stops when another tenantless user signs in", async () => {
+    const mine = { tenantId: null, userId: "u-1" };
+    let userId = mine.userId;
+    const t = tab(async () => ({ status: "signed_out", reason: "no_workspace", userId }), mine);
+    t.focus(); await settle();
+    expect(t.changed).not.toHaveBeenCalled();
+    expect(sessionChange(mine, ME)).toBeNull();
+    expect(sessionChange(mine, OTHER)).toEqual(STOPPED);
+    userId = "u-2"; t.focus();
+    await vi.waitFor(() => expect(t.changed.mock.calls).toEqual([[{ status: "switched" }]]));
   });
 
   it("looks each time the person comes back, stops once, and looks no more after that", async () => {

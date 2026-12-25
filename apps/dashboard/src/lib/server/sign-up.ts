@@ -1,5 +1,6 @@
 /** Public sign-up (sign-up.md SU-11): the switch, and the workspace a person gets once their link worked. */
-import { SIGN_UP_COMPLETE_PATH, signUpCompleteResponseSchema } from "@zs/contracts";
+import { idSchema, SIGN_UP_COMPLETE_PATH, signUpCompleteResponseSchema } from "@zs/contracts";
+import { OTHER_SIGN_IN, SIGN_UP_USER_HEADER } from "../opened-for";
 import { fetchUpstream, parseJsonObject } from "./http";
 import { jsonAnswer, type LiveConfig, type LiveSetup } from "./live-config";
 import { limiterAccessFromEnv } from "./rate-limit";
@@ -15,11 +16,16 @@ export function signUpFromEnv(vars: Vars = process.env, report?: (m: string) => 
   return { secret: limiterAccessFromEnv(vars, report).secret };
 }
 
-/** Whether the token already names a tenant. Only chooses the next step here: the API verifies every token itself. */
+/** Routing and tab checks only. The API independently verifies the bearer. */
+function claimsOf(accessToken: string) {
+  return parseJsonObject(Buffer.from(accessToken.split(".")[1] ?? "", "base64url"));
+}
+export function signUpUser(accessToken: string): string | null {
+  return idSchema.safeParse(claimsOf(accessToken)?.sub).data ?? null;
+}
 export function hasWorkspace(accessToken: string): boolean {
-  const claims = parseJsonObject(Buffer.from(accessToken.split(".")[1] ?? "", "base64url"));
-  const app = claims?.app_metadata as { tenant_id?: unknown } | null | undefined;
-  return typeof app?.tenant_id === "string" && app.tenant_id !== "";
+  const app = claimsOf(accessToken)?.app_metadata as { tenant_id?: unknown } | null | undefined;
+  return idSchema.safeParse(app?.tenant_id).success;
 }
 
 const DEFAULT_WAIT_SECONDS = 3600;
@@ -45,6 +51,8 @@ export async function finishSignUp(req: Request, setup: LiveSetup | null, signUp
   const session = await requireLiveSession(req, signUp && setup, "POST");
   if (session instanceof Response) return session;
   const { auth, config, bearer } = session;
+  const expected = req.headers.get(SIGN_UP_USER_HEADER);
+  if (!expected || expected !== signUpUser(bearer)) return jsonAnswer(412, { error: OTHER_SIGN_IN });
   const answer = (status: number, body: object, headers = {}) => auth.finish(jsonAnswer(status, body, headers));
   if (hasWorkspace(bearer)) return answer(200, { setUp: await needsSetup(config, bearer) });
   const res = await fetchUpstream(`${config.apiUrl}${SIGN_UP_COMPLETE_PATH}`,

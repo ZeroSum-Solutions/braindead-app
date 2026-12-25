@@ -7,6 +7,7 @@ export interface Member { readonly tenantId: string; readonly userId: string }
  * reads from or saves into another company, also in the moment before it notices the new sign-in itself (`watchSession`).
  */
 export const OPENED_FOR_HEADER = "X-ZS-Opened-For";
+export const SIGN_UP_USER_HEADER = "X-ZS-Sign-Up-User";
 export const OTHER_SIGN_IN = "other_sign_in";
 export const memberKey = (m: Member) => `${m.tenantId}/${m.userId}`;
 

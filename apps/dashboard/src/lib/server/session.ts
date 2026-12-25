@@ -2,7 +2,7 @@
 import { meReadSchema } from "@zs/contracts";
 import { fetchUpstream } from "./http";
 import { jsonAnswer, reportSetupProblem, type LiveSetup } from "./live-config";
-import { hasWorkspace, type SignUp } from "./sign-up";
+import { hasWorkspace, signUpUser, type SignUp } from "./sign-up";
 import { authFor, lookupSession } from "./supabase";
 
 export interface SessionIdentity { tenantId: string; userId: string; role: "owner" | "staff"; businessName?: string; email?: string }
@@ -14,7 +14,10 @@ export async function sessionForRequest(req: Request, setup: LiveSetup | null, s
   if (lookup.status === "unavailable") return auth.finish(jsonAnswer(502, { error: "unavailable" }));
   if (lookup.status === "signed_out") return auth.finish(jsonAnswer(401, { error: auth.hadSession ? "expired" : "signed_out" }));
   // The API refuses this session, which would end it here. The person can still finish signing up (SU-11).
-  if (signUp && !hasWorkspace(lookup.session.access_token)) return auth.finish(jsonAnswer(403, { error: "no_workspace" }));
+  if (signUp && !hasWorkspace(lookup.session.access_token)) {
+    const userId = signUpUser(lookup.session.access_token);
+    return auth.finish(userId ? jsonAnswer(403, { error: "no_workspace", userId }) : jsonAnswer(401, { error: "expired" }));
+  }
   const res = await fetchUpstream(`${config.apiUrl}/v1/me?include=profile`,
     { headers: { Authorization: `Bearer ${lookup.session.access_token}`, Accept: "application/json" } },
     config.fetch, config.timeoutMs);

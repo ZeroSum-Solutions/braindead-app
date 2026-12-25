@@ -162,8 +162,10 @@ All data goes through one typed client in `src/lib/api/`. Components use the hoo
     answer; no link is sent then. A Supabase that does not send the email is a 429 or 502 too (logged without the
     address), unlike for a sign-in. The one exception is its wait between two links to one user: a link went out
     less than a minute ago, and a 429 would tell that the address had an account. It does not count in the sign-in limiter. `/auth/confirm` only opens the
-    session. While that has no business, `/api/session` answers 403 `no_workspace`, and every page shows "Starting
-    your business" and posts `/api/sign-up/finish`. That asks the API to make it
+    session. While that has no business, `/api/session` answers 403 `no_workspace` with the user ID. Every page,
+    including `/sign-in` and `/sign-up`, shows "Starting your business" and posts `/api/sign-up/finish` with
+    that ID in `X-ZS-Sign-Up-User`. A missing or mismatched ID stops the tab (412) before any API call.
+    For the same user the dashboard asks the API to make the business
     (`POST /public/v1/sign-up/complete`, with the person's own token) and refreshes the session so its token names
     the tenant. The page then goes to `/setup`, or loads again when a template is already applied. If the address
     belongs to another business, the person is signed out and `/sign-up?error=email_in_use` says so. If the API is
