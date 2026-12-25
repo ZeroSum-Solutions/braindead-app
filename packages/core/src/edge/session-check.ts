@@ -17,19 +17,23 @@ export interface SupabaseSessionCheckOptions {
   readonly fetch?: typeof fetch; readonly cacheSeconds?: number; readonly timeoutMs?: number; readonly maxCacheEntries?: number;
 }
 export const DEFAULT_SESSION_CACHE_SECONDS = 5, MAX_SESSION_CACHE_SECONDS = 30;
-// The session check reads the first three only. An odd value in another field must not close every route, so it
-// becomes the one that gives nothing: no email, not confirmed, anonymous, no tenant.
-const userSchema = z.object({
-  id: z.string(), banned_until: z.string().nullish(), deleted_at: z.string().nullish(),
-  email: z.string().nullish().catch(null), email_confirmed_at: z.string().nullish().catch(null),
-  is_anonymous: z.boolean().nullish().catch(true), app_metadata: z.record(z.string(), z.unknown()).nullish().catch(null),
+/** All that the session check of every route reads, so an odd value in another field never closes them. */
+const checkedSchema = z.object({ id: z.string(), banned_until: z.string().nullish(), deleted_at: z.string().nullish() });
+const timeSchema = z.string().refine((v) => !Number.isNaN(Date.parse(v)));
+/** Who may sign up depends on these too, so an answer with an odd value in one of them is no answer (sign-up.md SU-9). */
+const liveUserSchema = checkedSchema.extend({
+  banned_until: timeSchema.nullish(), email: z.string().nullish(), email_confirmed_at: timeSchema.nullish(),
+  is_anonymous: z.boolean().nullish(), app_metadata: z.record(z.string(), z.unknown()).nullish(),
 });
-export type LiveUser = z.infer<typeof userSchema>;
+export type LiveUser = z.infer<typeof liveUserSchema>;
+type AuthOptions = Pick<SupabaseSessionCheckOptions, "supabaseUrl" | "anonKey" | "clock" | "fetch" | "timeoutMs">;
 const userUrl = (supabaseUrl: string) => new URL("/auth/v1/user", supabaseUrl).href;
 /** Asks Supabase Auth for the token's user. Null: the session has ended, or the user is banned or deleted. */
-export async function readLiveUser(
-  opts: Pick<SupabaseSessionCheckOptions, "supabaseUrl" | "anonKey" | "clock" | "fetch" | "timeoutMs">, token: string, signal?: AbortSignal,
-): Promise<LiveUser | null> {
+export const readLiveUser = (opts: AuthOptions, token: string, signal?: AbortSignal): Promise<LiveUser | null> =>
+  askAuth(liveUserSchema, opts, token, signal);
+async function askAuth<T extends z.infer<typeof checkedSchema>>(
+  schema: z.ZodType<T>, opts: AuthOptions, token: string, signal?: AbortSignal,
+): Promise<T | null> {
   const timeout = AbortSignal.timeout(opts.timeoutMs ?? 5_000), url = userUrl(opts.supabaseUrl);
   let res: Response;
   try {
@@ -43,8 +47,8 @@ export async function readLiveUser(
     if (res.status === 401 || res.status === 403 || res.status === 404) return null;
     throw new AuthUnavailable();
   }
-  let user: LiveUser;
-  try { user = userSchema.parse(await res.json()); } catch { throw new AuthUnavailable(); }
+  let user: T;
+  try { user = schema.parse(await res.json()); } catch { throw new AuthUnavailable(); }
   return !user.deleted_at && (!user.banned_until || Date.parse(user.banned_until) <= opts.clock.now().getTime()) ? user : null;
 }
 export function createSupabaseSessionCheck(opts: SupabaseSessionCheckOptions): SessionCheck {
@@ -53,7 +57,7 @@ export function createSupabaseSessionCheck(opts: SupabaseSessionCheckOptions): S
     throw new Error(`Session cache must be 0 to ${MAX_SESSION_CACHE_SECONDS} whole seconds`);
   userUrl(opts.supabaseUrl); // A bad URL stops the start, not every request.
   const maxEntries = opts.maxCacheEntries ?? 10_000, live = new Map<string, number>(), now = () => opts.clock.now().getTime();
-  const ask = async (input: SessionCheckInput) => (await readLiveUser(opts, input.token))?.id === input.actorId;
+  const ask = async (input: SessionCheckInput) => (await askAuth(checkedSchema, opts, input.token))?.id === input.actorId;
   return {
     async isLive(input) {
       const key = createHash("sha256").update(input.token).digest("base64url"), cached = live.get(key);

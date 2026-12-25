@@ -5,7 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SIGN_UP_COMPLETE_PATH, SIGN_UP_START_PATH, memberListSchema } from "@zs/contracts";
 import { createHttpSignUpPort, createSupabaseSessionCheck, readLiveUser, type SignUpPort } from "@zs/core";
 import { asService } from "@zs/db";
-import { createApp, createHs256Verifier } from "../src/app.js";
+import { createApp, createHs256Verifier, createMemoryRateLimiter, type RateLimiter } from "../src/app.js";
 import { parseServerEnv } from "../src/config.js";
 import { mailboxOf, SIGN_UP_LIMITS } from "../src/public/sign-up.js";
 import { createServer } from "../src/server.js";
@@ -32,7 +32,7 @@ const DAY = 24 * 60 * 60_000;
 let days = 0;
 /** The API and the worker as two apps, joined only by the signed port and by one fake Auth API. Every stack has days of its
  *  own, because all of them count in one database; `day` puts a second instance in the same hour. */
-function stack(options: { port?: Partial<SignUpPort>; day?: number } = {}) {
+function stack(options: { port?: Partial<SignUpPort>; day?: number; limiter?: RateLimiter } = {}) {
   const day = options.day ?? (days += 5);
   let at = new Date(NOW).getTime() + day * DAY;
   const clock = { now: () => new Date(at) }, gotrue = fakeGoTrue(), { db, servicePool } = getDb(), errors: unknown[] = [];
@@ -57,7 +57,8 @@ function stack(options: { port?: Partial<SignUpPort>; day?: number } = {}) {
     verifier, sessionCheck: createSupabaseSessionCheck({ ...supabase, cacheSeconds: 0 }), clock, db, generateId: randomUUID,
     config: { allowedOrigins: [] }, onError: (e) => { errors.push(e); },
     signUp: { secrets: { current: SIGN_IN_LIMITER_SECRET, previous: PREVIOUS }, port, identity: verifier,
-      readUser: (token, signal) => readLiveUser(supabase, token, signal), report: (event) => { reports.push(event); } },
+      readUser: (token, signal) => readLiveUser(supabase, token, signal), report: (event) => { reports.push(event); },
+      ...(options.limiter ? { limiter: options.limiter } : {}) },
   });
   /** What following the emailed link gives: a session whose token repeats the user's tenant claim, if there is one. */
   const signIn = async (userId: string, is: Session = {}, claims: Record<string, unknown> = {}) => {
@@ -166,7 +167,7 @@ describe("start (SU-4, SU-8, SU-9)", () => {
     const HOUR = 60 * 60_000;
     expect(SIGN_UP_LIMITS).toEqual({
       email: { limit: 3, windowMs: HOUR }, address: { limit: 5, windowMs: HOUR }, global: { limit: 20, windowMs: HOUR },
-      user: { limit: 10, windowMs: DAY }, tenants: { limit: 100, windowMs: DAY },
+      refund: { limit: 40, windowMs: HOUR }, user: { limit: 10, windowMs: DAY }, tenants: { limit: 100, windowMs: DAY },
     });
   });
 
@@ -226,6 +227,46 @@ describe("start (SU-4, SU-8, SU-9)", () => {
   });
 });
 
+describe("a start that got no answer (SU-8)", () => {
+  const { email: perEmail, global, refund } = SIGN_UP_LIMITS;
+  const statuses = async (s: ReturnType<typeof stack>, times: number, email: string) => {
+    const seen: number[] = [];
+    for (let i = 0; i < times; i += 1) seen.push((await s.start(email, "203.0.113.7")).status);
+    return seen;
+  };
+
+  it("does not count, so people can sign up as soon as the worker is back", async () => {
+    const s = stack(), email = newEmail();
+    s.gotrue.failAll(503);
+    expect(await statuses(s, 8, email)).toEqual(Array(8).fill(503));
+    s.gotrue.failAll(null);
+    expect(await statuses(s, perEmail.limit + 1, email)).toEqual([...Array(perEmail.limit).fill(204), 429]);
+  });
+
+  it("counts again past the cap, so an address the worker cannot handle never reaches it without end", async () => {
+    const s = stack(), email = newEmail();
+    s.gotrue.failAll(503);
+    expect(await statuses(s, 1, email)).toEqual([503]);
+    expect((await getDb().pool.query("UPDATE rate_limit_buckets SET count=$1 WHERE key=decode($2,'hex') AND count=1",
+      [refund.limit - 1, shaHex("sign-up-refund")])).rowCount).toBe(1);
+    // One more is given back, then every one counts.
+    expect(await statuses(s, perEmail.limit + 2, email)).toEqual([...Array(perEmail.limit + 1).fill(503), 429]);
+    expect(s.asked).toHaveLength(perEmail.limit + 2);
+    s.wait(global.windowMs);
+    expect(await statuses(s, 1, email)).toEqual([503]);
+  });
+
+  it("stays counted when giving back fails, and the caller still hears of the outage", async () => {
+    for (const broken of [{ refund: async () => { throw new Error("down"); } }, { refund: undefined }, { takeWithReceipt: undefined }]) {
+      const limiter = { ...createMemoryRateLimiter({ now: () => new Date(NOW) }), ...broken } as RateLimiter;
+      const s = stack({ limiter }), email = newEmail();
+      s.gotrue.failAll(503);
+      expect(await statuses(s, perEmail.limit + 1, email)).toEqual([...Array(perEmail.limit).fill(503), 429]);
+      expect(s.reports).toHaveLength(perEmail.limit);
+    }
+  });
+});
+
 describe("complete (SU-5, SU-8, SU-9)", () => {
   it("makes the person the owner of a new tenant, once, and their next session works", async () => {
     const s = stack(), { userId, tenantId, token, email } = await s.signUp();
@@ -265,6 +306,26 @@ describe("complete (SU-5, SU-8, SU-9)", () => {
     const good = await call(s.app, "POST", SIGN_UP_COMPLETE_PATH, { token: await s.signIn(userId, { app_metadata: { tenant_id: null } }), body: { userId: other, email: "x@y.example" } });
     expect([good.body, s.gotrue.claimOf(other), s.gotrue.claimOf(userId)])
       .toEqual([{ outcome: "created" }, undefined, tenantIdForKey(signUpTenantKey(userId))]);
+  });
+
+  it("takes an answer of Supabase Auth that it cannot read for an outage, not for a refusal", async () => {
+    const s = stack(), userId = s.gotrue.addUser(newEmail());
+    const odd = [{ email: 5 }, { email_confirmed_at: 1 }, { is_anonymous: "false" }, { app_metadata: ["t"] }, { id: 7 }] as unknown as Session[];
+    for (const is of odd) {
+      const res = await s.complete(await s.signIn(userId, is));
+      expectErr(res, 503, "Unavailable");
+      expect(res.headers.get("www-authenticate"), JSON.stringify(is)).toBeNull();
+    }
+    expect(s.asked).toEqual([]);
+  });
+
+  it("never says that a claim which is no tenant ID is a tenant, and writes nothing over it", async () => {
+    for (const claim of ["", "acme", 5]) {
+      const s = stack(), userId = s.gotrue.addUser(newEmail(), { tenant_id: claim });
+      expectErr(await s.complete(await s.signIn(userId)), 503, "Unavailable");
+      expect([s.gotrue.claimOf(userId), await sql("SELECT 1 FROM tenants WHERE tenant_id=$1", [tenantIdForKey(signUpTenantKey(userId))])]).toEqual([claim, []]);
+      expect(s.errors.map(String), String(claim)).toEqual([expect.stringMatching(claim === 5 ? /find_user/ : /failed at unusable_claim$/)]);
+    }
   });
 
   it("limits each person and everyone together, for people with no tenant yet", async () => {

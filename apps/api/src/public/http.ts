@@ -2,10 +2,10 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { apiErrorBody, verifyResendWebhook, type EdgeDependencies, type ResendWebhookSecrets } from "@zs/core";
+import { apiErrorBody, REFUND_BUDGET_MS, verifyResendWebhook, type EdgeDependencies, type ResendWebhookSecrets } from "@zs/core";
 import type { AppEnv } from "../app.js";
 import { addressBucket, type ClientIpConfig } from "./client-ip.js";
-import { createMemoryRateLimiter, DEFAULT_RATE_LIMITS, type Charge, type RateLimiter, type RateLimits } from "./limiter.js";
+import { createMemoryRateLimiter, DEFAULT_RATE_LIMITS, type Charge, type ChargeReceipt, type RateLimiter, type RateLimits } from "./limiter.js";
 import { RateLimited } from "./routes.js";
 
 export const NO_STORE = { "Cache-Control": "no-store" } as const;
@@ -37,9 +37,25 @@ export function sharedBearer(secrets: { readonly current: string; readonly previ
   };
 }
 
+const takeOptions = (edge: EdgeDependencies, c: Context<AppEnv>) =>
+  ({ signal: c.var.signal, remainingMs: () => c.var.deadline - edge.clock.now().getTime() });
 export async function admitLimit(limiter: RateLimiter, edge: EdgeDependencies, c: Context<AppEnv>, charges: readonly Charge[]) {
-  const taken = await limiter.take(charges, { signal: c.var.signal, remainingMs: () => c.var.deadline - edge.clock.now().getTime() });
+  const taken = await limiter.take(charges, takeOptions(edge, c));
   if (!taken.ok) throw new RateLimited(taken.retryAfterSeconds);
+}
+/** As `admitLimit`, and returns what gives the charge back. Each time costs a unit of `cap`; past it, or on any fault, the charge stays. */
+export async function admitRefundable(
+  limiter: RateLimiter, edge: EdgeDependencies, c: Context<AppEnv>, charges: readonly Charge[], cap: Charge,
+): Promise<() => Promise<void>> {
+  const options = takeOptions(edge, c);
+  const taken = await (limiter.takeWithReceipt?.(charges, options) ?? limiter.take(charges, options));
+  if (!taken.ok) throw new RateLimited(taken.retryAfterSeconds);
+  const receipt = "receipt" in taken ? (taken.receipt as ChargeReceipt) : null;
+  return async () => {
+    if (receipt === null || !limiter.refund) return;
+    const within = { ...options, signal: AbortSignal.any([c.var.signal, AbortSignal.timeout(REFUND_BUDGET_MS)]) };
+    try { if ((await limiter.take([cap], within)).ok) await limiter.refund(receipt, within); } catch { /* It stays. */ }
+  };
 }
 export const rateLimitsOf = (edge: EdgeDependencies, cfg: { readonly limits?: Partial<RateLimits>; readonly limiter?: RateLimiter }) =>
   ({ limits: { ...DEFAULT_RATE_LIMITS, ...cfg.limits } as RateLimits, limiter: cfg.limiter ?? createMemoryRateLimiter(edge.clock) });

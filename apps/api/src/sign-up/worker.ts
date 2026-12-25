@@ -1,6 +1,6 @@
 // The sign-up worker (sign-up.md SU-2..SU-7): the only code that creates a signed-up user or its tenant.
 import { randomBytes, randomUUID } from "node:crypto";
-import { SIGN_UP_BUSINESS_NAME } from "@zs/contracts";
+import { idSchema, SIGN_UP_BUSINESS_NAME } from "@zs/contracts";
 import { markSelfSignup, type SignUpPort } from "@zs/core";
 import { asService, type Transaction } from "@zs/db";
 import type { Pool } from "pg";
@@ -63,7 +63,10 @@ export function createSignUpWorker(deps: {
         if (user?.id !== userId) throw new SignUpFailed("user_changed");
         return user;
       };
-      if ((await findUser(email)).tenantId !== null) return { outcome: "exists" };
+      const claim = (await findUser(email)).tenantId;
+      // A claim that is no tenant ID opens nothing, and only an operator can have written it: say so in the log, change nothing.
+      if (claim !== null && !idSchema.safeParse(claim).success) throw new SignUpFailed("unusable_claim");
+      if (claim !== null) return { outcome: "exists" };
       const state = await at("read_state", asService(pool, (tx) => readState(tx, tenantId, userId, email)));
       if (state.elsewhere) return { outcome: "email_in_use" };
       if (creating >= SIGN_UP_MAX_CREATIONS) throw new SignUpFailed("busy");
