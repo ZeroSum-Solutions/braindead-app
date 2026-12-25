@@ -87,7 +87,7 @@ describe("asking to sign up", () => {
       expect([...(await body(res)), res.headers.get("retry-after")]).toEqual([code, { error }, retry]);
       restore();
     }
-    expect([warn.mock.calls.length, JSON.stringify(warn.mock.calls).includes("example.com")]).toEqual([6, false]);
+    expect([warn.mock.calls.length, JSON.stringify(warn.mock.calls).includes("@")]).toEqual([6, false]);
   });
 
   it("does not tell who has an account when a sign-in for the address came first", async () => {
