@@ -25,6 +25,7 @@ import { useBusinessProfile, useKeys } from "@/lib/queries";
 import { MANAGE_BUSINESS, useCan, useIdentity, useSession } from "@/lib/session";
 import { singleFlight } from "@/lib/single-flight";
 import { setTheme, type Theme, useTheme } from "@/lib/theme";
+import { AlertsCard } from "./alerts-card";
 import { OpeningHoursRows } from "./opening-hours";
 import { useIntentMutation } from "./shared";
 
@@ -92,6 +93,7 @@ export function SettingsView() {
           </div></CardHeader>
           <Segmented label="Theme" value={theme} options={THEME_OPTIONS} onChange={setTheme} />
         </Card>
+        <AlertsCard />
         <BusinessCard />
       </div>
     </>

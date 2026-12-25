@@ -75,14 +75,18 @@ describe("Supabase session check & config", () => {
     expect(() => createSupabaseSessionCheck({ supabaseUrl: "nope", anonKey: "k", clock: { now: () => new Date(T0) } })).toThrow(/Invalid URL/);
   });
 
-  it("reads the live user, and takes an odd value in a field as the one that gives nothing", async () => {
+  it("reads the live user, and takes an answer with an odd value as none, which closes no other route", async () => {
     const read = (answer: Response) => readLiveUser({ supabaseUrl: URL, anonKey: "anon", clock: { now: () => new Date(T0) },
       fetch: async () => answer }, "h.p.s");
     const whole = { email: "owner@example.com", email_confirmed_at: "2026-10-19T07:00:00Z", is_anonymous: false, app_metadata: { tenant_id: "t" } };
     expect(await read(usr(whole))).toEqual({ id: ACTOR, ...whole });
-    const odd = usr({ email: 5, email_confirmed_at: 1, is_anonymous: "false", app_metadata: ["t"] });
-    expect(await read(odd.clone())).toEqual({ id: ACTOR, email: null, email_confirmed_at: null, is_anonymous: true, app_metadata: null });
-    expect(await mk([odd]).check.isLive(inp())).toBe(true);
+    const none = { email: null, email_confirmed_at: null, is_anonymous: null, app_metadata: null };
+    expect(await read(usr(none))).toEqual({ id: ACTOR, ...none });
+    for (const odd of [{ email: 5 }, { email_confirmed_at: 1 }, { email_confirmed_at: "soon" }, { is_anonymous: "false" }, { app_metadata: ["t"] }]) {
+      await expect(read(usr(odd)), JSON.stringify(odd)).rejects.toBeInstanceOf(AuthUnavailable);
+      expect(await mk([usr(odd)]).check.isLive(inp()), JSON.stringify(odd)).toBe(true);
+    }
+    await expect(read(usr({ banned_until: "soon" }))).rejects.toBeInstanceOf(AuthUnavailable);
     expect(await read(ref(403, "session_not_found"))).toBeNull();
   });
 

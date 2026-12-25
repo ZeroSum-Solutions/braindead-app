@@ -18,7 +18,7 @@ const badCursor = () => S.notFound();
 export function createDemoApprovals(ctx: ApprovalsCtx) {
   /** One send per draft, bound to the address it had when it was proposed. `null` once an owner rejected it. */
   const sends = new Map<string, { id: string; destination: string | null; at: string; approved?: boolean } | null>();
-  const seen = new Map<string, C.ApprovalView>();
+  const seen = new Map<string, C.ApprovalView>(), closed = new Map<string, "approved" | "rejected">();
 
   function sendOf(reply: C.ReplyRecord): C.ApprovalView | null {
     const contact = ctx.contact(reply.contactId);
@@ -49,6 +49,7 @@ export function createDemoApprovals(ctx: ApprovalsCtx) {
   }
   const decided = (id: string, status: "approved" | "rejected"): C.ApprovalRecord => {
     const { contact: _contact, requester: _requester, ...record } = seen.get(id)!;
+    closed.set(id, status);
     return { ...record, status, standing: status, decidedBy: ctx.actor().userId, decidedAt: ctx.now().toISOString() };
   };
   const replyIdOf = (approval: C.ApprovalView) => approval.send ? approval.target.id : null;
@@ -65,6 +66,12 @@ export function createDemoApprovals(ctx: ApprovalsCtx) {
     listApprovals: async (q: CursorQuery = {}): Promise<Page<C.ApprovalView>> =>
       S.clone(S.paginate(await pending(), q.limit ?? APPROVAL_PAGE_SIZE, q.cursor, badCursor)),
     countApprovals: async (): Promise<C.ApprovalSummary> => ({ pending: (await pending()).length }),
+    async getApproval(approvalId: string): Promise<C.ApprovalView> {
+      const open = (await pending()).find((a) => a.id === approvalId), status = closed.get(approvalId);
+      if (open) return S.clone(open);
+      if (!status || ctx.actor().role !== "owner") throw S.notFound();
+      return S.clone({ ...known(approvalId), status, standing: status });
+    },
     async approveApproval(approvalId: string, opts: WriteOptions): Promise<C.ApproveApprovalResponse> {
       await S.ensureOwner(ctx);
       const approval = known(approvalId), replyId = replyIdOf(approval);

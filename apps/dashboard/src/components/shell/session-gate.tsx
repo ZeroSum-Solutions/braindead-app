@@ -8,6 +8,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { ErrorNote, LoadingRows } from "@/components/ui/states";
 import { useApiRuntime } from "@/lib/api/react";
 import { noteReason, OTHER_SIGN_IN, SIGN_UP_USER_HEADER } from "@/lib/opened-for";
+import { signInHref } from "@/lib/safe-next";
 import { requestSignOut, useSession, type SignedOutReason } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
@@ -49,7 +50,7 @@ export function SessionGate({ children }: { children: ReactNode }) {
   if (session.status === "switched") return <SwitchedTab {...session} />;
   if (session.reason === "no_workspace") return <StartBusiness userId={session.userId} />;
   const copy = COPY[session.reason];
-  const href = mode === "live" ? `/sign-in${pathname && pathname !== "/" ? `?next=${encodeURIComponent(pathname)}` : ""}` : "/";
+  const href = mode === "live" ? signInHref(pathname ?? "/", typeof window === "undefined" ? "" : window.location.search) : "/";
   return (
     <GateScreen id="signed-out-title" testId="signed-out" title={copy.title}>
       <p className="mt-2 text-sm text-muted">{copy.body}</p>

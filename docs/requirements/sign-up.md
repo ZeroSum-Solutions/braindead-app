@@ -1,10 +1,10 @@
 # Public sign-up: a new owner gets a tenant without an operator
 
-Status: contract, revision 3 (2026-12-24, backlog B09, ZSB-27). Built in steps: the worker (SU-3 to
+Status: contract, revision 4 (2026-12-24, backlog B09, ZSB-27). Built in steps: the worker (SU-3 to
 SU-7, SU-10), then the API routes and their limits (SU-8, SU-9), then the dashboard (SU-11) once the
 general template and `/setup` accept a new owner (`industry-templates.md`). Off by default everywhere
 (SU-1). Code follows this file; a change to a numbered rule needs a new revision of this file first.
-Revision 3 lets the page make the tenant, and not the request that opens the link (SU-11), and says what
+Revision 4 lets the page make the tenant, and not the request that opens the link (SU-11), and says what
 happens when Supabase does not send the email.
 
 Scope: a person with no invitation enters an email address, follows the sign-in link sent to it, and
@@ -71,6 +71,7 @@ Then, in this order:
 | The user or the email | Answer | Written |
 |---|---|---|
 | The user has a tenant claim | `exists` | nothing |
+| The claim is empty or no tenant ID (only an operator can have written it) | a failure, logged as `unusable_claim` | nothing |
 | A member row in another tenant has this email or user, invited or active | `email_in_use` | nothing |
 | Another tenant was started for this email and has no member yet (an operator's run or a Shopify install that stopped halfway) | `email_in_use` | nothing |
 | Anything else | `created` | what is missing (SU-6) |
@@ -111,6 +112,11 @@ request is charged together or not at all. A refusal is 429 with `Retry-After`.
 | complete, by a user who has no tenant yet | the user | 10 per day |
 | complete, by a user who has no tenant yet | everyone together | 100 per day |
 
+A `start` that the worker does not answer sends no link, so its charge is given back, as in `connections.md`
+C-4. That happens at most 40 times an hour for everyone together. After that, or when giving back fails,
+the charge stays. So a worker that keeps failing is asked at most 60 times an hour, or twice that around
+the end of a window.
+
 The email bucket ignores a `+tag`, and the dots of a Gmail address, so one mailbox cannot ask as many.
 The link still goes to the address as typed. Bucket names are stored as hashes only.
 
@@ -124,9 +130,10 @@ the sign-in limiter), the client address and the email. It answers 204 for a kno
 invited address alike. `POST /public/v1/sign-up/complete` takes the person's own access token, the one
 kind of session that needs no tenant claim. The API verifies the token, then reads the user from
 Supabase Auth: the session must be live, the user must be the token's, with a confirmed email, and not
-anonymous, banned or deleted. No other route accepts a session without a tenant claim. A body or token
-never chooses the user, the email or the tenant. Neither route is an action: the actor is not a member of
-any tenant yet, as with the operator script (IT-9), so there is no approval, receipt or outbox event.
+anonymous, banned or deleted. An answer of Supabase Auth that cannot be read is an outage (503), not a
+refusal. No other route accepts a session without a tenant claim. A body or token never chooses the
+user, the email or the tenant. Neither route is an action: the actor is not a member of any tenant yet,
+as with the operator script (IT-9), so there is no approval, receipt or outbox event.
 
 **SU-10. Signed requests.** The two operations use the scheme of `connections.md` C-3 (HMAC over the
 environment, host, method, path, time and body, a one minute window, a nonce that works once) with
@@ -167,10 +174,10 @@ its member row: that person then gets the operator's tenant, and the free one st
 | SU-7 | A failure at every Auth call, then a retry; two completions at once; two users for one address, together and one after the other; a lost or silent lock connection; the worker's own pool at its limit | same |
 | SU-3 | Under the runtime role: a signed-up tenant cannot read or change another one, and the role can neither create a tenant, bind an owner nor write the free mark | same |
 | SU-10 | Unsigned, wrong secret, wrong path, stale, replayed; the port against the routes | same |
-| SU-8, SU-9 | Each limit, the same answer for every address, a token with no claim, a dead session | `apps/api/test/sign-up-routes.test.ts` |
+| SU-5, SU-8, SU-9 | Each limit, a `start` that got no answer, the same answer for every address, a token with no claim, a claim that is no tenant ID, a dead session, an answer of Auth that cannot be read | `apps/api/test/sign-up-routes.test.ts` |
 | SU-11 | Sign-up through the general setup, in a phone-size browser | with the dashboard |
 
-## Known limits (revision 3)
+## Known limits (revision 4)
 
 - A new address takes one Auth call more than a known one, so timing can hint at which addresses have
   a user. Sign-in has the same trait, and both are limited per client address.

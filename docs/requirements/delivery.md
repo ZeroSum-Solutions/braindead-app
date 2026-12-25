@@ -1,12 +1,13 @@
 # M3d: prepaid wallet and message delivery
 
-Status: draft contract for M3d (2026-10-20), revision 8 (2026-12-24), with a D-6 addition on 2026-11-11 (a queued review
+Status: draft contract for M3d (2026-10-20), revision 9 (2026-12-24), with a D-6 addition on 2026-11-11 (a queued review
 request needs a `completed` booking at send time). Revision 6 (ZSB-41, `approvals.md` A-16): an
 approved send binds the normalized destination and the rendered subject and body as shown to the
 approver; D-1's event carries the bound `destination`, the content digest covers it, and D-6
 blocks `destination_changed` when the contact's address is no longer the bound one. Revision 7 (ZSB-73): D-6 says
 that an order reply blocked that way is never approved for another address. Revision 8 (ZSB-29): D-12, the hold of
-a tenant stop; D-3 skips held messages; D-8, a definite `failed` answer ends the dedupe window. Code follows this file;
+a tenant stop; D-3 skips held messages; D-8, a definite `failed` answer ends the dedupe window. Revision 9 (ZSB-69): D-5, an
+email inside the plan's monthly number takes nothing from the wallet. Code follows this file;
 a change to a numbered rule needs a new revision of this file first. Revision 5 changes D-6 and
 D-9 so a one-click unsubscribe stops marketing email only, and adds D-11 (wallet reservations
 for any priced job). D-11 is built (migration `20261023300000_wallet_job_reservations.sql`,
@@ -18,8 +19,8 @@ suppression row blocks every purpose (`packages/core/src/delivery/worker.ts:325-
 `policy.ts:75`).
 
 Scope: how an approved outbound message (an Inbox reply today, agent messages later) becomes
-exactly one provider send, paid from the tenant's prepaid wallet, and how a recipient stops
-messages. Real providers arrive with M5; until then the only adapter is an in-memory fake
+exactly one provider send, paid from the tenant's prepaid wallet or, for an email, by its plan (D-5), and how a
+recipient stops messages. Real providers arrive with M5; until then the only adapter is an in-memory fake
 behind the provider port, and nothing is sent to anyone. Top-ups (Stripe) arrive with M5;
 until then credits are a service-role call.
 
@@ -93,6 +94,24 @@ is never covered. Without funds the
 delivery waits with backoff and counts an attempt, and after the attempt cap it is a dead
 letter `insufficient_funds`. A definite failure releases the reservation; acceptance
 captures it.
+
+An email that the plan includes takes nothing from the wallet, and Zero Sum pays the email provider (revision 9; the
+owner, 2026-12-24). `planCoversEmail` in `packages/core/src/billing/plan-gate.ts` decides, in the transaction that would
+reserve:
+- **Which.** The emails of the tenant's plan, trial, grant or Free allowances (`plans.md` PL-1, PL-27), up to the
+  `emailsPerMonth` of what is in force when the attempt starts. A plan is in force while it is on trial, active or in its
+  grace period, not while its first payment is incomplete. An email is included when fewer than that many emails
+  were queued in the 30 days before it was queued. That is the count of PL-27, taken at the email's own place in the
+  queue, so a retry or a worker that takes messages in another order gives the same answer.
+- **How.** The attempt starts with no reservation, so there is nothing to capture or release; a sent email without a
+  captured reservation is one the plan paid for. An empty wallet, or one that owes money (`stripe.md` S-6), does not hold it back.
+- **What goes over** is charged as above. PL-27 refuses every other email there, so this is a booking notice, which is
+  never refused, or an email that waited while the plan became smaller. One rare case is left: a notice takes no lock,
+  so one that commits late can take the last included place of an email that PL-27 accepted a moment before.
+- **Not included:** texts; the emails of a comped tenant, which has no monthly number; and those of a read-only tenant,
+  whose plan is not paid. The wallet pays for them as before.
+
+Money that a delivery held before this revision is still captured or released once.
 
 **D-6. Re-check at delivery.** In the transaction that reserves and starts an attempt, the
 worker re-checks, for every attempt:

@@ -126,7 +126,7 @@ export function createApp(deps: AppDependencies) {
     ...(bookingCfg ? { bookingKeys: bookingCfg } : {}),
     ...(stripe ? { billing: { stripe, ...(stripePlans ? { plans: stripePlans } : {}) } } : {}),
     ...(shopifyAppHandle ? { shopifyBilling: { appHandle: shopifyAppHandle } } : {}),
-    ...(twilioWebhook ? { voiceWebhook: true } : {}),
+    ...(twilioWebhook ? { voiceWebhook: true } : {}), testerCodes: { limiter: limiter() },
     ...(cal ? { calendar: { google: cal.google, stateSecrets: cal.stateSecrets, tokenPublicKey: cal.tokenPublicKey } } : {}),
     ...(conn ? { connections: {
       connector: conn.connector, stateSecrets: conn.stateSecrets, limiter: conn.limiter ?? limiter(),

@@ -28,7 +28,7 @@ const cleanText = (v: string, label: string, max: number) => {
   if (t.length < 1 || t.length > max) throw new ValidationFailed(`${label} must be 1 to ${max} characters`);
   return t;
 };
-/** PL-21, PL-24: sets/replaces an operator grant under the plan lock; `until` must follow `now`. */
+/** PL-21, PL-24: sets/replaces a grant with an operator's under the plan lock; `until` must follow `now`. */
 export async function setPlanGrant(tx: Transaction, i: {
   readonly tenantId: string; readonly plan: HubPlan; readonly until: Date | null;
   readonly note: string; readonly by: string; readonly now: Date;
@@ -41,14 +41,14 @@ export async function setPlanGrant(tx: Transaction, i: {
   await tx.query(`INSERT INTO tenant_plans (tenant_id, granted_plan, granted_until, grant_note, granted_at, granted_by, created_at,
       updated_at) VALUES ($1,$2,$3,$4,$5,$6,$5,$5) ON CONFLICT (tenant_id) DO UPDATE SET granted_plan=EXCLUDED.granted_plan,
       granted_until=EXCLUDED.granted_until, grant_note=EXCLUDED.grant_note, granted_at=EXCLUDED.granted_at,
-      granted_by=EXCLUDED.granted_by, updated_at=EXCLUDED.updated_at`, [i.tenantId, plan.data, i.until, note, i.now, by]);
+      granted_by=EXCLUDED.granted_by, tester_code_id=NULL, updated_at=EXCLUDED.updated_at`, [i.tenantId, plan.data, i.until, note, i.now, by]);
   return { before, after: await readPlanGrant(tx, i.tenantId) };
 }
 /** PL-24: clears the tenant's grant, ended or not. */
 export async function clearPlanGrant(tx: Transaction, i: { readonly tenantId: string; readonly now: Date }): Promise<PlanGrantChange> {
   const before = await lockGrantTarget(tx, i.tenantId);
   if (before !== null) await tx.query(`UPDATE tenant_plans SET granted_plan=NULL, granted_until=NULL, grant_note=NULL,
-    granted_at=NULL, granted_by=NULL, updated_at=$2 WHERE tenant_id=$1`, [i.tenantId, i.now]);
+    granted_at=NULL, granted_by=NULL, tester_code_id=NULL, updated_at=$2 WHERE tenant_id=$1`, [i.tenantId, i.now]);
   return { before, after: await readPlanGrant(tx, i.tenantId) };
 }
 /** PL-27: marks a self-signed-up tenant as free without touching existing plan/grant columns. Idempotent. */

@@ -27,6 +27,7 @@ export {
   clearPlanGrant, markSelfSignup, PLAN_GRANT_BY_MAX, PLAN_GRANT_NOTE_MAX, readPlanGrant, setPlanGrant,
   type PlanGrantChange, type PlanGrantState,
 } from "./plan-grant.js";
+export { testerCodeHandlers, testerCodeHash } from "./tester-codes.js";
 export { createPlanEvents, derivePlanRecord, PLAN_PRICE_ALERT_JOB, type PlanOutcome } from "./plan-events.js";
 export {
   createShopifySubscriptionReader, SHOPIFY_INTERVALS, SHOPIFY_PARTNER_DEFAULT_BASE_URL, SHOPIFY_PARTNER_DEFAULT_VERSION,

@@ -24,8 +24,9 @@ change to a decision needs a new revision of this file first.
 - Untrusted input (calls, PDFs, web pages, model output) is data, never instructions. An
   approver sees the real payload (`approvals.md` A-12).
 - Spend goes through the prepaid wallet: reserve before the vendor call, capture once, release
-  the rest (`delivery.md` D-4, D-5 and D-11 for any other priced job). Agent model calls are the
-  exception: the plan includes them under a daily cost cap (`plans.md` PL-28, `agents.md` G-15).
+  the rest (`delivery.md` D-4, D-5 and D-11 for any other priced job). The plan
+  includes two things instead: agent model calls under a daily cost cap (`plans.md` PL-28, `agents.md` G-15) and its
+  monthly emails (`delivery.md` D-5).
 - Workers that run on the pilot Mac pull jobs from the API over HTTPS with a scoped token. The
   Mac exposes no inbound port, except where a contract says otherwise.
 - No Shopify or Lightspeed connection until the owner of this repo approves it. The one

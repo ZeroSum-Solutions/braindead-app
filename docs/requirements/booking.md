@@ -419,7 +419,7 @@ handler looks up the customer (an owner's link, else the contact of the website 
 With a contact that has a usable email, the action's one outbox event is `message.send_requested` (delivery.md D-1):
 a `transactional` email whose message ID derives from the tenant and booking, so a booking is ever noticed once. The
 email names the business, the local start time and the zone, and never the owner's reason. Delivery re-checks
-suppression, the approval of this action and the wallet (D-5, D-6). The result's `customerNotice` says what happened:
+suppression, the approval of this action and who pays (D-5, D-6). The result's `customerNotice` says what happened:
 `queued`, `off`, `no_customer`, `no_email` or `already_cancelled`. A cancellation never fails because a notice cannot
 be sent.
 
@@ -451,9 +451,9 @@ creates for one freed slot: one wins, one gets `Conflict`).
   (`CUSTOMER_BOOKINGS` reads `confirmed` only). A review request also needs the booking to be `completed` (B-43).
 - There is no automation-catalog `booking.cancelled` event and no `propose_booking_cancel` for automation tokens. Both need
   an `automation_scope` enum change and come with a later revision.
-- The cancellation email is an ordinary charged message (D-6): with an empty wallet, a suppressed address or a revoked
-  approval the cancel still succeeds and delivery drops the notice later, so `queued` means handed to delivery, not
-  delivered. The dashboard says "queued".
+- The cancellation email is an ordinary message (D-5, D-6): over the plan's monthly emails with an empty wallet, or with a
+  suppressed address or a revoked approval, the cancel still succeeds and delivery drops the notice later, so `queued`
+  means handed to delivery, not delivered. The dashboard says "queued".
 
 ## Outcomes (revision 4)
 

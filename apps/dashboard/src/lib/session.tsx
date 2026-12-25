@@ -4,6 +4,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { roleCan, type Permission } from "@zs/contracts";
 import { z } from "zod";
+import { unsubscribeHere } from "./alerts";
 import { isApiError } from "./api";
 import type { DemoControls } from "./api/demo/adapter";
 import { DEMO_BUSINESS, DEMO_OWNER, DEMO_STAFF, DEMO_TENANT_ID } from "./api/demo/seed";
@@ -28,7 +29,7 @@ interface SessionValue {
   retry(): void;
   setBusinessName(name: string): void;
 }
-const SessionContext = createContext<SessionValue | null>(null);
+export const SessionContext = createContext<SessionValue | null>(null);
 const SessionBody = z.object({
   tenantId: z.string().min(1), userId: z.string().min(1), role: z.enum(["owner", "staff"]),
   businessName: z.string().optional(), email: z.string().optional(),
@@ -53,11 +54,15 @@ export function demoSession(demo: Pick<DemoControls, "currentActor"> | null): Se
 }
 declare global { interface Window { __zsQueryClient?: QueryClient } }
 
-/** True only on 2xx: server clears httpOnly cookies and revokes the Supabase session. It ends no one else's session. */
+/**
+ * True only on 2xx: server clears httpOnly cookies and revokes the Supabase session. It ends no one else's session. Only
+ * then are alerts turned off here (A-20): after a refusal the browser's subscription can belong to somebody still signed in.
+ */
 export async function requestSignOut(fetchImpl: typeof fetch = fetch): Promise<boolean> {
   try {
     const r = await fetchImpl("/api/sign-out", { method: "POST", credentials: "same-origin", cache: "no-store", headers: openedForHeader() });
     if (r.status === 401) noteReason(((await r.json().catch(() => null)) as { error?: { details?: { reason?: unknown } } } | null)?.error?.details?.reason);
+    if (r.ok) await unsubscribeHere();
     return r.ok;
   } catch { return false; }
 }
@@ -149,6 +154,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     });
   }, [mode, tenantId, userId]);
   const signOut = useCallback((reason: "expired" | "signed_out") => {
+    // A session that only ended keeps its alerts: the next one leads back through sign-in. The demo has no server to ask first.
+    if (mode === "demo" && reason === "signed_out") void unsubscribeHere();
     // Never override an in-flight manual sign-out waiting for server confirmation.
     if (mode === "demo" || reason === "expired") { setSession((c) => (isEnded(c) ? c : { status: "signed_out", reason })); return; }
     if (signingOut.current) return;

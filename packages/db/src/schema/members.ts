@@ -14,5 +14,5 @@ export const tenantMembers = pgTable("tenant_members", {
   check("tenant_members_email_canonical", sql`char_length(${t.email}) BETWEEN 3 AND 254 AND ${t.email} = lower(${t.email})`),
   unique("tenant_members_tenant_email").on(t.tenantId, t.email),
   uniqueIndex("tenant_members_tenant_user").on(t.tenantId, t.userId).where(sql`${t.userId} IS NOT NULL`),
-  tenantPolicy(t.tenantId),
+  tenantPolicy(t.tenantId, true), // redeem_tester_code finds the owner's row (plans.md PL-29).
 ]).enableRLS();

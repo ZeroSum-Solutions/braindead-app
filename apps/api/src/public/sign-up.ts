@@ -1,12 +1,12 @@
 // Public sign-up routes (sign-up.md SU-8, SU-9): who is asking, how often, and nothing else. The worker does the work.
-import { memberEmailSchema, signUpStartBodySchema, ValidationFailed, type SignUpOperation, type SignUpOutcome } from "@zs/contracts";
+import { idSchema, memberEmailSchema, signUpStartBodySchema, ValidationFailed, type SignUpOperation, type SignUpOutcome } from "@zs/contracts";
 import { ConnectorUnavailable, tryConnector, type EdgeDependencies, type LiveUser, type SignUpPort } from "@zs/core";
 import { Hono } from "hono";
 import type { AppEnv } from "../app.js";
 import { Unauthenticated, type IdentityVerifier } from "../auth.js";
 import { jsonBody } from "../routes/request.js";
 import { addressBucket, canonicalIp, UNKNOWN_ADDRESS } from "./client-ip.js";
-import { admitLimit, bearerOf, limitBody, NO_STORE, noStore, sharedBearer } from "./http.js";
+import { admitLimit, admitRefundable, bearerOf, limitBody, NO_STORE, noStore, sharedBearer } from "./http.js";
 import type { Charge, RateLimiter } from "./limiter.js";
 
 export const SIGN_UP_PREFIX = "/public/v1/sign-up";
@@ -14,6 +14,8 @@ const HOUR = 60 * 60_000;
 /** SU-8. Fixed windows: twice a limit can fall in one hour, so the project's hourly email limit needs room for 2 x `global`. */
 export const SIGN_UP_LIMITS = Object.freeze({
   email: { limit: 3, windowMs: HOUR }, address: { limit: 5, windowMs: HOUR }, global: { limit: 20, windowMs: HOUR },
+  /** How often a `start` that the worker did not answer is not counted after all. */
+  refund: { limit: 40, windowMs: HOUR },
   user: { limit: 10, windowMs: 24 * HOUR }, tenants: { limit: 100, windowMs: 24 * HOUR },
 });
 export interface SignUpApiConfig {
@@ -44,18 +46,20 @@ const startCharges = (address: string, email: string): Charge[] => {
 
 export function signUpRoutes(edge: EdgeDependencies, config: SignUpApiConfig & { readonly limiter: RateLimiter }) {
   const { port, identity, readUser, limiter, report } = config, fromDashboard = sharedBearer(config.secrets);
-  const ask = <T>(operation: SignUpOperation, work: Promise<T>): Promise<T> => tryConnector(work.catch((error: unknown) => {
-    if (error instanceof ConnectorUnavailable) report?.({ operation, reason: error.detail });
-    throw error;
-  }));
+  const ask = <T>(operation: SignUpOperation, work: Promise<T>, unanswered?: () => Promise<void>): Promise<T> =>
+    tryConnector(work.catch(async (error: unknown) => {
+      if (error instanceof ConnectorUnavailable) { report?.({ operation, reason: error.detail }); await unanswered?.(); }
+      throw error;
+    }));
   return new Hono<AppEnv>().use("*", noStore).use("*", limitBody(2048, NO_STORE))
     .post("/start", async (c) => {
       if (!fromDashboard(c)) throw new Unauthenticated("Invalid credentials");
       const body = signUpStartBodySchema.safeParse(await jsonBody(c));
       if (!body.success) throw new ValidationFailed("Invalid sign-up request");
       const { address, email } = body.data;
-      await admitLimit(limiter, edge, c, startCharges(address, email));
-      await ask("start", port.start({ email }, c.var.signal));
+      // No answer means no link, so an outage must not use up what people may ask once it is over.
+      const giveBack = await admitRefundable(limiter, edge, c, startCharges(address, email), { key: "sign-up-refund", rule: SIGN_UP_LIMITS.refund });
+      await ask("start", port.start({ email }, c.var.signal), giveBack);
       return c.body(null, 204);
     })
     .post("/complete", async (c) => {
@@ -66,7 +70,8 @@ export function signUpRoutes(edge: EdgeDependencies, config: SignUpApiConfig & {
       // The token was signed for a session that may have ended since, so what Auth says now decides.
       if (user === null || user.id !== userId || user.is_anonymous || !user.email_confirmed_at) throw new Unauthenticated();
       const answer = (outcome: SignUpOutcome) => c.json({ outcome }, 200);
-      if (user.app_metadata?.tenant_id != null) return answer("exists");
+      // Only a tenant ID says so. The worker decides about anything else, and never writes over it (SU-5).
+      if (idSchema.safeParse(user.app_metadata?.tenant_id).success) return answer("exists");
       const email = memberEmailSchema.safeParse(user.email);
       if (!email.success) throw new ValidationFailed("Unusable account email");
       await admitLimit(limiter, edge, c, [

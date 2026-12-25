@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, expect } from "vitest";
 import {
-  MESSAGE_SEND_REQUESTED, messageSendRequestedSchema, type ActionCommand,
+  CANCEL_BOOKING_ACTION, MESSAGE_SEND_REQUESTED, messageSendRequestedSchema, type ActionCommand,
   type DeliveryChannel, type DeliveryPurpose, type JsonValue,
 } from "@zs/contracts";
 import { asService, type Transaction } from "@zs/db";
@@ -44,14 +44,16 @@ export function fakeApprovals() {
 }
 
 const TEST_SEND_ACTION = "test.message.send";
-const dispatch = createDispatcher({ [TEST_SEND_ACTION]: {
+const sendHandler: ActionHandler = {
   resolveTarget: async (_tx, target) => target,
   handle: async ({ command }) => ({ result: { messageId: (command.payload as { messageId: string }).messageId },
     event: { type: MESSAGE_SEND_REQUESTED, payload: command.payload } }),
-} satisfies ActionHandler });
+};
+/** With `notice`, the message goes out as a booking notice, which the plan's email limit never refuses (plans.md PL-27). */
+const dispatch = createDispatcher({ [TEST_SEND_ACTION]: sendHandler, [CANCEL_BOOKING_ACTION]: sendHandler });
 
 type Enq = { contactId: string; channel?: DeliveryChannel; purpose?: DeliveryPurpose; body?: string;
-  subject?: string; messageId?: string; destination?: string; approve?: boolean; raw?: Record<string, unknown> };
+  subject?: string; messageId?: string; destination?: string; approve?: boolean; notice?: boolean; raw?: Record<string, unknown> };
 type ContactIn = { email?: string | null; phone?: string | null; consent?: Partial<Record<DeliveryChannel, "granted" | "denied">> };
 type Extras = { email?: DeliveryProvider; sms?: DeliveryProvider; report?: (e: DeliveryReport) => void;
   service?: <T>(w: (tx: Transaction) => Promise<T>) => Promise<T>; onSettled?: Parameters<typeof createDeliveryWorker>[0]["onSettled"] };
@@ -91,7 +93,7 @@ export async function createDeliveryHarness() {
       ...(inp.destination === undefined ? {} : { destination: inp.destination }) };
     if (!inp.raw && inp.approve !== false)
       approvals.approve(tid, approvalId, messageId, deliveryContentDigest(messageSendRequestedSchema.parse(payload)));
-    const cmd: ActionCommand = { actionType: TEST_SEND_ACTION, target: { tenantId: tid, type: "message", id: messageId },
+    const cmd: ActionCommand = { actionType: inp.notice ? CANCEL_BOOKING_ACTION : TEST_SEND_ACTION, target: { tenantId: tid, type: "message", id: messageId },
       approvalReference: { tenantId: tid, id: approvalId }, idempotencyKey: `send:${randomUUID()}`,
       payload: (inp.raw ?? messageSendRequestedSchema.parse(payload)) as JsonValue };
     const { idempotencyKey: _k, ...binding } = cmd;
