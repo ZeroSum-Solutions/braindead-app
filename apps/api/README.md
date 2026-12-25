@@ -185,6 +185,7 @@ have held messages: the older API can neither resume them nor stop their agents 
 | `PUBLIC_RATE_LIMIT_STORE` | Where the public booking and unsubscribe limits count. `postgres` (default): `public.rate_limit_buckets`, shared by every API instance on the database. `memory`: this process only, refused unless `DATABASE_URL` is a loopback host. |
 | `SIGN_IN_LIMITER_SECRET` | Optional (trimmed, 32+ characters, no whitespace; the dashboard holds the same value as `DASHBOARD_SIGN_IN_LIMITER_SECRET`): the bearer token for `POST /public/v1/sign-in/admit`, where the dashboard keeps its sign-in link limits (5 per address and 30 in total per 15 minutes, set by the dashboard) in the shared Postgres limiter so they hold across instances. One atomic call charges both buckets or neither. The route sees an address, never an email; an address it cannot read (or a value over 64 characters) is counted under one shared `direct` key instead of failing. Every answer is `no-store`. Unset, the route is off (404) and a dashboard that holds the secret sends no sign-in link (502). Fails closed: a store outage answers a retryable 503. **Deploy the API with the secret first, then the dashboard**; `pnpm check:hosted` (the `API: the sign-in limit route is deployed` probe) sends a call with no and a wrong secret and expects 401, which charges no bucket and shows the route is live. |
 | `SIGN_IN_LIMITER_PREVIOUS_SECRET` | Optional, needs `SIGN_IN_LIMITER_SECRET` and must differ from it. During a rotation the route also accepts this value: set the new secret as `SIGN_IN_LIMITER_SECRET`, put the old one here, deploy the API, switch the dashboard to the new one, then remove this variable. |
+| `SIGN_UP_WORKER_URL`, `SIGN_UP_ENV`, `SIGN_UP_INTERNAL_SECRET` | Optional, all three or none (docs/requirements/sign-up.md). Set, they open `POST /public/v1/sign-up/start` (for the dashboard, with the `SIGN_IN_LIMITER_SECRET` bearer) and `POST /public/v1/sign-up/complete` (for the person, with an access token that has no tenant yet). The URL is the workers project's origin, `SIGN_UP_ENV` must be `preview`, and the secret is the worker's `SIGN_UP_INTERNAL_SECRET`. They need `SIGN_IN_LIMITER_SECRET` and `SESSION_CHECK=supabase`. Unset, or on a production deployment, both routes are a 404. |
 | `UNSUBSCRIBE_TOKEN_SECRET` | Verifies the email unsubscribe tokens that the delivery worker signs with the same secret (32+ characters; the `.env.example` placeholder is refused). Unset, the unsubscribe routes are off. They use `PUBLIC_CLIENT_IP_HEADER` or `PUBLIC_TRUSTED_PROXIES` and the `PUBLIC_RATE_ADDRESS_*` limits, counted in their own buckets of the `PUBLIC_RATE_LIMIT_STORE` store. |
 | `UNSUBSCRIBE_TOKEN_PREVIOUS_SECRET` | Optional, during a rotation: links signed with it still verify. |
 | `RESEND_WEBHOOK_SECRET` | The signing secret of the Resend webhook endpoint, as Resend shows it (`whsec_` then base64, at least 24 bytes). Anything else is refused. Unset, `POST /webhooks/resend` is off. |
@@ -790,7 +791,7 @@ docs/requirements/sign-up.md. Public sign-up is off by default. It can be switch
 production deployment (`VERCEL_ENV=production`, which Vercel sets) it stays off whatever these variables say.
 Before switching it on, set the hosted Auth limit on emails per hour as SU-8 says.
 This worker is the only code that creates a signed-up user (`start`) or its tenant (`complete`). The API
-will call it with requests signed as in connections.md C-3, under a secret of its own. It has its own
+calls it with requests signed as in connections.md C-3, under a secret of its own. It has its own
 function and database pool, and no cron. Off, both paths answer 404. Errors name the variable, never the value.
 
 | Variable | Meaning |
@@ -1082,7 +1083,9 @@ against the pinned Supabase Root 2021 CA.
    | `CONNECTIONS_DATABASE_URL`, `CONNECTIONS_SHOPIFY_AUTH_CONFIG_ID`, `CONNECTIONS_CALLBACK_URL` (with `COMPOSIO_API_KEY`, listed above) | **no** | yes |
    | `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`, `SHOPIFY_CLIENT_SECRET_PREVIOUS`, `SHOPIFY_TOKEN_SEAL_KEY`, `SHOPIFY_TOKEN_SEAL_KEY_ID`, `SHOPIFY_TOKEN_SEAL_KEY_PREVIOUS`, `SHOPIFY_TOKEN_SEAL_KEY_PREVIOUS_ID`, `SHOPIFY_API_VERSION`, `SHOPIFY_PLAN_GRACE_DAYS`, `SUPABASE_SERVICE_ROLE_KEY`, `HUB_SIGN_IN_URL` (the native Shopify tier) | **no** | yes |
    | `SIGN_UP_WORKER`, `SIGN_UP_DATABASE_URL` (with `ZS_TARGET_REF` and `SUPABASE_SERVICE_ROLE_KEY`, above) | **no** | yes (preview only) |
-   | `SIGN_UP_ENV`, `SIGN_UP_INTERNAL_SECRET`, `SIGN_UP_INTERNAL_PREVIOUS_SECRET` | not yet (the API side of sign-up.md comes next) | yes (preview only) |
+   | `SIGN_UP_ENV`, `SIGN_UP_INTERNAL_SECRET` (the same values in both projects) | yes (preview only) | yes (preview only) |
+   | `SIGN_UP_WORKER_URL` | yes (preview only) | no |
+   | `SIGN_UP_INTERNAL_PREVIOUS_SECRET` | no | yes (preview only) |
    | `CONNECTIONS_ENV`, `CONNECTIONS_INTERNAL_SECRET`, `CONNECTIONS_INTERNAL_PREVIOUS_SECRET` (the signing secrets and environment; the same values in both projects) | yes (the API signs with them) | yes |
    | `ORDER_REPLIES` (the switch of order replies; no secret; the same value in both projects) | yes (off: the route is 404) | yes |
    | `CONNECTIONS_WORKER_URL`, `CONNECTIONS_STATE_SECRET`, `CONNECTIONS_STATE_PREVIOUS_SECRET`, `CONNECTIONS_RETURN_URL`, `CONNECTIONS_EMBEDDED_ADDRESS_SECRET` (the API side only; the last one also on the dashboard project) | yes | no |

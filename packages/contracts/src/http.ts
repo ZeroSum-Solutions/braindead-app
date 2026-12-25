@@ -23,6 +23,8 @@ export const idempotencyKeySchema = z
 /** P1-2: attach idempotencyKey without dropping strictness or refinements on ZodObject schemas. */
 export const withIdempotencyKey = <T extends z.ZodObject>(schema: T) => schema.safeExtend({ idempotencyKey: idempotencyKeySchema });
 export const accessTokenClaimsSchema = z.object({ sub: idSchema, session_id: idSchema, app_metadata: z.object({ tenant_id: idSchema }) });
+/** sign-up.md SU-9: the one place that accepts a session without a tenant. */
+export const identityTokenClaimsSchema = z.object({ sub: idSchema, session_id: idSchema });
 export const createBookingRequestSchema = obj({ resourceId: idSchema, startsAt: bookingInstantSchema });
 export type CreateBookingRequest = z.infer<typeof createBookingRequestSchema>;
 
