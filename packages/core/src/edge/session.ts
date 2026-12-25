@@ -12,6 +12,7 @@ import { automationHandlers } from "../automation/handlers.js";
 import type { StripePlansClient } from "../billing/plan-stripe.js";
 import * as plansMod from "../billing/plans.js";
 import type { StripeClient } from "../billing/stripe.js";
+import { TESTER_CODE_TRIES, testerCodeHandlers, testerCodeHash } from "../billing/tester-codes.js";
 import * as topUpsMod from "../billing/topups.js";
 import * as booking from "../booking/index.js";
 import { readClock } from "../booking/slots.js";
@@ -20,6 +21,7 @@ import { businessHandlers, getBusinessProfile } from "../business/index.js";
 import * as cal from "../calendar/index.js";
 import { asObj, pgErrCode, qFirst } from "../common.js";
 import * as conn from "../connections/index.js";
+import { chargeLimiter } from "../connections/shared.js";
 import * as crm from "../crm/index.js";
 import { dealDetailsHandlers, setDealDetails } from "../deals/details.js";
 import { smsStatusHandlers } from "../delivery/sms-status.js";
@@ -69,6 +71,7 @@ export interface EdgeDependencies {
   readonly bookingKeys?: { readonly secret: string; readonly publicBaseUrl: string };
   readonly billing?: { readonly stripe: StripeClient; readonly plans?: StripePlansClient };
   readonly shopifyBilling?: { readonly appHandle: string }; readonly voiceWebhook?: boolean;
+  readonly testerCodes?: { readonly limiter: conn.ConnectionLimiter };
   readonly calendar?: {
     readonly google: cal.GoogleClient; readonly stateSecrets: cal.OAuthStateSecrets; readonly tokenPublicKey: KeyObject;
   };
@@ -99,7 +102,7 @@ const dispatch = createDispatcher({
   ...booking.bookingContactHandlers, ...booking.bookingSelfServiceHandlers, ...crm.crmHandlers, ...crm.stageHandlers,
   ...dealDetailsHandlers, ...intake.intakeHandlers, ...inboxHandlers, ...memberHandlers, ...approvals.approvalHandlers,
   ...src.sourceHandlers, ...suppressionHandlers, ...smsStatusHandlers, ...voiceHandlers, ...inboundEmailHandlers,
-  ...topUpsMod.topUpHandlers, ...plansMod.planHandlers, ...cal.calendarHandlers, ...conn.connectionHandlers,
+  ...topUpsMod.topUpHandlers, ...plansMod.planHandlers, ...testerCodeHandlers, ...cal.calendarHandlers, ...conn.connectionHandlers,
   ...automationHandlers, ...siteHandlers, ...agents.agentHandlers, ...templateHandlers, ...templatedKindHandlers,
   ...browserHandlers, ...businessHandlers, ...enrichmentHandlers, ...outreachHandlers, ...transcriptionHandlers,
   ...img.imageHandlers, ...documentIntakeHandlers, ...setup.setupHandlers,
@@ -122,7 +125,7 @@ export const ACTION_PERMISSIONS: Readonly<Record<string, C.Permission>> = Object
     ["publish", ["site.create", "site.release.publish", "site.release.activate", "media.asset.upload", "media.variant.generate",
       "media.variant.approve", "media.variant.reject", "calendar.google.connect", "calendar.google.disconnect",
       "catalog.intake.upload", "catalog.intake.apply", "catalog.intake.discard"]],
-    ["billing", ["wallet.topup.create", C.PLAN_CHECKOUT_CREATE_ACTION]],
+    ["billing", ["wallet.topup.create", C.PLAN_CHECKOUT_CREATE_ACTION, C.TESTER_CODE_REDEEM_ACTION]],
     ["integrations", ["connection.connect", "connection.disconnect"]],
     ["business", ["business.profile.update", C.TEMPLATE_APPLY_ACTION, C.BOOKING_PAGE_SET_PUBLISHED_ACTION,
       C.BOOKING_PAGE_UPDATE_ACTION]],
@@ -540,6 +543,15 @@ export function createSession(deps: EdgeDependencies, principal: Principal) {
           remember: (id, url) => read("billing", (tx) => plansMod.rememberPlanCheckoutUrl(tx, tenantId, id, url)),
           ...(signal ? { signal } : {}) });
       }),
+    /** PL-29: the owner check comes first, so nobody else spends the tenant's tries. The code stops here: only its hash goes on. */
+    async redeemTesterCode(body: unknown, key: unknown, signal?: AbortSignal) {
+      const { limiter } = mustFind(deps.testerCodes);
+      await read("billing", async () => undefined);
+      const { code } = parseInput(C.redeemTesterCodeRequestSchema, body), { id: _id, ...rest } = env(key, "tenant_plan", tenantId);
+      await chargeLimiter(limiter, [{ key: `tester-code:${tenantId}`, rule: TESTER_CODE_TRIES }], signal);
+      return exec({ actionType: C.TESTER_CODE_REDEEM_ACTION, ...rest, payload: { codeHash: testerCodeHash(code) } },
+        C.redeemTesterCodeResponseSchema, runWith({ testerCodes: true }));
+    },
     openBillingPortal: async (signal?: AbortSignal) => mustFind(deps.billing?.plans).createPortalSession(
       { customerId: await read("billing", (tx) => plansMod.portalCustomer(tx, tenantId)) }, signal ? { signal } : {}),
     listCalendarConnections: rItems("calendar", (tx) => cal.listCalendarConnections(tx, tenantId)),
