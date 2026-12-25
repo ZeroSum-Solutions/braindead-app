@@ -5,8 +5,8 @@ import {
   btn, clickBtn, clickLnk, expectGone, expectIdle, expectNoOverflow, expectStatus, expectTids, h1, lnk, openPage, seriousAxe, shot, tid,
 } from "../helpers";
 import { LIVE } from "./env";
-import { expect, STAFF_EMAIL, test } from "./fixtures";
-import { bearer, LIVE_PREFIX, postAsOther } from "./helpers";
+import { expect, lastSignInLink, ownerEmail, STAFF_EMAIL, test } from "./fixtures";
+import { bearer, LIVE_PREFIX, postAsOther, requestSignInLink } from "./helpers";
 
 const TOBIAS = { name: "Tobias Wren", email: "tobias.wren@example.com" };
 async function tobiasId(request: APIRequestContext) {
@@ -56,4 +56,26 @@ test("an owner approves a colleague's reply and rejects another request from the
   await expect(lnk(page, /Nothing to approve/)).toBeVisible();
   await openPage(page, `/inbox/c_${contactId}`, "Inbox");
   await expect(tid(page.locator("[data-entry=reply]").filter({ hasText: tag }), "reply-status")).toHaveText("Approved and queued");
+});
+
+test("the link of an alert opens its approval after the owner signs in", async ({ anonymousPage: page, request }) => {
+  const ids: string[] = [];
+  for (let i = 0; i < 2; i += 1) {
+    const bookingId = randomUUID(), res = await postAsOther(request, "/v1/approvals", {
+      action: { actionType: "booking.create", target: { type: "booking", id: bookingId }, payload: { bookingId, resourceId: randomUUID(), startsAt: "2030-01-07T15:00:00.000Z" } },
+      summary: `Hold slot ${i}` });
+    expect(res.status()).toBe(201);
+    ids.push(((await res.json()) as { result: { id: string } }).result.id);
+  }
+  await page.goto(`/approvals?approval=${ids[0]}`);
+  await expect(h1(page, "You are signed out")).toBeVisible();
+  await clickLnk(page, "Sign in", true);
+  await expect(h1(page, /^Sign in$/)).toBeVisible();
+  await requestSignInLink(page, ownerEmail());
+  await page.goto((await lastSignInLink())!);
+  await expect(page).toHaveURL(new RegExp(`/approvals\\?approval=${ids[0]}$`));
+  const cards = tid(page, "approval-card");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toHaveAttribute("data-approval", ids[0]!);
+  await expect(cards.first()).toBeFocused();
 });

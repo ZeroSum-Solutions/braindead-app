@@ -156,6 +156,11 @@ export interface ZsApi {
   countApprovals(o?: ReadOptions): Promise<C.ApprovalSummary>;
   approveApproval(approvalId: string, o: WriteOptions): Promise<C.ApproveApprovalResponse>;
   rejectApproval(approvalId: string, o: WriteOptions): Promise<C.ApprovalRecord>;
+  getApproval(approvalId: string, o?: ReadOptions): Promise<C.ApprovalView>;
+  /** Alerts for waiting approvals (approvals.md A-18). `publicKey` null: the server sends none. */
+  getAlerts(o?: ReadOptions): Promise<C.AlertStatus>;
+  addAlertDevice(i: C.AlertSubscription, o: WriteOptions): Promise<C.AlertDevice>;
+  removeAlertDevice(deviceId: string, o: WriteOptions): Promise<void>;
   startExport(o: WriteOptions): Promise<{ actionId: string; result: C.ExportStartRead }>;
   getExportPage(exportId: string, file: C.ExportFile, after?: string | null, o?: ReadOptions): Promise<C.ExportPage>;
   listIntakeJobs(o?: ReadOptions): Promise<C.IntakeJob[]>;

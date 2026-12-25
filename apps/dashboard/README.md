@@ -359,8 +359,10 @@ route, so Home shows no usage meters. Home's Connections card reads the same two
 Connections page: Google Calendar (`google-calendar.md` G-5) and Shopify (`connections.md`
 C-13, owners only), through `src/lib/connection-checklist.ts`. The Connections page shows only
 those two, in live and demo mode; the demo adapter (`src/lib/api/demo/managed-connections.ts`)
-keeps the Shopify rules, one live store per toolkit included. Settings has no notification
-switches: nothing sends them yet.
+keeps the Shopify rules, one live store per toolkit included. Settings and
+Home offer alerts for waiting approvals (`approvals.md` A-18 to A-20, `src/lib/alerts.ts`) to owners, only when the API
+has `WEB_PUSH_PUBLIC_KEY`; the demo offers none. The browser asks for permission only after a tap on "Turn on alerts".
+`public/sw.js` shows the alert with fixed words and opens `/approvals?approval=<id>`, also after a sign-in.
 
 Managed connections (Shopify). The list and the disconnect go through the generic
 `/api/v1` proxy. The connect flow has its own routes under `/api/connections`

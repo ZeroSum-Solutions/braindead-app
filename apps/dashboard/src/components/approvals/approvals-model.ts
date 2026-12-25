@@ -1,5 +1,5 @@
 // What a card says (approvals.md A-12, A-17). The server decides what is pending, who sees it and what runs.
-import type { ApprovalView, JsonValue } from "@zs/contracts";
+import type { ApprovalStanding, ApprovalView, JsonValue } from "@zs/contracts";
 import { isApiError } from "@/lib/api";
 import { actionLabel, actorLabel } from "@/lib/action-log";
 import { isDefinitive } from "@/lib/intent-key";
@@ -44,6 +44,13 @@ const asText = (value: JsonValue) => typeof value === "string" ? value : JSON.st
 export const payloadRows = (payload: JsonValue): [name: string, text: string][] =>
   payload !== null && typeof payload === "object" && !Array.isArray(payload)
     ? Object.entries(payload).map(([name, value]) => [name, asText(value)]) : [["value", asText(payload)]];
+
+/** The approval an alert was about, when it is not a card in the queue any more (A-20). */
+export function linkedNote(standing: ApprovalStanding | "missing"): string | null {
+  if (standing === "pending") return null;
+  if (standing === "missing") return "The approval you opened is not here. It may be gone, or belong to another business or person.";
+  return `The approval you opened no longer waits: it ${standing === "expired" ? "expired" : `was ${standing}`}.`;
+}
 
 const CLOSED: ReadonlySet<string> = new Set(["destination_changed", "approval_not_pending", "approval_expired", "not_draft"]);
 /** An action that was approved and then failed runs again when the same owner approves again (A-7). */

@@ -44,9 +44,10 @@ async function claim(tx: Transaction, tId: string, now: Date) {
   });
 }
 type Message = Awaited<ReturnType<typeof claim>>[number];
-async function settle(tx: Transaction, tId: string, done: readonly (Message & { answer: PushAnswer })[]) {
+async function settle(tx: Transaction, tId: string, claimedAt: Date, done: readonly (Message & { answer: PushAnswer })[]) {
   for (const { device, approvals, answer } of done) {
-    if (answer.outcome === "gone") await tx.query("DELETE FROM alert_devices WHERE tenant_id=$1 AND id=$2", [tId, device.id]);
+    // Only the row that was claimed: a phone turned off and on again meanwhile has a new one.
+    if (answer.outcome === "gone") await tx.query("DELETE FROM alert_devices WHERE tenant_id=$1 AND id=$2 AND last_message_at=$3", [tId, device.id, claimedAt]);
     else if (answer.outcome !== "unknown") await tx.query(`UPDATE approval_alerts SET state=$4
       WHERE tenant_id=$1 AND device_id=$2 AND approval_id=ANY($3) AND state='sending'`, [tId, device.id, approvals, answer.outcome]);
   }
@@ -80,7 +81,7 @@ export function createAlertWorker(cfg: {
             if (answer.outcome === "refused" || answer.outcome === "unknown") safeReport(cfg.report, { tenantId, deviceId, answer });
             return { ...m, answer };
           }));
-          await cfg.db.tenant(tenantId, (tx) => settle(tx, tenantId, done));
+          await cfg.db.tenant(tenantId, (tx) => settle(tx, tenantId, now, done));
         } catch (error) { count.errors += 1; safeReport(cfg.report, { tenantId, error }); }
       }
       return { ...count, budgetSpent: false };

@@ -443,6 +443,9 @@ recently observed first, each with `fresh`. Same permission as F-2.
 - A-19: `packages/core/test/alert-worker.test.ts` with a fake push service that checks the signature and decrypts as a browser
   does (the RFC 8291 example, one alert only, grouping, three workers at once, refusals, unknown outcomes, a dropped phone, who
   gets none, nothing private in the message) and `apps/api/test/approval-alerts.test.ts` for the cron.
+- A-20: `apps/dashboard/test/alerts.test.ts` and `test/service-worker.test.ts` (this browser's state, the screens, the words of
+  an alert, the tap), `apps/dashboard/e2e/alerts.spec.ts` with the browser's own parts faked (on, off, a refusal, the opened
+  card) and `apps/dashboard/e2e/live/approvals.spec.ts` (the link after sign-in, against the real API).
 - `packages/core/test/sources.test.ts`: observe, monotonic replays, freshness edges, subject
   ownership, permission per subject, `requireFresh`, lock order that differs from clock order.
 - API and MCP tests cover the routes and tools.

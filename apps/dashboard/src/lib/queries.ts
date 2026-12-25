@@ -7,6 +7,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import type { ActionLogEntry, BillingPlan, BookingRecord, ImageVariant, SlotsResponse, TemplatedKind } from "@zs/contracts";
 import { agentActorId } from "./agent-actor";
+import { alertsHere, takesAlertsHere } from "./alerts";
 import {
   CONTACT_IDS_PER_CALL, isApiError, type ApiErrorKind, type BookingListQuery, type CalendarConnection, type ContactRecord,
   type DealListQuery, type DealSummary, type HomeResultsQuery, type IntakeStatus, type ListResult, type ManagedConnection,
@@ -36,7 +37,8 @@ export const keys = {
   resultsAll: ["home", "results"] as const, results: (query: HomeResultsQuery) => ["home", "results", query] as const,
   actions: ["actions", "list"] as const, action: (id: string) => ["actions", "detail", id] as const,
   approvals: ["approvals", "list"] as const, approvalCount: ["approvals", "count"] as const,
-  approvalDesk: ["approvals", "desk"] as const,
+  approvalDesk: ["approvals", "desk"] as const, approval: (id: string) => ["approvals", "detail", id] as const,
+  alerts: ["alerts"] as const, othersAlerts: ["alerts", "others"] as const,
   inboxAll: ["inbox"] as const, threads: ["inbox", "threads"] as const, thread: (id: string) => ["inbox", "thread", id] as const,
   agentsAll: ["agents"] as const, agentActor: ["agents", "actor"] as const,
   followUp: ["agents", "followup", "status"] as const, followUpRuns: ["agents", "followup", "runs"] as const,
@@ -110,7 +112,7 @@ const retryUnless = (...kinds: ApiErrorKind[]) => (n: number, err: unknown) => !
 const isActiveRun = (s: string) => s === "queued" || s === "running";
 const isTransActive = (s: string) => isActiveRun(s) || s === "failed";
 const FRESH_MIN = { staleTime: 0, refetchInterval: 60_000 } as const, NO_CACHE = { staleTime: 0, gcTime: 0 } as const;
-const NO_NOT_FOUND_OR_FORBIDDEN = retryUnless("not_found", "forbidden");
+const NO_NOT_FOUND_OR_FORBIDDEN = retryUnless("not_found", "forbidden", "unauthorized");
 
 export const WALLET_POLL_MS = 60_000, CALENDAR_POLL_MS = 5_000, PLAN_IDLE_REFRESH_MS = 60_000;
 export const PLAN_POLL_MS = 3_000, PLAN_WATCH_POLL_MS = 15_000, PLAN_WATCH_MS = 10 * 60_000, IMAGE_POLL_MS = 2_000;
@@ -190,6 +192,12 @@ export const useActionReceipt = (id: string, allowed: boolean) =>
 export const useApprovals = () =>
   useCursorQuery((k) => k.approvals, (a, c, s) => a.listApprovals(c ? { cursor: c } : {}, { signal: s }), { staleTime: 0 });
 export const useApprovalCount = gateQ("approvalCount", (a, s) => a.countApprovals({ signal: s }), FRESH_MIN);
+export const useApproval = idQ((k, i) => k.approval(i), (a, i, s) => a.getApproval(i, { signal: s }), { staleTime: 0, retry: NO_NOT_FOUND_OR_FORBIDDEN });
+/** The server's list joined with this browser's own state. Coming back from the phone's settings reads both again. */
+export const useAlerts = gateQ("alerts", async (a, s) => alertsHere(await a.getAlerts({ signal: s })),
+  { staleTime: 0, refetchOnWindowFocus: "always", retry: NO_NOT_FOUND_OR_FORBIDDEN });
+/** Only this browser is asked: a member who does not approve has no list on the server. */
+export const useOthersAlerts = gateQ("othersAlerts", () => takesAlertsHere(), { staleTime: 0, refetchOnWindowFocus: "always", networkMode: "always" });
 export const useThreads = () => useCursorQuery((k) => k.threads, (a, c, s) => a.listThreads(c ? { cursor: c } : {}, { signal: s }));
 export function useInboxCount(): number {
   const threads = useThreads();
