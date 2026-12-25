@@ -1,13 +1,15 @@
 // Access token verification shared by HTTP API and MCP server. Clock and config are injected.
 import { createRemoteJWKSet, errors as joseErrors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
 import { z } from "zod";
-import { accessTokenClaimsSchema } from "@zs/contracts";
+import { accessTokenClaimsSchema, identityTokenClaimsSchema } from "@zs/contracts";
 import { AuthUnavailable, Unauthenticated } from "./errors.js";
 import type { Principal } from "./session.js";
 
 export { Unauthenticated };
 export interface VerifiedToken extends Principal { readonly sessionId: string; readonly expiresAt: number }
 export interface TokenVerifier { verify(token: string): Promise<VerifiedToken> }
+/** The same token checks without the tenant claim: who signed in, and nothing they may do (sign-up.md SU-9). */
+export interface IdentityVerifier { identify(token: string): Promise<{ readonly userId: string; readonly sessionId: string }> }
 export interface SupabaseTokenOptions {
   readonly clock: { now(): Date }; readonly audience?: string; readonly issuer?: string;
   readonly maxLifetimeSeconds?: number; readonly clockSkewSeconds?: number;
@@ -21,39 +23,47 @@ const providerFailuresUnavailable = (getKey: JWTVerifyGetKey): JWTVerifyGetKey =
     throw new AuthUnavailable("Supabase Auth's signing keys could not be fetched", { cause: err });
   }
 };
-function createVerifier(key: Uint8Array | JWTVerifyGetKey, algorithms: string[], opts: SupabaseTokenOptions): TokenVerifier {
+function createVerifier(key: Uint8Array | JWTVerifyGetKey, algorithms: string[], opts: SupabaseTokenOptions): TokenVerifier & IdentityVerifier {
   const maxLifetime = opts.maxLifetimeSeconds ?? DEFAULT_MAX_TOKEN_LIFETIME_SECONDS;
   if (!Number.isSafeInteger(maxLifetime) || maxLifetime <= 0)
     throw new Error("Maximum token lifetime must be a positive whole number of seconds");
   const skew = opts.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
   if (!Number.isSafeInteger(skew) || skew < 0) throw new Error("Clock skew must be a non-negative whole number of seconds");
   const resolver = typeof key === "function" ? providerFailuresUnavailable(key) : key;
+  async function read(token: string): Promise<JWTPayload> {
+    let payload: JWTPayload;
+    try {
+      const vo = {
+        algorithms, audience: opts.audience ?? "authenticated", currentDate: opts.clock.now(),
+        requiredClaims: ["exp", "iat", "sub", "session_id"], ...(opts.issuer === undefined ? {} : { issuer: opts.issuer }),
+      };
+      payload = (typeof resolver === "function" ? await jwtVerify(token, resolver, vo) : await jwtVerify(token, resolver, vo)).payload;
+    } catch (err) { if (err instanceof AuthUnavailable) throw err; throw new Unauthenticated(); }
+    if (payload.role !== "authenticated") throw new Unauthenticated("Access token role must be authenticated");
+    const now = Math.floor(opts.clock.now().getTime() / 1000);
+    if (payload.iat! > now + skew) throw new Unauthenticated("Access token was issued in the future");
+    if (payload.exp! - payload.iat! > maxLifetime) throw new Unauthenticated("Access token lifetime is too long");
+    return payload;
+  }
   return {
     async verify(token) {
-      let payload: JWTPayload;
-      try {
-        const vo = {
-          algorithms, audience: opts.audience ?? "authenticated", currentDate: opts.clock.now(),
-          requiredClaims: ["exp", "iat", "sub", "session_id"], ...(opts.issuer === undefined ? {} : { issuer: opts.issuer }),
-        };
-        payload = (typeof resolver === "function" ? await jwtVerify(token, resolver, vo) : await jwtVerify(token, resolver, vo)).payload;
-      } catch (err) { if (err instanceof AuthUnavailable) throw err; throw new Unauthenticated(); }
-      if (payload.role !== "authenticated") throw new Unauthenticated("Access token role must be authenticated");
-      const now = Math.floor(opts.clock.now().getTime() / 1000);
-      if (payload.iat! > now + skew) throw new Unauthenticated("Access token was issued in the future");
-      if (payload.exp! - payload.iat! > maxLifetime) throw new Unauthenticated("Access token lifetime is too long");
-      const claims = accessTokenClaimsSchema.safeParse(payload);
+      const payload = await read(token), claims = accessTokenClaimsSchema.safeParse(payload);
       if (!claims.success) throw new Unauthenticated("Access token lacks a user, session or tenant claim");
       return { actorId: claims.data.sub, tenantId: claims.data.app_metadata.tenant_id,
         sessionId: claims.data.session_id, expiresAt: payload.exp! };
     },
+    async identify(token) {
+      const claims = identityTokenClaimsSchema.safeParse(await read(token));
+      if (!claims.success) throw new Unauthenticated("Access token lacks a user or session claim");
+      return { userId: claims.data.sub, sessionId: claims.data.session_id };
+    },
   };
 }
-export function createHs256Verifier(secret: string, options: SupabaseTokenOptions): TokenVerifier {
+export function createHs256Verifier(secret: string, options: SupabaseTokenOptions): TokenVerifier & IdentityVerifier {
   if (secret.length < 32) throw new Error("JWT secret must be at least 32 characters");
   return createVerifier(new TextEncoder().encode(secret), ["HS256"], options);
 }
-export const createJwksVerifier = (jwks: JWTVerifyGetKey, options: SupabaseTokenOptions): TokenVerifier =>
+export const createJwksVerifier = (jwks: JWTVerifyGetKey, options: SupabaseTokenOptions): TokenVerifier & IdentityVerifier =>
   createVerifier(jwks, ["ES256", "RS256"], options);
 export const JWT_VERIFIERS = ["hs256", "jwks"] as const;
 export type JwtVerifierMethod = (typeof JWT_VERIFIERS)[number];
@@ -103,7 +113,7 @@ export function parseJwtEnv(env: Readonly<Record<string, string | undefined>>): 
   if (!parsed.success) throw new Error(formatEnvIssues(parsed.error.issues));
   return parsed.data;
 }
-export function createVerifierFromConfig(config: JwtConfig, clock: { now(): Date }): TokenVerifier {
+export function createVerifierFromConfig(config: JwtConfig, clock: { now(): Date }): TokenVerifier & IdentityVerifier {
   const options: SupabaseTokenOptions = { clock, maxLifetimeSeconds: config.maxLifetimeSeconds,
     clockSkewSeconds: config.clockSkewSeconds, ...(config.issuer === undefined ? {} : { issuer: config.issuer }) };
   if (config.method === "hs256") return createHs256Verifier(config.secret, options);

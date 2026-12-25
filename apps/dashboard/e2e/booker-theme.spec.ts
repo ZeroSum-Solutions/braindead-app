@@ -36,8 +36,10 @@ const styleOf = (f: Frame | Page, sel: string, prop: string) =>
   f.locator(sel).first().evaluate((el, pr) => getComputedStyle(el).getPropertyValue(pr), prop);
 const rootStyle = (f: Frame | Page) => f.evaluate(() => document.documentElement.getAttribute("style"));
 const frameH = (p: Page, id: string) => p.locator(`#${id} iframe`).evaluate((el) => el.getBoundingClientRect().height);
+/** Waits for each value. The booker draws a step again when its window gets the focus, and an element that has just left
+ * the page has no styles. */
 const expectStyles = async (f: Frame | Page, checks: [string, string, string][]) => {
-  for (const [sel, prop, exp] of checks) expect(await styleOf(f, sel, prop), `${sel} ${prop}`).toBe(exp);
+  for (const [sel, prop, exp] of checks) await expect(f.locator(sel).first(), `${sel} ${prop}`).toHaveCSS(prop, exp);
 };
 /** One click in an embedded frame. Just after the page scrolls, the browser can still send the pointer to where the
  * frames were before, so another frame gets the click. Wait until the pointer reaches this element, then click once. */
@@ -144,7 +146,7 @@ test("the host's --zs-booking-* properties theme the frame under its CSP", async
   await expect(dark.getByRole("heading", { name: "Book a consult" })).toBeAttached();
   await expect(dark.getByText("Northside Studio", { exact: true })).toBeVisible();
   await clickInFrame(dark.locator(".booker-grid button").first()); await expect(dark.locator(".booker-link")).toBeVisible();
-  expect(await styleOf(dark, ".booker-link", "color")).toBe("rgb(169, 159, 255)");
+  await expectStyles(dark, [[".booker-link", "color", "rgb(169, 159, 255)"]]);
   await clickInFrame(dark.locator(".booker-grid button").first());
   await expectStyles(dark, [
     [".booker-primary", "background-color", "rgb(91, 76, 255)"], [".booker-primary", "color", "rgb(255, 255, 255)"],

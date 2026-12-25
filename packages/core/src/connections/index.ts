@@ -9,3 +9,4 @@ export * from "./signing.js";
 export * from "./tokens.js";
 export * from "./worker.js";
 export * from "./check-catalog.js";
+export { tryConnector } from "./shared.js";

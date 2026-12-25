@@ -1,40 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { sessionForRequest } from "../src/lib/server/session";
-import { assertSameCompany, isOtherCompany, sessionReader, type Session } from "../src/lib/session";
 import { PILOT_COOKIE } from "../src/lib/server/supabase";
 import { createLiveHarness, forwardedClaims, LIVE_BUSINESS, ORIGIN, setCookies, signInThroughLink } from "./helpers/live";
 
 const req = (cookie?: string) => new Request(`${ORIGIN}/api/session`, { headers: cookie ? { Cookie: cookie } : {} });
 const signedIn = async () => { const h = createLiveHarness(); return { h, jar: await signInThroughLink(h) }; };
 const getJson = async (res: Response) => [res.status, await res.json()] as const;
-
-describe("the company of a tab", () => {
-  it("stops a write unless the same company is still signed in", async () => {
-    const check = (now: Session) => assertSameCompany("a", async () => now)
-      .then(() => "ok", (e: { kind: string; status: number | null }) => [e.kind, e.status, isOtherCompany(e)]);
-    const member = { status: "signed_in", userId: "u", role: "owner" } as const;
-    expect(await check({ ...member, tenantId: "a" })).toBe("ok");
-    expect(await check({ ...member, tenantId: "b" })).toEqual(["forbidden", 403, true]);
-    expect(await check({ status: "signed_out", reason: "expired" })).toEqual(["unauthorized", 401, false]);
-    expect(await check({ status: "signed_out", reason: "no_access" })).toEqual(["forbidden", 403, false]);
-    // Only a phone without a signal is told that it looks offline.
-    expect(await check({ status: "unavailable" })).toEqual(["server", null, false]);
-    expect(await check({ status: "unavailable", offline: true })).toEqual(["network", null, false]);
-  });
-
-  it("asks the server who is signed in, outside the demo", async () => {
-    const answers = [Response.json({ tenantId: "b", userId: "u", role: "owner" }), Response.json({ error: "unavailable" }, { status: 502 }),
-      new Response("<html>gateway</html>")];
-    const asked = vi.fn(async () => { const next = answers.shift(); if (!next) throw new TypeError("Failed to fetch"); return next; });
-    vi.stubGlobal("fetch", asked);
-    try {
-      const read = sessionReader({ mode: "live", demo: null });
-      expect([await read(), await read(), await read(), await read()]).toEqual([{ status: "signed_in", tenantId: "b", userId: "u", role: "owner" },
-        { status: "unavailable" }, { status: "unavailable" }, { status: "unavailable", offline: true }]);
-      expect(asked).toHaveBeenCalledWith("/api/session", { cache: "no-store", credentials: "same-origin" });
-    } finally { vi.unstubAllGlobals(); }
-  });
-});
 
 describe("GET /api/session", () => { it("forwards /v1/me?include=profile and handles older/newer API shapes", async () => {
     const { h, jar } = await signedIn(); const live = h.api;

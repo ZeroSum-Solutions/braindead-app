@@ -20,6 +20,7 @@ import {
   DEMO_STAFF, DEMO_TENANT_ID, type DemoBooking, type DemoResource,
 } from "./seed";
 import { createDemoSetup, type DemoSetupControls } from "./setup";
+import { noteReason, OTHER_SIGN_IN } from "../../opened-for";
 import * as S from "./shared";
 import { createDemoStages } from "./stages";
 import { createDemoTemplates, type DemoTemplateControls } from "./templates";
@@ -32,13 +33,12 @@ export interface DemoControls extends
   editBusinessElsewhere(changes?: C.BusinessProfileChanges): C.BusinessProfile;
   /** The server answers with facts that this dashboard cannot read. */
   hideFacts(): void;
-  /** Another tab signs in to this company. `readSession` is what a tab reads to notice it. */
-  signInElsewhere(tenantId: string): void;
-  readSession(): Promise<{ status: "signed_in"; tenantId: string; userId: string; role: DemoRole }>;
+  /** Another tab signs in to another company. From then on, a request of this tab is refused, as by the proxy. */
+  signInElsewhere(): void;
   actAs(role: DemoRole): void; currentActor(): DemoActor; onActorChange(listener: () => void): () => void;
   bookAsSomeoneElse(resourceId: string, startsAt: string): C.BookingRecord;
   editDealElsewhere(dealId: string, details?: Partial<Pick<C.DealSummary, "value" | "leadSource">>): C.DealRecord;
-  loseNextResponse(options?: { goOffline?: boolean; signInTo?: string }): void; setOffline(offline: boolean): void;
+  loseNextResponse(options?: { goOffline?: boolean; signInElsewhere?: boolean }): void; setOffline(offline: boolean): void;
   failNextBookingLink(): void; raceNextBookingLink(): void; writeLog(): DemoWrite[]; expireSession(): void;
   delayNextWrite(ms: number): void; failDealReads(failing: boolean): void; failBookingReads(failing: boolean): void;
   setPipelines(pipelines: C.PipelineSummary[]): void; setOpenHours(weekday: number, hours: [number, number] | null): void;
@@ -74,22 +74,25 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
   const links = new Map<string, { contactId: string | null; revision: number }>();
   const replays = new Map<string, { fingerprint: string; result: unknown }>();
   const writes: DemoWrite[] = [];
-  let offline = false, expired = false, delayNext = 0, dealReadsFail = false, bookingReadsFail = false;
-  let loseNext: { goOffline: boolean; signInTo: string | undefined } | null = null, factsHidden = false, nextLinkFails = false, nextLinkRaced = false;
+  let offline = false, expired = false, otherSignIn = false, delayNext = 0, dealReadsFail = false, bookingReadsFail = false;
+  let loseNext: { goOffline: boolean; signInElsewhere: boolean } | null = null, factsHidden = false, nextLinkFails = false, nextLinkRaced = false;
   let pipelines = S.clone(options.pipelines ?? [DEMO_PIPELINE]);
   const resources = S.clone(DEMO_RESOURCES), bookingPages = [S.clone(DEMO_BOOKING_PAGE)];
   let actor: DemoActor = { role: "owner", userId: DEMO_OWNER.userId };
-  let signedInTo = DEMO_TENANT_ID;
   const actorListeners = new Set<() => void>();
   const nowIso = () => clock.now().toISOString();
-  const wait = async () => { await delay(); if (offline) throw S.networkError(); if (expired) throw demoError("Unauthorized"); };
+  const wait = async () => {
+    await delay();
+    if (offline) throw S.networkError(); if (expired) throw demoError("Unauthorized");
+    if (otherSignIn) { noteReason(OTHER_SIGN_IN); throw demoError("Unauthorized", { reason: OTHER_SIGN_IN }); }
+  };
 
   const waitToWrite = async () => {
     await wait();
     if (delayNext > 0) { const ms = delayNext; delayNext = 0; await new Promise((r) => setTimeout(r, ms)); }
   };
   const answer = <R>(result: R): R => {
-    if (loseNext) { offline = loseNext.goOffline; signedInTo = loseNext.signInTo ?? signedInTo; loseNext = null; throw S.networkError(); }
+    if (loseNext) { offline = loseNext.goOffline; otherSignIn ||= loseNext.signInElsewhere; loseNext = null; throw S.networkError(); }
     return S.clone(result);
   };
   async function idempotent<R>(operation: string, payload: unknown, opts: T.WriteOptions, run: () => R): Promise<R> {
@@ -565,7 +568,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     approveReplyElsewhere: (replyId) =>
       S.clone(setReply(draftOrThrow(replyId), "approved", { approvedBy: DEMO_OWNER, approvedAt: nowIso() })),
     changeEmailElsewhere(id, email) { contacts.set(id, { ...S.findOwned(contacts, id), email, updatedAt: nowIso() }); },
-    loseNextResponse(opts = {}) { loseNext = { goOffline: opts.goOffline ?? false, signInTo: opts.signInTo }; },
+    loseNextResponse(opts = {}) { loseNext = { goOffline: opts.goOffline ?? false, signInElsewhere: opts.signInElsewhere ?? false }; },
     hideFacts() { factsHidden = true; },
     setOffline(v) { offline = v; }, failNextBookingLink() { nextLinkFails = true; }, raceNextBookingLink() { nextLinkRaced = true; },
     writeLog: () => S.clone(writes), expireSession() { expired = true; }, delayNextWrite(ms) { delayNext = ms; },
@@ -574,8 +577,7 @@ export function createDemoAdapter(options: DemoAdapterOptions = {}): DemoApi {
     setOpenHours(weekday, hours) { for (const r of resources) if (hours) r.hours[weekday] = [...hours]; else delete r.hours[weekday]; },
     actAs(role) { actor = { role, userId: (role === "owner" ? DEMO_OWNER : DEMO_STAFF).userId }; for (const l of actorListeners) l(); },
     currentActor: () => ({ ...actor }),
-    signInElsewhere(id) { signedInTo = id; },
-    readSession: async () => { await wait(); return { status: "signed_in", tenantId: signedInTo, ...actor }; },
+    signInElsewhere() { otherSignIn = true; },
     onActorChange(l) { actorListeners.add(l); return () => { actorListeners.delete(l); }; },
   };
 }

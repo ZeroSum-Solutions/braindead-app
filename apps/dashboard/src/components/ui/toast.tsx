@@ -6,6 +6,7 @@ import {
   createContext, Suspense, useCallback, useContext, useEffect, useId,
   useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode,
 } from "react";
+import { isEnded, useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 type Tone = "success" | "info" | "danger";
@@ -112,6 +113,7 @@ function PageWatch({ onChange }: { onChange: () => void }) {
 /** Toasts dock at the bottom of the page, or inside the innermost open sheet via `SheetToasts`. */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
+  const ended = isEnded(useSession().session);
   const next = useRef(0);
   const phone = useSyncExternalStore(watchPhone, isPhone, () => false);
   const onPhone = useRef(phone);
@@ -141,6 +143,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (onPhone.current !== phone) { onPhone.current = phone; setItems((cur) => afterScreenChange(cur, phone)); }
   }, [phone]);
+  // A message can name a customer, and an ended session leaves nothing on the screen.
+  useLayoutEffect(() => { if (ended && items.length > 0) setItems([]); }, [ended, items]);
   const state = useMemo(() => ({ items, dismiss, clear, openSheet, closeSheet }), [items, dismiss, clear, openSheet, closeSheet]);
   return (
     <ToastContext.Provider value={push}>

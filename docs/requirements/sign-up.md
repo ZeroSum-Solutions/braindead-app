@@ -1,6 +1,6 @@
 # Public sign-up: a new owner gets a tenant without an operator
 
-Status: contract, revision 1 (2026-12-24, backlog B09, ZSB-27). Built in steps: the worker (SU-3 to
+Status: contract, revision 2 (2026-12-24, backlog B09, ZSB-27). Built in steps: the worker (SU-3 to
 SU-7, SU-10), then the API routes and their limits (SU-8, SU-9), then the dashboard (SU-11) once the
 general template and `/setup` accept a new owner (`industry-templates.md`). Off by default everywhere
 (SU-1). Code follows this file; a change to a numbered rule needs a new revision of this file first.
@@ -112,8 +112,9 @@ The email bucket ignores a `+tag`, and the dots of a Gmail address, so one mailb
 The link still goes to the address as typed. Bucket names are stored as hashes only.
 
 Each `start` can cost one email, and Supabase Auth limits the emails of a whole project per hour,
-sign-in links included (its default with custom SMTP is 30). Whoever switches sign-up on first sets that
-limit to at least 20 more than sign-in needs, or sign-ups can use up the customers' sign-in links.
+sign-in links included (its default with custom SMTP is 30). The windows are fixed, so around the end of one
+up to 40 starts can fall within one hour. Whoever switches sign-up on first sets that limit to at least 40
+more than sign-in needs, or sign-ups can use up the customers' sign-in links.
 
 **SU-9. The API routes.** `POST /public/v1/sign-up/start` takes the dashboard's bearer secret (the one of
 the sign-in limiter), the client address and the email. It answers 204 for a known, an unknown and an
@@ -127,8 +128,8 @@ any tenant yet, as with the operator script (IT-9), so there is no approval, rec
 **SU-10. Signed requests.** The two operations use the scheme of `connections.md` C-3 (HMAC over the
 environment, host, method, path, time and body, a one minute window, a nonce that works once) with
 their own secret, which can be rotated. The nonces share the table `connector_request_nonces`; the
-worker removes expired ones as it goes. Logs name the step that failed and an error code. They never
-hold an address, a name, a token or a key.
+worker removes expired ones as it goes. Logs name the step that failed and an error code, on
+the API too when the worker gives no answer. They never hold an address, a name, a token or a key.
 
 **SU-11. The dashboard.** `/sign-up` asks for the email only and answers "check your inbox" for every
 address. A limit or an outage is said as such, the same for every address, and no link is sent then.
@@ -155,13 +156,15 @@ its member row: that person then gets the operator's tenant, and the free one st
 | SU-7 | A failure at every Auth call, then a retry; two completions at once; two users for one address, together and one after the other; a lost or silent lock connection; the worker's own pool at its limit | same |
 | SU-3 | Under the runtime role: a signed-up tenant cannot read or change another one, and the role can neither create a tenant, bind an owner nor write the free mark | same |
 | SU-10 | Unsigned, wrong secret, wrong path, stale, replayed; the port against the routes | same |
-| SU-8, SU-9 | Each limit, the same answer for every address, a token with no claim, a dead session | with the API routes |
+| SU-8, SU-9 | Each limit, the same answer for every address, a token with no claim, a dead session | `apps/api/test/sign-up-routes.test.ts` |
 | SU-11 | Sign-up through the general setup, in a phone-size browser | with the dashboard |
 
-## Known limits (revision 1)
+## Known limits (revision 2)
 
 - A new address takes one Auth call more than a known one, so timing can hint at which addresses have
   a user. Sign-in has the same trait, and both are limited per client address.
+- A `complete` that fails still counts. After an outage in which people kept trying, one person (10 tries) or
+  everyone new (100 tries) has to wait until the day's window ends. Nothing they did is lost.
 - Users who never follow their link stay in Supabase Auth, without a tenant, until ZSB-31 sweeps them.
 - A sign-up that stops after its tenant is inserted, for a user whose email address then changes, cannot be
   finished: the tenant was started for the old address. If that user is deleted, a new one with the address
