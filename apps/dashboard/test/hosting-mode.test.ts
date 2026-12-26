@@ -33,8 +33,8 @@ describe("hosting mode guard", () => {
       if (status === 200) expect(res.headers.get("x-middleware-next")).toBe("1");
     }
     const matchers = proxyConfig.matcher.map((s) => new RegExp(`^${s}$`)), proxied = (p: string) => matchers.some((m) => m.test(p));
-    for (const p of ["/", "/inbox", "/sign-in", "/auth/confirm", "/sw.js"]) expect(proxied(p), p).toBe(true);
-    for (const p of ["/api/sign-in", "/api/sign-out", "/api/session", "/api/v1/crm/contacts", "/_next/static/chunk.js"]) {
+    for (const p of ["/", "/inbox", "/sign-in", "/sign-up", "/auth/confirm", "/sw.js"]) expect(proxied(p), p).toBe(true);
+    for (const p of ["/api/sign-in", "/api/sign-up", "/api/sign-up/finish", "/api/sign-out", "/api/session", "/api/v1/crm/contacts", "/_next/static/chunk.js"]) {
       expect(proxied(p), p).toBe(false);
     }
   });

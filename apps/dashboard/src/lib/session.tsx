@@ -9,13 +9,15 @@ import { isApiError } from "./api";
 import type { DemoControls } from "./api/demo/adapter";
 import { DEMO_BUSINESS, DEMO_OWNER, DEMO_STAFF, DEMO_TENANT_ID } from "./api/demo/seed";
 import { useApiRuntime } from "./api/react";
-import { noteReason, onOtherSignIn, openedForHeader, setOpenedFor, type Member } from "./opened-for";
+import { noteReason, onOtherSignIn, openedForHeader, setOpenedFor } from "./opened-for";
 
-export type SignedOutReason = "expired" | "signed_out" | "no_access";
+/** `no_workspace`: signed in, but signing up did not finish yet (sign-up.md SU-11). */
+export type SignedOutReason = "expired" | "signed_out" | "no_access" | "no_workspace";
 export type Session =
   | { status: "loading" }
   | { status: "signed_in"; tenantId: string; userId: string; role: "owner" | "staff"; businessName?: string; email?: string }
-  | { status: "signed_out"; reason: SignedOutReason }
+  | { status: "signed_out"; reason: Exclude<SignedOutReason, "no_workspace"> }
+  | { status: "signed_out"; reason: "no_workspace"; userId: string }
   | { status: "signing_out"; failed: boolean }
   /** Another tab signed in as someone else, so this one has stopped. */
   | { status: "switched"; businessName?: string; email?: string }
@@ -67,26 +69,35 @@ export async function requestSignOut(fetchImpl: typeof fetch = fetch): Promise<b
 export const isEnded = (s: Session) => s.status === "signed_out" || s.status === "signing_out" || s.status === "switched";
 const readErrorCode = async (r: Response) => ((await r.json().catch(() => null)) as { error?: unknown } | null)?.error;
 
-async function fetchSession(): Promise<Session> {
+export async function fetchSession(fetchImpl: typeof fetch = fetch): Promise<Session> {
   try {
-    const r = await fetch("/api/session", { cache: "no-store", credentials: "same-origin" });
+    const r = await fetchImpl("/api/session", { cache: "no-store", credentials: "same-origin" });
     if (r.status === 401) return { status: "signed_out", reason: (await readErrorCode(r)) === "signed_out" ? "signed_out" : "expired" };
-    if (r.status === 403) return { status: "signed_out", reason: "no_access" };
+    if (r.status === 403) {
+      const body = await r.json() as { error?: unknown; userId?: unknown };
+      if (body.error !== "no_workspace") return { status: "signed_out", reason: "no_access" };
+      return typeof body.userId === "string" && body.userId
+        ? { status: "signed_out", reason: "no_workspace", userId: body.userId } : { status: "unavailable" };
+    }
     if (r.status === 503) return { status: "unavailable", misconfigured: (await readErrorCode(r)) === "misconfigured" };
     return r.ok ? sessionFromBody(await r.json()) : { status: "unavailable" };
   } catch { return { status: "unavailable" }; }
 }
 
+type Watched = { tenantId: string | null; userId: string };
 /** What a new look at the session means for a tab opened as `mine`: null when nothing changed or nobody can say. */
-export function sessionChange(mine: Member, now: Session): Session | null {
-  if (now.status === "signed_out") return now;
-  if (now.status !== "signed_in" || (now.tenantId === mine.tenantId && now.userId === mine.userId)) return null;
+export function sessionChange(mine: Watched, now: Session): Session | null {
+  if (now.status === "signed_out") {
+    if (now.reason !== "no_workspace") return now;
+    return mine.tenantId === null && mine.userId === now.userId ? null : { status: "switched" };
+  }
+  if (now.status !== "signed_in" || ((mine.tenantId === null || now.tenantId === mine.tenantId) && now.userId === mine.userId)) return null;
   const { businessName, email } = now;
   return { status: "switched", ...(businessName === undefined ? {} : { businessName }), ...(email === undefined ? {} : { email }) };
 }
 /** All tabs share the session cookies, so a sign-in in one changes whose data the others get. A tab that opens tells the
  *  others, and each one looks again then and whenever the person comes back to it. Stops at the first change. */
-export function watchSession(mine: Member, onChange: (next: Session) => void, env: {
+export function watchSession(mine: Watched, onChange: (next: Session) => void, env: {
   read: () => Promise<Session>; view: EventTarget; page: EventTarget & { visibilityState: string }; channel: BroadcastChannel | null;
 }): () => void {
   let [live, busy, again] = [true, false, false];
@@ -128,14 +139,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void fetchSession().then((next) => {
       if (!live) return;
       if (next.status === "signed_in") setOpenedFor(next); // Before a page asks for anything.
+      // Bind "Use a different email" to this user even before there is a tenant.
+      if (next.status === "signed_out" && next.reason === "no_workspace") setOpenedFor({ tenantId: "", userId: next.userId });
       setSession((c) => (isEnded(c) ? c : next));
     });
     return () => { live = false; };
   }, [mode, attempt]);
-  const [tenantId, userId] = session.status === "signed_in" ? [session.tenantId, session.userId] : [null, null];
+  const tenantId = session.status === "signed_in" ? session.tenantId : null;
+  const userId = "userId" in session ? session.userId : null;
   useEffect(() => {
-    if (mode === "demo" || tenantId === null || userId === null) return;
-    return watchSession({ tenantId, userId }, (next) => setSession((c) => (c.status === "signed_in" ? next : c)), {
+    if (mode === "demo" || userId === null) return;
+    return watchSession({ tenantId, userId }, (next) => setSession((c) => ("userId" in c ? next : c)), {
       read: fetchSession, view: window, page: document, channel: typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("zs-session"),
     });
   }, [mode, tenantId, userId]);
@@ -152,7 +166,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     });
   }, [mode]);
   // Runs before the caller sees the error, so the sign-out below comes too late to change the notice.
-  useEffect(() => onOtherSignIn(() => setSession((c) => (c.status === "signed_in" || c.status === "signing_out" ? { status: "switched" } : c))), []);
+  useEffect(() => onOtherSignIn(() => setSession((c) => ("userId" in c || c.status === "signing_out" ? { status: "switched" } : c))), []);
   useEffect(() => {
     const sub = (ev: { type: string; action?: { type: string; error?: unknown } }) => {
       if (ev.type === "updated" && ev.action?.type === "error" && isApiError(ev.action.error, "unauthorized")) signOut("expired");

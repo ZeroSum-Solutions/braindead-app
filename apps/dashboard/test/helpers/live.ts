@@ -13,20 +13,22 @@ export const API_URL = "http://api.internal:8787";
 export const ORIGIN = "http://127.0.0.1:3218";
 export const LIVE_BUSINESS = "Tenant A";
 export interface UpstreamCall { url: string; init: RequestInit }
-export interface LiveHarness { gotrue: FakeGoTrue; store: ReturnType<typeof memoryAuthStore>; owner: FakeUser; tenantId: string;
+export interface LiveHarness { gotrue: FakeGoTrue; store: ReturnType<typeof memoryAuthStore>; users: FakeUser[]; owner: FakeUser; tenantId: string;
   apiCalls: UpstreamCall[]; api: (call: UpstreamCall) => Promise<Response>; config: LiveConfig; setup: LiveSetup;
 }
 const bearer = (c: UpstreamCall) => /^Bearer (.+)$/.exec(new Headers(c.init.headers).get("authorization") ?? "")?.[1];
 export function createLiveHarness(overrides: { ttlSeconds?: number; trustProxy?: boolean } = {}): LiveHarness {
   const tenantId = randomUUID();
   const owner: FakeUser = { id: randomUUID(), email: "owner@example.com", appMetadata: { tenant_id: tenantId } };
-  const store = memoryAuthStore([owner]);
+  const users = [owner], store = memoryAuthStore(users);
   const gotrue = createFakeGoTrue({
     jwtSecret: SECRET, issuer: ISSUER, anonKey: ANON_KEY, store, ttlSeconds: overrides.ttlSeconds ?? 3600, });
   const apiCalls: UpstreamCall[] = [];
-  const h: LiveHarness = { gotrue, store, owner, tenantId, apiCalls, async api(call) { const tok = bearer(call);
+  const h: LiveHarness = { gotrue, store, users, owner, tenantId, apiCalls, async api(call) { const tok = bearer(call);
       const claims = tok ? await jwtVerify(tok, new TextEncoder().encode(SECRET)).then((r) => r.payload, () => null) : null;
-      if (!claims || !(await store.sessionIsLive(String(claims.session_id)))) {
+      // Like the API, it refuses a session without a tenant claim.
+      const tenantId = (claims?.app_metadata as { tenant_id?: string } | undefined)?.tenant_id;
+      if (!claims || !tenantId || !(await store.sessionIsLive(String(claims.session_id)))) {
         return Response.json({ error: { code: "Unauthorized", message: "Session has ended", details: {} } }, { status: 401 });
       }
       if (new URL(call.url).pathname === "/v1/me") { return Response.json({

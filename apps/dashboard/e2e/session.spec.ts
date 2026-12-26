@@ -27,6 +27,11 @@ test.describe("signed-in identity", () => {
     await expect(h1(page, "Sign in")).toBeVisible();
     await expect(page.getByRole("main")).not.toContainText("Halden");
     await expect(page).toHaveTitle("Sign in | Zero Sum Business");
+    await page.goto("/sign-up");
+    await expect(h1(page, "Sign up")).toBeVisible();
+    await expect(page.getByRole("main")).toContainText("It needs no sign-up.");
+    await expect(page.getByRole("main")).not.toContainText("Halden");
+    await expect(page).toHaveTitle("Sign up | Zero Sum Business");
     await page.goto("/nope-xyz");
     await expect(page).toHaveTitle("Page not found | Zero Sum Business");
   });

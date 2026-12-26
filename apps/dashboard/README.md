@@ -129,7 +129,7 @@ All data goes through one typed client in `src/lib/api/`. Components use the hoo
   and `SUPABASE_ANON_KEY`; while either is missing, the proxy, `/api/session` and sign-in
   answer 503 and the server log says which. The anon key never reaches the browser.
   - `POST /api/sign-in` `{ email, next? }` asks Supabase to email a link
-    (`shouldCreateUser: false`: people join only by invitation) and always answers 204, so
+    (`shouldCreateUser: false`: this route makes no users) and always answers 204, so
     it never tells whether an address has an account. The link goes to `/auth/confirm` on
     the host the browser used (after the same-origin check), so the Supabase redirect allow
     list must hold only this dashboard's URL. Requests are rate limited in the API's shared
@@ -154,6 +154,24 @@ All data goes through one typed client in `src/lib/api/`. Components use the hoo
     the limit, and a refused body still counts; so does one Supabase could not take.
     The address comes from the right-most `X-Forwarded-For` entry only with
     `DASHBOARD_TRUST_PROXY=1`; otherwise every caller shares one key.
+  - Public sign-up (docs/requirements/sign-up.md SU-1, SU-11; `src/lib/server/sign-up.ts`) is off unless
+    `DASHBOARD_SIGN_UP=on`, and always off when `VERCEL_ENV=production`. On, `/sign-up` asks for an email and
+    `POST /api/sign-up` `{ email, next? }` asks the API to count and prepare it
+    (`POST /public/v1/sign-up/start`, with the same secret as the sign-in limiter), then sends the same link as a
+    sign-in. It answers 204 for every address, 429 with `Retry-After` at a limit and 502 when the API gives no
+    answer; no link is sent then. A Supabase that does not send the email is a 429 or 502 too (logged without the
+    address), unlike for a sign-in. The one exception is its wait between two links to one user: a link went out
+    less than a minute ago, and a 429 would tell that the address had an account. It does not count in the sign-in limiter. `/auth/confirm` only opens the
+    session. While that has no business, `/api/session` answers 403 `no_workspace` with the user ID. Every page,
+    including `/sign-in` and `/sign-up`, shows "Starting your business" and posts `/api/sign-up/finish` with
+    that ID in `X-ZS-Sign-Up-User`. A missing or mismatched ID stops the tab (412) before any API call.
+    For the same user the dashboard asks the API to make the business
+    (`POST /public/v1/sign-up/complete`, with the person's own token) and refreshes the session so its token names
+    the tenant. The page then goes to `/setup`, or loads again when a template is already applied. If the address
+    belongs to another business, the person is signed out and `/sign-up?error=email_in_use` says so. If the API is
+    limited or down they stay signed in, and a button tries again. `/sign-up` and the link to it on `/sign-in` are
+    static pages that read the switch when the dashboard is built; the routes read it on every request. So build
+    again after changing it.
 - Embedded Shopify app (`POST /api/shopify/<op>`, connections.md C-21, C-30): the session-token
   proxy to the API. With `DASHBOARD_TRUST_PROXY=1` and `CONNECTIONS_EMBEDDED_ADDRESS_SECRET` (32+
   characters, the same value as on the API project) it sends the browser's address (the same

@@ -67,7 +67,8 @@ export function limiterApiUrl(raw: string | undefined): { readonly url: string }
 
 const reported = new Set<string>();
 export const resetSignInLimiterReports = (): void => { reported.clear(); };
-export function signInLimiterFromEnv(vars: Vars = process.env, report: (m: string) => void = (m) => console.error(m)): SignInLimiter {
+/** The API and the bearer this server uses for the two public link routes. A null secret keeps both closed. */
+export function limiterAccessFromEnv(vars: Vars = process.env, report: (m: string) => void = (m) => console.error(m)) {
   const problems: string[] = [];
   const rawSecret = vars.DASHBOARD_SIGN_IN_LIMITER_SECRET;
   const secret = signInLimiterSecretSchema.safeParse(rawSecret ?? "");
@@ -80,10 +81,10 @@ export function signInLimiterFromEnv(vars: Vars = process.env, report: (m: strin
     reported.add(p);
     report(`Sign-in is closed: ${p}. Set it on the dashboard (and SIGN_IN_LIMITER_SECRET on the API, deployed first).`);
   }
-  return createSharedSignInLimiter({
-    apiUrl: "url" in api ? api.url : "", secret: secret.success && "url" in api ? secret.data : null, limits: attemptLimitsFromEnv(vars),
-  });
+  return "url" in api ? { apiUrl: api.url, secret: secret.success ? secret.data : null } : { apiUrl: "", secret: null };
 }
+export const signInLimiterFromEnv = (vars: Vars = process.env, report?: (m: string) => void): SignInLimiter =>
+  createSharedSignInLimiter({ ...limiterAccessFromEnv(vars, report), limits: attemptLimitsFromEnv(vars) });
 
 /** Right-most X-Forwarded-For entry only behind a trusted proxy; otherwise shared DIRECT_ADDRESS. */
 export function clientAddress(req: Request, trustProxy: boolean): string {

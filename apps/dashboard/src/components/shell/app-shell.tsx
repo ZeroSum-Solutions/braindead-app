@@ -8,7 +8,7 @@ import { useApiRuntime } from "@/lib/api/react";
 import { useLayoutTransition, useReducedMotionLive } from "@/lib/motion";
 import { PRODUCT_NAME } from "@/lib/product";
 import { useInboxCount } from "@/lib/queries";
-import { type Identity, useIdentity } from "@/lib/session";
+import { type Identity, useIdentity, useSession } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { AccountMenu } from "./account-menu";
 import { isActive, NAV_ITEMS } from "./nav";
@@ -87,10 +87,13 @@ const SKIP_CLS = "sr-only z-[70] rounded-pill bg-surface font-bold focus:not-sr-
 export function AppShell({ children }: { children: ReactNode }) {
   const [pathname, reduceMotion, layoutTransition] = [usePathname(), useReducedMotionLive(), useLayoutTransition()];
   const [waiting, { mode }, identity] = [useInboxCount(), useApiRuntime(), useIdentity()];
-  if (pathname === "/sign-in") {
+  const { session } = useSession();
+  if (pathname === "/sign-in" || pathname === "/sign-up") {
+    const gated = session.status === "switched" || (session.status === "signed_out" && session.reason === "no_workspace");
     return (
       <main id="main" className="mx-auto min-h-dvh w-full max-w-content px-4 pt-3 sm:px-6 lg:px-10 lg:pt-6">
-        <div className="pb-4"><Brand identity={null} /></div>{children}
+        <div className="pb-4"><Brand identity={null} /></div>
+        {gated ? <SessionGate>{children}</SessionGate> : children}
       </main>
     );
   }
